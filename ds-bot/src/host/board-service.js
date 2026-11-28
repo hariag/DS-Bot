@@ -922,6 +922,18 @@ export function install(rt) {
         api.list(scope, principal)
         return store.deleteView({ operationId:payload.operationId, actor:'user', viewId:payload.viewId, expectedRevision:payload.expectedRevision })
       }
+      case 'board-intake-list':
+        api.list(scope, principal)
+        return store.listIntake(`${scope.kind}:${scope.id}`)
+      case 'board-intake-create': {
+        api.list(scope, principal)
+        if (!payload.operationId || !payload.item) throw new Error('Invalid intake request')
+        return store.createIntake({ operationId:payload.operationId, actor:'user', item:{ ...payload.item, scope:`${scope.kind}:${scope.id}` } })
+      }
+      case 'board-intake-update': {
+        api.list(scope, principal)
+        return store.updateIntake({ operationId:payload.operationId, actor:'user', intakeId:payload.intakeId, expectedRevision:payload.expectedRevision, value:payload.value })
+      }
       case 'board-release-create': {
         api.list(scope, principal)
         if (!payload.operationId || !payload.release) throw new Error('Invalid release request')

@@ -164,3 +164,10 @@ DS-Bot 的 `scope` 只有 `room` 与 `personal`，没有 Plane 的 workspace/pro
 - 批量选择新增 Priority、Estimate、Cycle、Module 四项属性更新；沿用确认层、逐卡 revision 和失败中断语义。
 - Module 批量按每张卡自身的 moduleIds 追加，不互相覆盖。
 - 验证：浏览器 fixture 442 assertions，0 failed。
+
+### 2026-11-29：Phase 4 Intake triage
+
+- 新增 `board_objects(kind='intake')`：标题、描述、来源、状态（pending/accepted/declined/snoozed/duplicate），operationId + revision。
+- API：`board-intake-list/create/update`。
+- Intake 视图可新建请求；Pending 项选择 owner/reviewer 后 **Accept** 生成 draft 卡片并标记 accepted，也可 Decline/Snooze/Duplicate。
+- 验证：task-store 76 tests passed；浏览器 fixture 443 assertions，0 failed。

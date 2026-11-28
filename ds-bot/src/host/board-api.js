@@ -66,6 +66,7 @@ export function createBoardApi({ store, roster, assertWritable, images, goalImag
     board.modules = modules.map(module => ({ ...module, itemCount:tasks.filter(task => (task.moduleIds ?? []).includes(module.id) && !task.parentTaskId && !task.archivedAt).length,
       doneCount:tasks.filter(task => (task.moduleIds ?? []).includes(module.id) && !task.parentTaskId && !task.archivedAt && task.status === 'done').length }))
     board.views = store.listViews?.(key) ?? []
+    board.intake = store.listIntake?.(key) ?? []
     const releasesInScope = new Map(releases.map(release => [release.id, release]))
     const releaseById = new Map(releases.map(release => [release.id, release]))
     const editableReleaseExists = releases.some(release => ['draft','queued'].includes(release.status))

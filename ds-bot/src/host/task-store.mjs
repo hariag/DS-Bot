@@ -136,7 +136,8 @@ const validTaskType = value => typeof value === 'string' && TASK_TYPE_SET.has(va
 const TASK_PRIORITIES = ['urgent', 'high', 'medium', 'low', 'none']
 const CYCLE_STATUSES = new Set(['draft', 'upcoming', 'active', 'completed'])
 const MODULE_STATUSES = new Set(['backlog', 'planned', 'in-progress', 'paused', 'completed', 'cancelled'])
-const BOARD_OBJECT_KINDS = new Set(['cycle', 'module'])
+const BOARD_OBJECT_KINDS = new Set(['cycle', 'module', 'intake'])
+const INTAKE_STATUSES = new Set(['pending', 'accepted', 'declined', 'snoozed', 'duplicate'])
 const RELATION_TYPES = new Set(['relates_to', 'duplicate_of', 'blocks', 'blocked_by'])
 const VIEW_LAYOUTS = new Set(['board', 'list', 'table', 'calendar', 'timeline'])
 const VIEW_GROUPS = new Set(['status', 'priority', 'assignee', 'type', 'none'])
@@ -1185,6 +1186,48 @@ const releaseIsDone = release => {
     listViews(scope) {
       if (!validId(scope)) throw new Error('invalid scope')
       return getAllBoardObjects('view').filter(view => view.scope === scope)
+    },
+    listIntake(scope) {
+      if (!validId(scope)) throw new Error('invalid scope')
+      return getAllBoardObjects('intake').filter(item => item.scope === scope).sort((left, right) => (right.createdAt ?? 0) - (left.createdAt ?? 0))
+    },
+    createIntake({ operationId, actor, item }) {
+      requireId(actor, 'actor')
+      if (!item || typeof item !== 'object' || Array.isArray(item)) throw new Error('invalid intake')
+      keysOnly(item, ['id','scope','title','description','source','status'])
+      const id = requireId(item.id, 'intake id'), scope = requireId(item.scope, 'scope')
+      if (typeof item.title !== 'string' || !item.title.trim() || Buffer.byteLength(item.title) > 200) throw new Error('invalid intake title')
+      if (item.description !== undefined && (typeof item.description !== 'string' || Buffer.byteLength(item.description) > 4096)) throw new Error('invalid intake description')
+      if (item.source !== undefined && (typeof item.source !== 'string' || Buffer.byteLength(item.source) > 200)) throw new Error('invalid intake source')
+      const status = item.status ?? 'pending'
+      if (!INTAKE_STATUSES.has(status)) throw new Error('invalid intake status')
+      const payload = { type:'intake-create', actor, item }
+      return transactSubject(operationId, actor, payload, () => ({ type:'intake', actor }), () => {
+        if (actor !== 'user') throw new Error('intake creation is not authorized')
+        if (getBoardObject('intake', id)) throw new Error('intake id exists')
+        const now = Date.now()
+        const record = { kind:'intake', id, scope, revision:1, title:item.title.trim(), status, createdAt:now, updatedAt:now, createdBy:actor,
+          ...(item.description ? { description:item.description } : {}), ...(item.source ? { source:item.source } : {}) }
+        saveBoardObject(null, record); return record
+      })
+    },
+    updateIntake({ operationId, actor, intakeId, expectedRevision, value }) {
+      requireId(actor, 'actor'); requireId(intakeId, 'intake id')
+      if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 1 || !value || typeof value !== 'object' || Array.isArray(value)) throw new Error('invalid intake update')
+      keysOnly(value, ['title','description','source','status'])
+      if (!Object.keys(value).length) throw new Error('empty intake update')
+      const payload = { type:'intake-update', actor, intakeId, expectedRevision, value }
+      return transactSubject(operationId, actor, payload, () => ({ type:'intake', actor }), () => {
+        if (actor !== 'user') throw new Error('intake update is not authorized')
+        const old = getBoardObject('intake', intakeId)
+        if (!old || old.revision !== expectedRevision) throw new Error('intake revision conflict')
+        const next = { ...old, revision:old.revision + 1, updatedAt:Date.now() }
+        if (Object.hasOwn(value, 'title')) { if (typeof value.title !== 'string' || !value.title.trim() || Buffer.byteLength(value.title) > 200) throw new Error('invalid intake title'); next.title = value.title.trim() }
+        if (Object.hasOwn(value, 'description')) { if (typeof value.description !== 'string' || Buffer.byteLength(value.description) > 4096) throw new Error('invalid intake description'); next.description = value.description }
+        if (Object.hasOwn(value, 'source')) { if (typeof value.source !== 'string' || Buffer.byteLength(value.source) > 200) throw new Error('invalid intake source'); next.source = value.source }
+        if (Object.hasOwn(value, 'status')) { if (!INTAKE_STATUSES.has(value.status)) throw new Error('invalid intake status'); next.status = value.status }
+        saveBoardObject(old, next); return next
+      })
     },
     createView({ operationId, actor, view }) {
       requireId(actor, 'actor')
