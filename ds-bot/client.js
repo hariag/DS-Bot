@@ -18841,6 +18841,16 @@ var ZH = {
   "before": "早于",
   "after": "晚于",
   "between": "介于",
+  "Set priority": "设置优先级",
+  "Set priority for selected cards": "为选中卡片设置优先级",
+  "Set estimate": "设置估算",
+  "Set estimate for selected cards": "为选中卡片设置估算",
+  "Set cycle": "设置周期",
+  "Set cycle for selected cards": "为选中卡片设置周期",
+  "Add to module": "添加到模块",
+  "Add selected cards to module": "将选中卡片添加到模块",
+  "Module": "模块",
+  "Field": "字段",
   "Labels": "标签",
   "Labels, one per line": "标签，每行一个",
   "Checklist": "清单",
@@ -73337,6 +73347,54 @@ function ScopedTaskBoard({ scope, title, close, request = call, goal, resolveRev
       setError(t("The view could not be saved."));
     }
   };
+  const bulkSetDetails = async (patch, label) => {
+    const ids = [...selectedIds];
+    if (!ids.length || bulkBusy || !window.crypto?.randomUUID) return;
+    const approved = await askBoardConfirm({ title: t("Update {count} cards", { count: ids.length }), rows: [{ label: t("Field"), before: t("Selected cards"), after: label }] });
+    if (!approved) return;
+    setBulkBusy(true);
+    let changed = 0;
+    try {
+      for (const id of ids) {
+        const task = allTasks.find((item) => item.id === id);
+        if (!task || task.archivedAt || !commandsFor(task).some((command) => command.type === "card-details")) continue;
+        await request("board-command", { scope, operationId: window.crypto.randomUUID(), taskId: id, expectedRevision: task.revision, type: "card-details", value: patch });
+        changed += 1;
+      }
+      setSelectedIds(/* @__PURE__ */ new Set());
+      setSelectionMode(false);
+      await load();
+      notify(t("Updated {count} cards", { count: changed }));
+    } catch (caught) {
+      setError(hostText(caught?.message) || t("Unable to update cards"));
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+  const bulkAddModule = async (moduleId, label) => {
+    const ids = [...selectedIds];
+    if (!ids.length || !moduleId || bulkBusy || !window.crypto?.randomUUID) return;
+    const approved = await askBoardConfirm({ title: t("Update {count} cards", { count: ids.length }), rows: [{ label: t("Module"), before: t("Selected cards"), after: label }] });
+    if (!approved) return;
+    setBulkBusy(true);
+    let changed = 0;
+    try {
+      for (const id of ids) {
+        const task = allTasks.find((item) => item.id === id);
+        if (!task || task.archivedAt || (task.moduleIds ?? []).includes(moduleId) || !commandsFor(task).some((command) => command.type === "card-details")) continue;
+        await request("board-command", { scope, operationId: window.crypto.randomUUID(), taskId: id, expectedRevision: task.revision, type: "card-details", value: { moduleIds: [...task.moduleIds ?? [], moduleId] } });
+        changed += 1;
+      }
+      setSelectedIds(/* @__PURE__ */ new Set());
+      setSelectionMode(false);
+      await load();
+      notify(t("Updated {count} cards", { count: changed }));
+    } catch (caught) {
+      setError(hostText(caught?.message) || t("Unable to update cards"));
+    } finally {
+      setBulkBusy(false);
+    }
+  };
   const bulkArchive = async () => {
     const ids = [...selectedIds];
     if (!ids.length || bulkBusy || !window.crypto?.randomUUID) return;
@@ -74700,6 +74758,48 @@ function ScopedTaskBoard({ scope, title, close, request = call, goal, resolveRev
           } },
           (0, import_react82.createElement)("option", { value: "" }, t("Add to release")),
           orderedReleases.filter((release) => ["draft", "queued"].includes(release.status)).map((release) => (0, import_react82.createElement)("option", { key: release.id, value: release.id }, textValue(release.name) || release.id))
+        )) : null,
+        (0, import_react82.createElement)("label", { className: "bt-board-bulk-select" }, (0, import_react82.createElement)("span", null, t("Priority")), (0, import_react82.createElement)(
+          "select",
+          { defaultValue: "", disabled: bulkBusy || !selectedIds.size, "aria-label": t("Set priority for selected cards"), onChange: (event) => {
+            const next = event.target.value;
+            event.target.value = "";
+            if (next) void bulkSetDetails({ priority: next }, t(TASK_PRIORITIES.find(([id]) => id === next)?.[1] ?? "No priority"));
+          } },
+          (0, import_react82.createElement)("option", { value: "" }, t("Set priority")),
+          TASK_PRIORITIES.map(([id, label]) => (0, import_react82.createElement)("option", { key: id, value: id }, t(label)))
+        )),
+        (0, import_react82.createElement)("label", { className: "bt-board-bulk-select" }, (0, import_react82.createElement)("span", null, t("Estimate")), (0, import_react82.createElement)(
+          "select",
+          { defaultValue: "", disabled: bulkBusy || !selectedIds.size, "aria-label": t("Set estimate for selected cards"), onChange: (event) => {
+            const next = event.target.value;
+            event.target.value = "";
+            if (next) void bulkSetDetails({ estimate: next === "none" ? null : Number(next) }, next === "none" ? t("None") : String(next));
+          } },
+          (0, import_react82.createElement)("option", { value: "" }, t("Set estimate")),
+          (0, import_react82.createElement)("option", { value: "none" }, t("Clear")),
+          [1, 2, 3, 5, 8, 13, 21].map((value) => (0, import_react82.createElement)("option", { key: value, value: String(value) }, String(value)))
+        )),
+        (data?.cycles ?? []).length ? (0, import_react82.createElement)("label", { className: "bt-board-bulk-select" }, (0, import_react82.createElement)("span", null, t("Cycle")), (0, import_react82.createElement)(
+          "select",
+          { defaultValue: "", disabled: bulkBusy || !selectedIds.size, "aria-label": t("Set cycle for selected cards"), onChange: (event) => {
+            const next = event.target.value;
+            event.target.value = "";
+            if (next) void bulkSetDetails({ cycleId: next === "none" ? null : next }, next === "none" ? t("No cycle") : textValue((data.cycles ?? []).find((cycle) => cycle.id === next)?.name) || next);
+          } },
+          (0, import_react82.createElement)("option", { value: "" }, t("Set cycle")),
+          (0, import_react82.createElement)("option", { value: "none" }, t("No cycle")),
+          (data.cycles ?? []).map((cycle) => (0, import_react82.createElement)("option", { key: cycle.id, value: cycle.id }, textValue(cycle.name) || cycle.id))
+        )) : null,
+        (data?.modules ?? []).length ? (0, import_react82.createElement)("label", { className: "bt-board-bulk-select" }, (0, import_react82.createElement)("span", null, t("Module")), (0, import_react82.createElement)(
+          "select",
+          { defaultValue: "", disabled: bulkBusy || !selectedIds.size, "aria-label": t("Add selected cards to module"), onChange: (event) => {
+            const next = event.target.value;
+            event.target.value = "";
+            if (next) void bulkAddModule(next, textValue((data.modules ?? []).find((module2) => module2.id === next)?.name) || next);
+          } },
+          (0, import_react82.createElement)("option", { value: "" }, t("Add to module")),
+          (data.modules ?? []).map((module2) => (0, import_react82.createElement)("option", { key: module2.id, value: module2.id }, textValue(module2.name) || module2.id))
         )) : null,
         (0, import_react82.createElement)("button", { type: "button", className: "bt-card-mini", disabled: bulkBusy, onClick: () => {
           setSelectedIds(/* @__PURE__ */ new Set());

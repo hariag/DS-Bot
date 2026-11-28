@@ -3357,6 +3357,45 @@ function ScopedTaskBoard({ scope, title, close, request = call, goal, resolveRev
       setViewName(''); setViewsOpen(false); await load(generation.current, true)
     } catch { setError(t('The view could not be saved.')) }
   }
+  const bulkSetDetails = async (patch, label) => {
+    const ids = [...selectedIds]
+    if (!ids.length || bulkBusy || !window.crypto?.randomUUID) return
+    const approved = await askBoardConfirm({ title:t('Update {count} cards', { count:ids.length }), rows:[{ label:t('Field'), before:t('Selected cards'), after:label }] })
+    if (!approved) return
+    setBulkBusy(true)
+    let changed = 0
+    try {
+      for (const id of ids) {
+        const task = allTasks.find(item => item.id === id)
+        if (!task || task.archivedAt || !commandsFor(task).some(command => command.type === 'card-details')) continue
+        await request('board-command', { scope, operationId:window.crypto.randomUUID(), taskId:id, expectedRevision:task.revision, type:'card-details', value:patch })
+        changed += 1
+      }
+      setSelectedIds(new Set()); setSelectionMode(false)
+      await load()
+      notify(t('Updated {count} cards', { count:changed }))
+    } catch (caught) { setError(hostText(caught?.message) || t('Unable to update cards')) }
+    finally { setBulkBusy(false) }
+  }
+  const bulkAddModule = async (moduleId, label) => {
+    const ids = [...selectedIds]
+    if (!ids.length || !moduleId || bulkBusy || !window.crypto?.randomUUID) return
+    const approved = await askBoardConfirm({ title:t('Update {count} cards', { count:ids.length }), rows:[{ label:t('Module'), before:t('Selected cards'), after:label }] })
+    if (!approved) return
+    setBulkBusy(true)
+    let changed = 0
+    try {
+      for (const id of ids) {
+        const task = allTasks.find(item => item.id === id)
+        if (!task || task.archivedAt || (task.moduleIds ?? []).includes(moduleId) || !commandsFor(task).some(command => command.type === 'card-details')) continue
+        await request('board-command', { scope, operationId:window.crypto.randomUUID(), taskId:id, expectedRevision:task.revision, type:'card-details', value:{ moduleIds:[...(task.moduleIds ?? []), moduleId] } })
+        changed += 1
+      }
+      setSelectedIds(new Set()); setSelectionMode(false)
+      await load(); notify(t('Updated {count} cards', { count:changed }))
+    } catch (caught) { setError(hostText(caught?.message) || t('Unable to update cards')) }
+    finally { setBulkBusy(false) }
+  }
   const bulkArchive = async () => {
     const ids = [...selectedIds]
     if (!ids.length || bulkBusy || !window.crypto?.randomUUID) return
@@ -4246,6 +4285,14 @@ function ScopedTaskBoard({ scope, title, close, request = call, goal, resolveRev
           h('option', { value:'' }, t('Set owner')), (Array.isArray(actors) ? actors : []).filter(actor => actor.id !== 'user').map(actor => h('option', { key:actor.id, value:actor.id }, actor.name || actor.id)))),
         !retired && orderedReleases.some(release => ['draft','queued'].includes(release.status)) ? h('label', { className:'bt-board-bulk-select' }, h('span', null, t('Release')), h('select', { defaultValue:'', disabled:bulkBusy || !selectedIds.size, 'aria-label':t('Add selected cards to release'), onChange:event => { const next=event.target.value; event.target.value=''; if(next) void bulkAssignRelease(next) } },
           h('option', { value:'' }, t('Add to release')), orderedReleases.filter(release => ['draft','queued'].includes(release.status)).map(release => h('option', { key:release.id, value:release.id }, textValue(release.name) || release.id)))) : null,
+        h('label', { className:'bt-board-bulk-select' }, h('span', null, t('Priority')), h('select', { defaultValue:'', disabled:bulkBusy || !selectedIds.size, 'aria-label':t('Set priority for selected cards'), onChange:event => { const next=event.target.value; event.target.value=''; if(next) void bulkSetDetails({ priority:next }, t(TASK_PRIORITIES.find(([id]) => id === next)?.[1] ?? 'No priority')) } },
+          h('option', { value:'' }, t('Set priority')), TASK_PRIORITIES.map(([id,label]) => h('option', { key:id, value:id }, t(label))))),
+        h('label', { className:'bt-board-bulk-select' }, h('span', null, t('Estimate')), h('select', { defaultValue:'', disabled:bulkBusy || !selectedIds.size, 'aria-label':t('Set estimate for selected cards'), onChange:event => { const next=event.target.value; event.target.value=''; if(next) void bulkSetDetails({ estimate:next === 'none' ? null : Number(next) }, next === 'none' ? t('None') : String(next)) } },
+          h('option', { value:'' }, t('Set estimate')), h('option', { value:'none' }, t('Clear')), [1,2,3,5,8,13,21].map(value => h('option', { key:value, value:String(value) }, String(value))))),
+        (data?.cycles ?? []).length ? h('label', { className:'bt-board-bulk-select' }, h('span', null, t('Cycle')), h('select', { defaultValue:'', disabled:bulkBusy || !selectedIds.size, 'aria-label':t('Set cycle for selected cards'), onChange:event => { const next=event.target.value; event.target.value=''; if(next) void bulkSetDetails({ cycleId:next === 'none' ? null : next }, next === 'none' ? t('No cycle') : textValue((data.cycles ?? []).find(cycle => cycle.id === next)?.name) || next) } },
+          h('option', { value:'' }, t('Set cycle')), h('option', { value:'none' }, t('No cycle')), (data.cycles ?? []).map(cycle => h('option', { key:cycle.id, value:cycle.id }, textValue(cycle.name) || cycle.id)))) : null,
+        (data?.modules ?? []).length ? h('label', { className:'bt-board-bulk-select' }, h('span', null, t('Module')), h('select', { defaultValue:'', disabled:bulkBusy || !selectedIds.size, 'aria-label':t('Add selected cards to module'), onChange:event => { const next=event.target.value; event.target.value=''; if(next) void bulkAddModule(next, textValue((data.modules ?? []).find(module => module.id === next)?.name) || next) } },
+          h('option', { value:'' }, t('Add to module')), (data.modules ?? []).map(module => h('option', { key:module.id, value:module.id }, textValue(module.name) || module.id)))) : null,
         h('button', { type:'button', className:'bt-card-mini', disabled:bulkBusy, onClick:() => { setSelectedIds(new Set()); setSelectionMode(false) } }, t('Clear selection'))) : null,
       view === 'status' && data?.summary ? h('div', { className:'bt-board-summary', role:'status', 'aria-label':t('Board summary') },
         h('span', null, h('b', null, data.summary.statuses?.working ?? 0), ' ', t('In progress')),
