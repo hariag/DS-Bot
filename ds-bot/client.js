@@ -18851,6 +18851,17 @@ var ZH = {
   "Add selected cards to module": "将选中卡片添加到模块",
   "Module": "模块",
   "Field": "字段",
+  "Intake": "收件箱",
+  "New intake item": "新建收件项",
+  "Requests waiting for triage.": "等待分诊的请求。",
+  "Accepted": "已接受",
+  "Snoozed": "已稍后处理",
+  "Accept": "接受",
+  "Snooze": "稍后",
+  "No intake items.": "暂无收件项。",
+  "The intake item could not be created.": "收件项创建失败。",
+  "The intake item could not be updated.": "收件项更新失败。",
+  "The intake item could not be accepted.": "收件项接受失败。",
   "Labels": "标签",
   "Labels, one per line": "标签，每行一个",
   "Checklist": "清单",
@@ -71053,6 +71064,94 @@ function TaskItemLink({ item, actors, onOpen }) {
     ) : null
   );
 }
+function IntakeView({ items, actors, disabled, onCreate, onUpdate, onAccept }) {
+  const [adding, setAdding] = (0, import_react82.useState)(false);
+  const [title, setTitle] = (0, import_react82.useState)("");
+  const [description, setDescription] = (0, import_react82.useState)("");
+  const [source, setSource] = (0, import_react82.useState)("");
+  const [busy, setBusy] = (0, import_react82.useState)(false);
+  const [error, setError] = (0, import_react82.useState)("");
+  const bots = (Array.isArray(actors) ? actors : []).filter((actor) => actor && actor.id !== "user");
+  const [assignments, setAssignments] = (0, import_react82.useState)({});
+  const statusLabel = (status) => t({ pending: "Pending", accepted: "Accepted", declined: "Declined", snoozed: "Snoozed", duplicate: "Duplicate" }[status] ?? status);
+  const submit = async (event) => {
+    event.preventDefault();
+    if (busy || !title.trim()) return;
+    setBusy(true);
+    setError("");
+    try {
+      const result = await onCreate({ title: title.trim(), description: description.trim(), source: source.trim() });
+      if (result === false) setError(t("The intake item could not be created."));
+      else {
+        setTitle("");
+        setDescription("");
+        setSource("");
+        setAdding(false);
+      }
+    } catch {
+      setError(t("The intake item could not be created."));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const assign = (item) => assignments[item.id] ?? { owner: bots[0]?.id ?? "", reviewer: bots[1]?.id ?? bots[0]?.id ?? "" };
+  return (0, import_react82.createElement)(
+    "section",
+    { className: "bt-board-section", "aria-label": t("Intake") },
+    (0, import_react82.createElement)(
+      "div",
+      { className: "bt-board-section-heading bt-board-section-heading-row" },
+      (0, import_react82.createElement)("div", null, (0, import_react82.createElement)("h3", null, t("Intake")), (0, import_react82.createElement)("p", null, t("Requests waiting for triage."))),
+      (0, import_react82.createElement)("button", { type: "button", className: "bt-btn bt-btn-ghost", disabled, onClick: () => setAdding((value) => !value) }, (0, import_react82.createElement)(PlusIcon), t("New intake item"))
+    ),
+    adding ? (0, import_react82.createElement)(
+      "form",
+      { className: "bt-planning-form", onSubmit: submit },
+      (0, import_react82.createElement)("label", { className: "bt-field" }, (0, import_react82.createElement)("span", null, t("Title")), (0, import_react82.createElement)("input", { value: title, disabled: busy, maxLength: 200, "aria-label": t("Title"), onChange: (event) => setTitle(event.target.value) })),
+      (0, import_react82.createElement)("label", { className: "bt-field" }, (0, import_react82.createElement)("span", null, t("Source")), (0, import_react82.createElement)("input", { value: source, disabled: busy, maxLength: 200, "aria-label": t("Source"), onChange: (event) => setSource(event.target.value) })),
+      (0, import_react82.createElement)("label", { className: "bt-field" }, (0, import_react82.createElement)("span", null, t("Description")), (0, import_react82.createElement)("textarea", { value: description, disabled: busy, rows: 3, "aria-label": t("Description"), onChange: (event) => setDescription(event.target.value) })),
+      (0, import_react82.createElement)(
+        "div",
+        { className: "bt-card-editor-actions" },
+        (0, import_react82.createElement)("button", { type: "button", className: "bt-btn bt-btn-ghost", disabled: busy, onClick: () => setAdding(false) }, t("Cancel")),
+        (0, import_react82.createElement)("button", { type: "submit", className: "bt-btn bt-btn-primary", disabled: busy || !title.trim() }, t("Create"))
+      ),
+      error ? (0, import_react82.createElement)("p", { className: "bt-form-error", role: "alert" }, error) : null
+    ) : null,
+    items.length ? (0, import_react82.createElement)("div", { className: "bt-planning-grid" }, items.map((item) => (0, import_react82.createElement)(
+      "article",
+      { key: item.id, className: "bt-planning-card", "data-intake-id": item.id },
+      (0, import_react82.createElement)("header", null, (0, import_react82.createElement)("strong", null, item.title), (0, import_react82.createElement)("span", { className: "bt-work-status" }, statusLabel(item.status))),
+      item.source ? (0, import_react82.createElement)("p", { className: "bt-card-muted" }, t("Source") + ": " + item.source) : null,
+      item.description ? (0, import_react82.createElement)("p", null, item.description) : null,
+      item.status === "pending" ? (0, import_react82.createElement)(
+        "div",
+        { className: "bt-card-form" },
+        (0, import_react82.createElement)("label", { className: "bt-field" }, (0, import_react82.createElement)("span", null, t("Owner")), (0, import_react82.createElement)(
+          "select",
+          { value: assign(item).owner, disabled: disabled || busy, "aria-label": t("Owner"), onChange: (event) => setAssignments((current2) => ({ ...current2, [item.id]: { ...assign(item), owner: event.target.value } })) },
+          bots.map((actor) => (0, import_react82.createElement)("option", { key: actor.id, value: actor.id }, actor.name || actor.id))
+        )),
+        (0, import_react82.createElement)("label", { className: "bt-field" }, (0, import_react82.createElement)("span", null, t("Independent reviewer")), (0, import_react82.createElement)(
+          "select",
+          { value: assign(item).reviewer, disabled: disabled || busy, "aria-label": t("Independent reviewer"), onChange: (event) => setAssignments((current2) => ({ ...current2, [item.id]: { ...assign(item), reviewer: event.target.value } })) },
+          bots.filter((actor) => actor.id !== assign(item).owner).map((actor) => (0, import_react82.createElement)("option", { key: actor.id, value: actor.id }, actor.name || actor.id))
+        )),
+        (0, import_react82.createElement)(
+          "div",
+          { className: "bt-card-editor-actions" },
+          (0, import_react82.createElement)("button", { type: "button", className: "bt-btn bt-btn-primary", disabled: disabled || busy || !assign(item).owner || !assign(item).reviewer, onClick: () => {
+            setBusy(true);
+            void onAccept(item, assign(item)).finally(() => setBusy(false));
+          } }, t("Accept")),
+          (0, import_react82.createElement)("button", { type: "button", className: "bt-card-mini", disabled: disabled || busy, onClick: () => void onUpdate(item, "declined") }, t("Decline")),
+          (0, import_react82.createElement)("button", { type: "button", className: "bt-card-mini", disabled: disabled || busy, onClick: () => void onUpdate(item, "snoozed") }, t("Snooze")),
+          (0, import_react82.createElement)("button", { type: "button", className: "bt-card-mini", disabled: disabled || busy, onClick: () => void onUpdate(item, "duplicate") }, t("Duplicate"))
+        )
+      ) : null
+    ))) : (0, import_react82.createElement)("p", { className: "bt-card-muted" }, t("No intake items."))
+  );
+}
 function RelationsBlock({ task, tasks, editable, disabled, onSave, onOpen }) {
   const current2 = relationsOf(task);
   const [type, setType] = (0, import_react82.useState)("relates_to");
@@ -73347,6 +73446,43 @@ function ScopedTaskBoard({ scope, title, close, request = call, goal, resolveRev
       setError(t("The view could not be saved."));
     }
   };
+  const createIntakeItem = async (item) => {
+    if (!window.crypto?.randomUUID) return false;
+    try {
+      await request("board-intake-create", { scope, operationId: window.crypto.randomUUID(), item: { id: `intake-${window.crypto.randomUUID()}`, ...item } });
+      await load(generation.current, true);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const updateIntakeItem = async (item, status) => {
+    if (!window.crypto?.randomUUID) return;
+    try {
+      await request("board-intake-update", { scope, operationId: window.crypto.randomUUID(), intakeId: item.id, expectedRevision: item.revision, value: { status } });
+      await load(generation.current, true);
+    } catch {
+      setError(t("The intake item could not be updated."));
+    }
+  };
+  const acceptIntakeItem = async (item, people) => {
+    if (!window.crypto?.randomUUID) return;
+    try {
+      await request("board-command", { scope, operationId: window.crypto.randomUUID(), taskId: `card-${window.crypto.randomUUID()}`, type: "create", value: {
+        title: item.title,
+        description: item.description ?? "",
+        owner: people.owner,
+        reviewer: people.reviewer,
+        acceptance: "To be defined.",
+        type: "feature",
+        draft: true
+      } });
+      await request("board-intake-update", { scope, operationId: window.crypto.randomUUID(), intakeId: item.id, expectedRevision: item.revision, value: { status: "accepted" } });
+      await load(generation.current, true);
+    } catch {
+      setError(t("The intake item could not be accepted."));
+    }
+  };
   const bulkSetDetails = async (patch, label) => {
     const ids = [...selectedIds];
     if (!ids.length || bulkBusy || !window.crypto?.randomUUID) return;
@@ -74547,7 +74683,7 @@ function ScopedTaskBoard({ scope, title, close, request = call, goal, resolveRev
         (0, import_react82.createElement)(
           "div",
           { className: "bt-board-views", role: "group", "aria-label": t("Board view") },
-          [["status", "Status"], ["type", "Type"], ...releaseSupported ? [["release", "Release"]] : [], ["cycles", "Cycles"], ["modules", "Modules"], ...archivedTasks.length > 0 || canAct ? [["archive", "Archive"]] : [], ["activity", "Activity"], ...scope.kind === "room" && !retired ? [["project", "Project coordination"]] : []].map(([id, label]) => (0, import_react82.createElement)("button", { key: id, type: "button", className: "bt-board-view", "aria-pressed": view === id, onClick: () => chooseView(id) }, t(label)))
+          [["status", "Status"], ["type", "Type"], ...releaseSupported ? [["release", "Release"]] : [], ["cycles", "Cycles"], ["modules", "Modules"], ["intake", "Intake"], ...archivedTasks.length > 0 || canAct ? [["archive", "Archive"]] : [], ["activity", "Activity"], ...scope.kind === "room" && !retired ? [["project", "Project coordination"]] : []].map(([id, label]) => (0, import_react82.createElement)("button", { key: id, type: "button", className: "bt-board-view", "aria-pressed": view === id, onClick: () => chooseView(id) }, t(label)))
         ),
         view === "status" ? (0, import_react82.createElement)(
           "div",
@@ -74895,6 +75031,7 @@ function ScopedTaskBoard({ scope, title, close, request = call, goal, resolveRev
         view === "type" ? typeSection() : null,
         view === "cycles" ? (0, import_react82.createElement)(PlanningView, { kind: "cycle", items: data.cycles ?? [], tasks: data.tasks, disabled: !canAct, onCreate: (value) => createPlanning("cycle", value), onOpenTask: (id) => setSelectedCard({ key, id }) }) : null,
         view === "modules" ? (0, import_react82.createElement)(PlanningView, { kind: "module", items: data.modules ?? [], tasks: data.tasks, disabled: !canAct, onCreate: (value) => createPlanning("module", value), onOpenTask: (id) => setSelectedCard({ key, id }) }) : null,
+        view === "intake" ? (0, import_react82.createElement)(IntakeView, { items: data.intake ?? [], actors, disabled: !canAct, onCreate: createIntakeItem, onUpdate: updateIntakeItem, onAccept: acceptIntakeItem }) : null,
         view === "release" && releaseSupported ? releaseSection() : null,
         view === "archive" ? archiveSection() : null,
         view === "activity" ? activitySection() : null,

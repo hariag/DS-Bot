@@ -1995,6 +1995,56 @@ function TaskItemLink({ item, actors, onOpen }) {
       item.progress.summary, !item.blocked && !item.stale ? ' · ' + t('Next action') + ' · ' + item.progress.next : '') : null)
 }
 
+function IntakeView({ items, actors, disabled, onCreate, onUpdate, onAccept }) {
+  const [adding, setAdding] = useState(false)
+  const [title, setTitle] = useState('')
+  const [description, setDescription] = useState('')
+  const [source, setSource] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const bots = (Array.isArray(actors) ? actors : []).filter(actor => actor && actor.id !== 'user')
+  const [assignments, setAssignments] = useState({})
+  const statusLabel = status => t(({pending:'Pending',accepted:'Accepted',declined:'Declined',snoozed:'Snoozed',duplicate:'Duplicate'})[status] ?? status)
+  const submit = async event => {
+    event.preventDefault()
+    if (busy || !title.trim()) return
+    setBusy(true); setError('')
+    try {
+      const result = await onCreate({ title:title.trim(), description:description.trim(), source:source.trim() })
+      if (result === false) setError(t('The intake item could not be created.'))
+      else { setTitle(''); setDescription(''); setSource(''); setAdding(false) }
+    } catch { setError(t('The intake item could not be created.')) }
+    finally { setBusy(false) }
+  }
+  const assign = item => assignments[item.id] ?? { owner:bots[0]?.id ?? '', reviewer:bots[1]?.id ?? bots[0]?.id ?? '' }
+  return h('section', { className:'bt-board-section', 'aria-label':t('Intake') },
+    h('div', { className:'bt-board-section-heading bt-board-section-heading-row' },
+      h('div', null, h('h3', null, t('Intake')), h('p', null, t('Requests waiting for triage.'))),
+      h('button', { type:'button', className:'bt-btn bt-btn-ghost', disabled, onClick:() => setAdding(value => !value) }, h(PlusIcon), t('New intake item'))),
+    adding ? h('form', { className:'bt-planning-form', onSubmit:submit },
+      h('label', { className:'bt-field' }, h('span', null, t('Title')), h('input', { value:title, disabled:busy, maxLength:200, 'aria-label':t('Title'), onChange:event => setTitle(event.target.value) })),
+      h('label', { className:'bt-field' }, h('span', null, t('Source')), h('input', { value:source, disabled:busy, maxLength:200, 'aria-label':t('Source'), onChange:event => setSource(event.target.value) })),
+      h('label', { className:'bt-field' }, h('span', null, t('Description')), h('textarea', { value:description, disabled:busy, rows:3, 'aria-label':t('Description'), onChange:event => setDescription(event.target.value) })),
+      h('div', { className:'bt-card-editor-actions' },
+        h('button', { type:'button', className:'bt-btn bt-btn-ghost', disabled:busy, onClick:() => setAdding(false) }, t('Cancel')),
+        h('button', { type:'submit', className:'bt-btn bt-btn-primary', disabled:busy || !title.trim() }, t('Create'))),
+      error ? h('p', { className:'bt-form-error', role:'alert' }, error) : null) : null,
+    items.length ? h('div', { className:'bt-planning-grid' }, items.map(item => h('article', { key:item.id, className:'bt-planning-card', 'data-intake-id':item.id },
+      h('header', null, h('strong', null, item.title), h('span', { className:'bt-work-status' }, statusLabel(item.status))),
+      item.source ? h('p', { className:'bt-card-muted' }, t('Source') + ': ' + item.source) : null,
+      item.description ? h('p', null, item.description) : null,
+      item.status === 'pending' ? h('div', { className:'bt-card-form' },
+        h('label', { className:'bt-field' }, h('span', null, t('Owner')), h('select', { value:assign(item).owner, disabled:disabled || busy, 'aria-label':t('Owner'), onChange:event => setAssignments(current => ({ ...current, [item.id]:{ ...assign(item), owner:event.target.value } })) },
+          bots.map(actor => h('option', { key:actor.id, value:actor.id }, actor.name || actor.id)))),
+        h('label', { className:'bt-field' }, h('span', null, t('Independent reviewer')), h('select', { value:assign(item).reviewer, disabled:disabled || busy, 'aria-label':t('Independent reviewer'), onChange:event => setAssignments(current => ({ ...current, [item.id]:{ ...assign(item), reviewer:event.target.value } })) },
+          bots.filter(actor => actor.id !== assign(item).owner).map(actor => h('option', { key:actor.id, value:actor.id }, actor.name || actor.id)))),
+        h('div', { className:'bt-card-editor-actions' },
+          h('button', { type:'button', className:'bt-btn bt-btn-primary', disabled:disabled || busy || !assign(item).owner || !assign(item).reviewer, onClick:() => { setBusy(true); void onAccept(item, assign(item)).finally(() => setBusy(false)) } }, t('Accept')),
+          h('button', { type:'button', className:'bt-card-mini', disabled:disabled || busy, onClick:() => void onUpdate(item, 'declined') }, t('Decline')),
+          h('button', { type:'button', className:'bt-card-mini', disabled:disabled || busy, onClick:() => void onUpdate(item, 'snoozed') }, t('Snooze')),
+          h('button', { type:'button', className:'bt-card-mini', disabled:disabled || busy, onClick:() => void onUpdate(item, 'duplicate') }, t('Duplicate')))) : null))) : h('p', { className:'bt-card-muted' }, t('No intake items.')))
+}
+
 function RelationsBlock({ task, tasks, editable, disabled, onSave, onOpen }) {
   const current = relationsOf(task)
   const [type, setType] = useState('relates_to')
@@ -3357,6 +3407,30 @@ function ScopedTaskBoard({ scope, title, close, request = call, goal, resolveRev
       setViewName(''); setViewsOpen(false); await load(generation.current, true)
     } catch { setError(t('The view could not be saved.')) }
   }
+  const createIntakeItem = async item => {
+    if (!window.crypto?.randomUUID) return false
+    try {
+      await request('board-intake-create', { scope, operationId:window.crypto.randomUUID(), item:{ id:`intake-${window.crypto.randomUUID()}`, ...item } })
+      await load(generation.current, true); return true
+    } catch { return false }
+  }
+  const updateIntakeItem = async (item, status) => {
+    if (!window.crypto?.randomUUID) return
+    try {
+      await request('board-intake-update', { scope, operationId:window.crypto.randomUUID(), intakeId:item.id, expectedRevision:item.revision, value:{ status } })
+      await load(generation.current, true)
+    } catch { setError(t('The intake item could not be updated.')) }
+  }
+  const acceptIntakeItem = async (item, people) => {
+    if (!window.crypto?.randomUUID) return
+    try {
+      await request('board-command', { scope, operationId:window.crypto.randomUUID(), taskId:`card-${window.crypto.randomUUID()}`, type:'create', value:{
+        title:item.title, description:item.description ?? '', owner:people.owner, reviewer:people.reviewer, acceptance:'To be defined.', type:'feature', draft:true,
+      } })
+      await request('board-intake-update', { scope, operationId:window.crypto.randomUUID(), intakeId:item.id, expectedRevision:item.revision, value:{ status:'accepted' } })
+      await load(generation.current, true)
+    } catch { setError(t('The intake item could not be accepted.')) }
+  }
   const bulkSetDetails = async (patch, label) => {
     const ids = [...selectedIds]
     if (!ids.length || bulkBusy || !window.crypto?.randomUUID) return
@@ -4217,7 +4291,7 @@ function ScopedTaskBoard({ scope, title, close, request = call, goal, resolveRev
         h('button', { type: 'button', className: 'bt-card-mini', disabled: cancelBusy, onClick: () => cancel(pending) }, t('Safely cancel pending request'))) : null,
       h('div', { className: 'bt-board-toolbar' },
         h('div', { className: 'bt-board-views', role: 'group', 'aria-label': t('Board view') },
-          [['status', 'Status'], ['type', 'Type'], ...(releaseSupported ? [['release', 'Release']] : []), ['cycles', 'Cycles'], ['modules', 'Modules'], ...(archivedTasks.length > 0 || canAct ? [['archive', 'Archive']] : []), ['activity', 'Activity'], ...(scope.kind === 'room' && !retired ? [['project', 'Project coordination']] : [])].map(([id, label]) =>
+          [['status', 'Status'], ['type', 'Type'], ...(releaseSupported ? [['release', 'Release']] : []), ['cycles', 'Cycles'], ['modules', 'Modules'], ['intake', 'Intake'], ...(archivedTasks.length > 0 || canAct ? [['archive', 'Archive']] : []), ['activity', 'Activity'], ...(scope.kind === 'room' && !retired ? [['project', 'Project coordination']] : [])].map(([id, label]) =>
             h('button', { key: id, type: 'button', className: 'bt-board-view', 'aria-pressed': view === id, onClick: () => chooseView(id) }, t(label)))),
         view === 'status' ? h('div', { className: 'bt-work-layout-switch', role: 'group', 'aria-label': t('Layout') },
           [['board', 'Board'], ['list', 'List'], ['table', 'Table'], ['calendar', 'Calendar'], ['timeline', 'Timeline']].map(([id, label]) =>
@@ -4337,6 +4411,7 @@ function ScopedTaskBoard({ scope, title, close, request = call, goal, resolveRev
           view === 'type' ? typeSection() : null,
           view === 'cycles' ? h(PlanningView, { kind:'cycle', items:data.cycles ?? [], tasks:data.tasks, disabled:!canAct, onCreate:value => createPlanning('cycle', value), onOpenTask:id => setSelectedCard({ key, id }) }) : null,
           view === 'modules' ? h(PlanningView, { kind:'module', items:data.modules ?? [], tasks:data.tasks, disabled:!canAct, onCreate:value => createPlanning('module', value), onOpenTask:id => setSelectedCard({ key, id }) }) : null,
+          view === 'intake' ? h(IntakeView, { items:data.intake ?? [], actors, disabled:!canAct, onCreate:createIntakeItem, onUpdate:updateIntakeItem, onAccept:acceptIntakeItem }) : null,
           view === 'release' && releaseSupported ? releaseSection() : null,
           view === 'archive' ? archiveSection() : null,
           view === 'activity' ? activitySection() : null,

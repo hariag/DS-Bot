@@ -1277,6 +1277,18 @@ test('typed relations validate and persist on a card', t => {
   assert.deepEqual(cleared.relations, [])
 })
 
+test('intake items are scoped, revision-bound triage records', t => {
+  const { store } = fixture(t)
+  const item = store.createIntake({ operationId:'intake-create', actor:'user', item:{ id:'intake-1', scope:'personal:user', title:'Customer request', description:'SSO', source:'Email' } })
+  assert.equal(item.status, 'pending'); assert.equal(item.title, 'Customer request')
+  assert.deepEqual(store.listIntake('personal:user').map(row => row.id), ['intake-1'])
+  const accepted = store.updateIntake({ operationId:'intake-accept', actor:'user', intakeId:'intake-1', expectedRevision:1, value:{ status:'accepted' } })
+  assert.equal(accepted.status, 'accepted'); assert.equal(accepted.revision, 2)
+  assert.throws(() => store.updateIntake({ operationId:'intake-stale', actor:'user', intakeId:'intake-1', expectedRevision:1, value:{ status:'declined' } }), /revision conflict/)
+  assert.throws(() => store.createIntake({ operationId:'intake-bad', actor:'user', item:{ id:'intake-2', scope:'personal:user', title:'', source:'Email' } }), /invalid intake title/)
+  assert.throws(() => store.updateIntake({ operationId:'intake-bad-status', actor:'user', intakeId:'intake-1', expectedRevision:2, value:{ status:'unknown' } }), /invalid intake status/)
+})
+
 test('saved views are scoped, revision-bound configuration objects', t => {
   const { store } = fixture(t)
   const view = store.createView({ operationId:'view-create', actor:'user', view:{ id:'view-1', scope:'personal:user', name:'Urgent', layout:'list', groupBy:'priority', order:'priority', filters:{ priority:'urgent', conditions:[{ field:'priority', operator:'is', value:'urgent' }] }, display:{ estimate:false } } })
