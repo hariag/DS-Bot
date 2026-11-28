@@ -144,3 +144,10 @@ DS-Bot 的 `scope` 只有 `room` 与 `personal`，没有 Plane 的 workspace/pro
 - Display 菜单可开关卡片上的 Type/Priority/Estimate/Start/Due/Assignee/Labels。
 - 当前筛选仍是看板既有单值筛选，保存视图会完整记录；操作符级富过滤留待下一阶段。
 - 验证：task-store 74 tests passed；浏览器 fixture 440 assertions，0 failed。
+
+### 2026-11-29：Phase 4 类型化 Relations
+
+- task body 新增 `relations`：`relates_to` / `duplicate_of` / `blocks` / `blocked_by`，目标必须是同 board 可见工作项，禁止自关联和重复类型。
+- `board-list` 只投影可见目标的 relations，避免跨 board 泄漏。
+- 卡片侧栏 Relations 区可查看/添加/移除关联，走 `card-details` revision/确认流程。
+- 验证：task-store 75 tests passed；浏览器 fixture 441 assertions，0 failed。

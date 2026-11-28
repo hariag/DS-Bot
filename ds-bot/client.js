@@ -18814,6 +18814,17 @@ var ZH = {
   "Save view": "保存视图",
   "Display properties": "显示属性",
   "The view could not be saved.": "视图保存失败。",
+  "Relations": "关联",
+  "Relates to": "相关",
+  "Duplicate of": "重复于",
+  "Blocks": "阻塞",
+  "Blocked by": "被阻塞",
+  "Relation": "关联类型",
+  "Related work item": "关联工作项",
+  "Choose a work item": "选择工作项",
+  "Add relation": "添加关联",
+  "No relations yet.": "暂无关联。",
+  "The relations could not be saved.": "关联保存失败。",
   "Labels": "标签",
   "Labels, one per line": "标签，每行一个",
   "Checklist": "清单",
@@ -68193,6 +68204,9 @@ var TASK_PRIORITY_KEYS = new Set(TASK_PRIORITIES.map(([id]) => id));
 var taskPriority = (task) => TASK_PRIORITY_KEYS.has(task?.priority) ? task.priority : "none";
 var taskEstimate = (task) => typeof task?.estimate === "number" && Number.isFinite(task.estimate) ? task.estimate : null;
 var taskStartDate = (task) => textValue(task?.startDate);
+var RELATION_TYPES = [["relates_to", "Relates to"], ["duplicate_of", "Duplicate of"], ["blocks", "Blocks"], ["blocked_by", "Blocked by"]];
+var RELATION_LABELS = Object.fromEntries(RELATION_TYPES);
+var relationsOf = (task) => Array.isArray(task?.relations) ? task.relations.filter((relation) => relation && RELATION_LABELS[relation.type] && typeof relation.taskId === "string") : [];
 var taskType = (task) => TASK_TYPE_KEYS.has(task?.type) ? task.type : "other";
 var releaseStatusLabel = (value) => t(RELEASE_STATUS_LABELS[value] ?? "Unknown");
 var releasePosition = (release) => typeof release?.position === "string" ? release.position : "";
@@ -70979,6 +70993,63 @@ function TaskItemLink({ item, actors, onOpen }) {
     ) : null
   );
 }
+function RelationsBlock({ task, tasks, editable, disabled, onSave, onOpen }) {
+  const current2 = relationsOf(task);
+  const [type, setType] = (0, import_react82.useState)("relates_to");
+  const [target, setTarget] = (0, import_react82.useState)("");
+  const [busy, setBusy] = (0, import_react82.useState)(false);
+  const [error, setError] = (0, import_react82.useState)("");
+  const candidates = (Array.isArray(tasks) ? tasks : []).filter((item) => item && item.id !== task.id && !item.legacy && !item.shared && typeof item.id === "string");
+  const save = async (next) => {
+    if (busy || disabled) return;
+    setBusy(true);
+    setError("");
+    try {
+      const result = await onSave(task, { relations: next });
+      if (result !== "committed" && result !== "cancelled") setError(t("The relations could not be saved."));
+    } catch {
+      setError(t("The relations could not be saved."));
+    } finally {
+      setBusy(false);
+    }
+  };
+  if (!current2.length && !editable) return null;
+  return (0, import_react82.createElement)(
+    SideSection,
+    { title: t("Relations") },
+    current2.length ? (0, import_react82.createElement)("div", { className: "bt-card-relations" }, current2.map((relation) => {
+      const related = candidates.find((item) => item.id === relation.taskId);
+      return (0, import_react82.createElement)(
+        "div",
+        { key: relation.type + ":" + relation.taskId, className: "bt-card-relation" },
+        (0, import_react82.createElement)("span", { className: "bt-board-chip" }, t(RELATION_LABELS[relation.type])),
+        related ? (0, import_react82.createElement)("button", { type: "button", className: "bt-work-link", onClick: () => onOpen?.(related.id) }, textValue(related.title) || related.id) : (0, import_react82.createElement)("span", null, relation.taskId),
+        editable ? (0, import_react82.createElement)("button", { type: "button", className: "bt-card-mini", disabled: disabled || busy, onClick: () => void save(current2.filter((item) => !(item.type === relation.type && item.taskId === relation.taskId))) }, t("Remove")) : null
+      );
+    })) : (0, import_react82.createElement)("p", { className: "bt-card-muted" }, t("No relations yet.")),
+    editable ? (0, import_react82.createElement)(
+      "div",
+      { className: "bt-card-form" },
+      (0, import_react82.createElement)("label", { className: "bt-field" }, (0, import_react82.createElement)("span", null, t("Relation")), (0, import_react82.createElement)(
+        "select",
+        { value: type, disabled: disabled || busy, "aria-label": t("Relation"), onChange: (event) => setType(event.target.value) },
+        RELATION_TYPES.map(([id, label]) => (0, import_react82.createElement)("option", { key: id, value: id }, t(label)))
+      )),
+      (0, import_react82.createElement)("label", { className: "bt-field" }, (0, import_react82.createElement)("span", null, t("Related work item")), (0, import_react82.createElement)(
+        "select",
+        { value: target, disabled: disabled || busy, "aria-label": t("Related work item"), onChange: (event) => setTarget(event.target.value) },
+        (0, import_react82.createElement)("option", { value: "" }, t("Choose a work item")),
+        candidates.map((item) => (0, import_react82.createElement)("option", { key: item.id, value: item.id }, textValue(item.title) || item.id))
+      )),
+      (0, import_react82.createElement)("button", { type: "button", className: "bt-btn bt-btn-ghost", disabled: disabled || busy || !target, onClick: () => {
+        const id = target;
+        setTarget("");
+        void save([...current2, { type, taskId: id }]);
+      } }, t("Add relation"))
+    ) : null,
+    error ? (0, import_react82.createElement)("p", { className: "bt-form-error", role: "alert" }, error) : null
+  );
+}
 function RelatedTasks({ task, tasks, actors, onOpen, onCreateItem, onMove }) {
   const [destination, setDestination] = (0, import_react82.useState)("");
   const parent = task.parentTaskId && tasks.find((item) => item.id === task.parentTaskId);
@@ -71755,6 +71826,7 @@ function TaskCardDialog({ scope, task, tasks, cycles = [], modules = [], command
           (0, import_react82.createElement)(DueEditor, { task, editable: canDetails, disabled: uncertain || busy, legacy, onSave: detailsSave }),
           (0, import_react82.createElement)(LabelsEditor, { task, editable: canDetails, disabled: uncertain || busy, onSave: detailsSave }),
           (0, import_react82.createElement)(DependenciesBlock, { task, tasks }),
+          (0, import_react82.createElement)(RelationsBlock, { task, tasks, editable: canDetails, disabled: uncertain || busy, onSave: detailsSave, onOpen: onOpenRelated }),
           (0, import_react82.createElement)(FactsBlock, { task }),
           (0, import_react82.createElement)("div", { className: "bt-card-side-block" }, (0, import_react82.createElement)(ShareTask, { task, commands, targets, disabled: uncertain || busy, onCommand })),
           !canEdit && !canDetails && !canComment && !canUpload && !canShare && !canUnshare && !canMove && !canSchedule && !canGoalEdit && !canHistoryTitle && !canRecover ? (0, import_react82.createElement)("p", { className: "bt-card-note" }, t("Read only")) : null,
@@ -75447,6 +75519,8 @@ var TASK_BOARD_CSS = `
 .bt-work-timeline-bar{position:absolute;top:2px;bottom:2px;border-radius:3px;background:var(--bt-accent);opacity:.75}
 .bt-card-modules{display:flex;flex-wrap:wrap;gap:4px 10px;max-height:120px;overflow:auto}
 .bt-card-modules label{display:inline-flex;align-items:center;gap:4px;font-size:12px}
+.bt-card-relations{display:flex;flex-direction:column;gap:4px;margin-bottom:6px}
+.bt-card-relation{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12px}
 .bt-planning-form{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;align-items:end;padding:10px;border:.5px solid var(--bt-line);border-radius:10px;background:var(--bt-card);margin-bottom:10px}
 .bt-planning-form .bt-card-editor-actions{grid-column:1/-1}
 .bt-planning-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,260px),1fr));gap:10px}
