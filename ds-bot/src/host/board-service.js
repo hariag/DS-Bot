@@ -882,6 +882,30 @@ export function install(rt) {
       case 'board-release-list':
         api.list(scope, principal)
         return store.listReleases(`${scope.kind}:${scope.id}`)
+      case 'board-cycle-list':
+        api.list(scope, principal)
+        return store.listBoardObjects('cycle', `${scope.kind}:${scope.id}`)
+      case 'board-cycle-create': {
+        api.list(scope, principal)
+        if (!payload.operationId || !payload.cycle) throw new Error('Invalid cycle request')
+        return store.createBoardObject({ operationId:payload.operationId, actor:'user', kind:'cycle', object:{ ...payload.cycle, scope:`${scope.kind}:${scope.id}` } })
+      }
+      case 'board-cycle-update': {
+        api.list(scope, principal)
+        return store.updateBoardObject({ operationId:payload.operationId, actor:'user', kind:'cycle', id:payload.cycleId, expectedRevision:payload.expectedRevision, value:payload.value })
+      }
+      case 'board-module-list':
+        api.list(scope, principal)
+        return store.listBoardObjects('module', `${scope.kind}:${scope.id}`)
+      case 'board-module-create': {
+        api.list(scope, principal)
+        if (!payload.operationId || !payload.module) throw new Error('Invalid module request')
+        return store.createBoardObject({ operationId:payload.operationId, actor:'user', kind:'module', object:{ ...payload.module, scope:`${scope.kind}:${scope.id}` } })
+      }
+      case 'board-module-update': {
+        api.list(scope, principal)
+        return store.updateBoardObject({ operationId:payload.operationId, actor:'user', kind:'module', id:payload.moduleId, expectedRevision:payload.expectedRevision, value:payload.value })
+      }
       case 'board-release-create': {
         api.list(scope, principal)
         if (!payload.operationId || !payload.release) throw new Error('Invalid release request')

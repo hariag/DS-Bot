@@ -1795,6 +1795,37 @@ function PriorityBlock({ task, editable, disabled, onSave }) {
     error ? h('p', { className: 'bt-form-error', role: 'alert' }, error) : null)
 }
 
+function PlanningBlock({ task, cycles = [], modules = [], editable, disabled, onSave }) {
+  const [cycleId, setCycleId] = useState(() => textValue(task.cycleId))
+  const [moduleIds, setModuleIds] = useState(() => Array.isArray(task.moduleIds) ? task.moduleIds : [])
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  useEffect(() => { setCycleId(textValue(task.cycleId)); setModuleIds(Array.isArray(task.moduleIds) ? task.moduleIds : []); setError('') }, [task.cycleId, task.moduleIds])
+  if (!cycles.length && !modules.length) return null
+  if (!editable) return h(SideSection, { title: t('Planning') },
+    h('div', { className:'bt-card-facts' },
+      h(Fact, { label:t('Cycle'), value:textValue(cycles.find(cycle => cycle.id === task.cycleId)?.name) || t('None') }),
+      h(Fact, { label:t('Modules'), value:modules.filter(module => (task.moduleIds ?? []).includes(module.id)).map(module => textValue(module.name) || module.id).join(', ') || t('None') })))
+  const save = async (patch) => {
+    if (busy || disabled) return
+    setBusy(true); setError('')
+    try {
+      const result = await onSave(task, patch)
+      if (result !== 'committed' && result !== 'cancelled') setError(t('The planning fields could not be saved.'))
+    } catch { setError(t('The planning fields could not be saved.')) }
+    finally { setBusy(false) }
+  }
+  return h(SideSection, { title:t('Planning') },
+    cycles.length ? h('label', { className:'bt-field' }, h('span', null, t('Cycle')),
+      h('select', { value:cycleId, disabled:disabled || busy, 'aria-label':t('Cycle'), onChange:event => { const next = event.target.value; setCycleId(next); void save({ cycleId:next || null }) } },
+        h('option', { value:'' }, t('No cycle')), cycles.map(cycle => h('option', { key:cycle.id, value:cycle.id }, textValue(cycle.name) || cycle.id)))) : null,
+    modules.length ? h('div', { className:'bt-field' }, h('span', null, t('Modules')),
+      h('div', { className:'bt-card-modules' }, modules.map(module => h('label', { key:module.id },
+        h('input', { type:'checkbox', checked:moduleIds.includes(module.id), disabled:disabled || busy, onChange:event => { const next = event.target.checked ? [...moduleIds, module.id] : moduleIds.filter(id => id !== module.id); setModuleIds(next); void save({ moduleIds:next }) } }),
+        h('span', null, textValue(module.name) || module.id))))) : null,
+    error ? h('p', { className:'bt-form-error', role:'alert' }, error) : null)
+}
+
 function EstimateBlock({ task, editable, disabled, onSave }) {
   const [value, setValue] = useState(() => taskEstimate(task) === null ? '' : String(taskEstimate(task)))
   const [busy, setBusy] = useState(false)
@@ -2147,7 +2178,52 @@ function RecoverTask({ task, targets, disabled, onCommand }) {
     h('button', { type:'submit', className:'bt-btn bt-btn-block', disabled:disabled || !selected }, t('Move task to group'))))
 }
 
-function TaskCardDialog({ scope, task, tasks, commands, actors, targets, retired, recoveryTargets, uploadEnabled, uncertain, onCommand, onUpload, request, onClose, onOpenRelated, onCreateItem, focusReturn, boardRef, pending, busy, error, onCheck, onCancel, cancelBusy, onDuplicate }) {
+function PlanningView({ kind, items, tasks, disabled, onCreate, onOpenTask }) {
+  const cycles = kind === 'cycle'
+  const [adding, setAdding] = useState(false)
+  const [name, setName] = useState('')
+  const [status, setStatus] = useState(cycles ? 'draft' : 'backlog')
+  const [startDate, setStartDate] = useState('')
+  const [endDate, setEndDate] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const statuses = cycles ? [['draft','Draft'],['upcoming','Upcoming'],['active','Active'],['completed','Completed']]
+    : [['backlog','Backlog'],['planned','Planned'],['in-progress','In progress'],['paused','Paused'],['completed','Completed'],['cancelled','Cancelled']]
+  const submit = async event => {
+    event.preventDefault()
+    if (busy || !name.trim()) return
+    setBusy(true); setError('')
+    try {
+      const result = await onCreate({ name:name.trim(), status, ...(startDate && endDate ? { startDate, endDate } : {}) })
+      if (result === false) setError(t('The {kind} could not be created.', { kind:t(cycles ? 'cycle' : 'module') }))
+      else { setName(''); setStartDate(''); setEndDate(''); setAdding(false) }
+    } catch { setError(t('The {kind} could not be created.', { kind:t(cycles ? 'cycle' : 'module') })) }
+    finally { setBusy(false) }
+  }
+  return h('section', { className:'bt-board-section', 'aria-label':t(cycles ? 'Cycles' : 'Modules') },
+    h('div', { className:'bt-board-section-heading bt-board-section-heading-row' },
+      h('div', null, h('h3', null, t(cycles ? 'Cycles' : 'Modules')), h('p', null, t(cycles ? 'Time-boxed work periods.' : 'Group work by feature or area.'))),
+      h('button', { type:'button', className:'bt-btn bt-btn-ghost', disabled, onClick:() => setAdding(value => !value) }, h(PlusIcon), t(cycles ? 'New cycle' : 'New module'))),
+    adding ? h('form', { className:'bt-planning-form', onSubmit:submit },
+      h('label', { className:'bt-field' }, h('span', null, t('Title')), h('input', { value:name, disabled:busy, maxLength:200, 'aria-label':t('Title'), onChange:event => setName(event.target.value) })),
+      h('label', { className:'bt-field' }, h('span', null, t('Status')), h('select', { value:status, disabled:busy, 'aria-label':t('Status'), onChange:event => setStatus(event.target.value) },
+        statuses.map(([id,label]) => h('option', { key:id, value:id }, t(label))))),
+      h('label', { className:'bt-field' }, h('span', null, t('Start date')), h('input', { type:'date', value:startDate, disabled:busy, 'aria-label':t('Start date'), onChange:event => setStartDate(event.target.value) })),
+      h('label', { className:'bt-field' }, h('span', null, t(cycles ? 'End date' : 'Target date')), h('input', { type:'date', value:endDate, disabled:busy, 'aria-label':t(cycles ? 'End date' : 'Target date'), onChange:event => setEndDate(event.target.value) })),
+      h('div', { className:'bt-card-editor-actions' },
+        h('button', { type:'button', className:'bt-btn bt-btn-ghost', disabled:busy, onClick:() => setAdding(false) }, t('Cancel')),
+        h('button', { type:'submit', className:'bt-btn bt-btn-primary', disabled:busy || !name.trim() }, t('Create'))),
+      error ? h('p', { className:'bt-form-error', role:'alert' }, error) : null) : null,
+    items.length ? h('div', { className:'bt-planning-grid' }, items.map(item => h('article', { key:item.id, className:'bt-planning-card' },
+      h('header', null, h('strong', null, textValue(item.name) || item.id), h('span', { className:'bt-work-status' }, t((cycles ? {draft:'Draft',upcoming:'Upcoming',active:'Active',completed:'Completed'} : {backlog:'Backlog',planned:'Planned','in-progress':'In progress',paused:'Paused',completed:'Completed',cancelled:'Cancelled'})[item.status] ?? item.status))),
+      item.description ? h('p', null, item.description) : null,
+      h('p', { className:'bt-card-muted' }, item.startDate && item.endDate ? `${item.startDate} → ${item.endDate}` : t('Dates not set')),
+      h('div', { className:'bt-planning-progress' }, h('span', null, `${item.doneCount ?? 0}/${item.itemCount ?? 0}`), h('span', null, t('work items'))),
+      item.itemCount ? h('div', { className:'bt-planning-tasks' }, tasks.filter(task => (cycles ? task.cycleId === item.id : (task.moduleIds ?? []).includes(item.id))).slice(0, 6).map(task =>
+        h('button', { key:task.id, type:'button', onClick:() => onOpenTask?.(task.id) }, textValue(task.title) || task.id))) : null))) : h('p', { className:'bt-card-muted' }, t(cycles ? 'No cycles yet.' : 'No modules yet.')))
+}
+
+function TaskCardDialog({ scope, task, tasks, cycles = [], modules = [], commands, actors, targets, retired, recoveryTargets, uploadEnabled, uncertain, onCommand, onUpload, request, onClose, onOpenRelated, onCreateItem, focusReturn, boardRef, pending, busy, error, onCheck, onCancel, cancelBusy, onDuplicate }) {
   const modal = useRef(null)
   const lightboxRef = useRef(null)
   const confirmationRef = useRef(null)
@@ -2328,6 +2404,7 @@ function TaskCardDialog({ scope, task, tasks, commands, actors, targets, retired
           !legacy ? h(PriorityBlock, { task, editable: canDetails, disabled: uncertain || busy, onSave: detailsSave }) : null,
           !legacy ? h(EstimateBlock, { task, editable: canDetails, disabled: uncertain || busy, onSave: detailsSave }) : null,
           !legacy ? h(StartDateEditor, { task, editable: canDetails, disabled: uncertain || busy, onSave: detailsSave }) : null,
+          !legacy ? h(PlanningBlock, { task, cycles, modules, editable:canDetails, disabled:uncertain || busy, onSave:detailsSave }) : null,
           h(DueEditor, { task, editable: canDetails, disabled: uncertain || busy, legacy, onSave: detailsSave }),
           h(LabelsEditor, { task, editable: canDetails, disabled: uncertain || busy, onSave: detailsSave }),
           h(DependenciesBlock, { task, tasks }),
@@ -3174,6 +3251,12 @@ function ScopedTaskBoard({ scope, title, close, request = call, goal, resolveRev
     if (!window.crypto?.randomUUID) return Promise.resolve(undefined)
     return run({ id: window.crypto.randomUUID() }, { type: 'create' }, createFor?.parentTaskId ? { ...value, parentTaskId:createFor.parentTaskId } : value)
   }
+  const createPlanning = (kind, value) => {
+    if (!window.crypto?.randomUUID) return Promise.resolve(false)
+    return request(`board-${kind}-create`, { scope, operationId:window.crypto.randomUUID(), [kind]:{ id:`${kind}-${window.crypto.randomUUID()}`, ...value } })
+      .then(async () => { await load(generation.current, true); return true })
+      .catch(() => false)
+  }
   const bulkArchive = async () => {
     const ids = [...selectedIds]
     if (!ids.length || bulkBusy || !window.crypto?.randomUUID) return
@@ -3994,7 +4077,7 @@ function ScopedTaskBoard({ scope, title, close, request = call, goal, resolveRev
         h('button', { type: 'button', className: 'bt-card-mini', disabled: cancelBusy, onClick: () => cancel(pending) }, t('Safely cancel pending request'))) : null,
       h('div', { className: 'bt-board-toolbar' },
         h('div', { className: 'bt-board-views', role: 'group', 'aria-label': t('Board view') },
-          [['status', 'Status'], ['type', 'Type'], ...(releaseSupported ? [['release', 'Release']] : []), ...(archivedTasks.length > 0 || canAct ? [['archive', 'Archive']] : []), ['activity', 'Activity'], ...(scope.kind === 'room' && !retired ? [['project', 'Project coordination']] : [])].map(([id, label]) =>
+          [['status', 'Status'], ['type', 'Type'], ...(releaseSupported ? [['release', 'Release']] : []), ['cycles', 'Cycles'], ['modules', 'Modules'], ...(archivedTasks.length > 0 || canAct ? [['archive', 'Archive']] : []), ['activity', 'Activity'], ...(scope.kind === 'room' && !retired ? [['project', 'Project coordination']] : [])].map(([id, label]) =>
             h('button', { key: id, type: 'button', className: 'bt-board-view', 'aria-pressed': view === id, onClick: () => chooseView(id) }, t(label)))),
         view === 'status' ? h('div', { className: 'bt-work-layout-switch', role: 'group', 'aria-label': t('Layout') },
           [['board', 'Board'], ['list', 'List'], ['table', 'Table'], ['calendar', 'Calendar'], ['timeline', 'Timeline']].map(([id, label]) =>
@@ -4082,13 +4165,15 @@ function ScopedTaskBoard({ scope, title, close, request = call, goal, resolveRev
               return renderLane('workflow', status, t(label), columns.get(status), { laneLabel: t(label), scheduleOnCreate, followup, noCreate: status === 'cancelled', defaultDraft: status === 'draft', defaultOwner: personal ? 'user' : scope.kind === 'personal' ? scope.id : '', ownerOnly: scope.kind === 'personal' })
             }))) : null,
           view === 'type' ? typeSection() : null,
+          view === 'cycles' ? h(PlanningView, { kind:'cycle', items:data.cycles ?? [], tasks:data.tasks, disabled:!canAct, onCreate:value => createPlanning('cycle', value), onOpenTask:id => setSelectedCard({ key, id }) }) : null,
+          view === 'modules' ? h(PlanningView, { kind:'module', items:data.modules ?? [], tasks:data.tasks, disabled:!canAct, onCreate:value => createPlanning('module', value), onOpenTask:id => setSelectedCard({ key, id }) }) : null,
           view === 'release' && releaseSupported ? releaseSection() : null,
           view === 'archive' ? archiveSection() : null,
           view === 'activity' ? activitySection() : null,
           view === 'project' && scope.kind === 'room' && !retired ? h(ProjectCoordinationPanel, {
             key, scope, request, tasks:data.tasks, releases, actorName:id => actorName(id, actors), openCard, visitSource,
           }) : null,
-          selected && !createFor ? h(TaskCardDialog, { key: selected.id, scope, task: selected, tasks: data.tasks, commands: commandsFor(selected), actors: data.capabilities?.actors,
+          selected && !createFor ? h(TaskCardDialog, { key: selected.id, scope, task: selected, tasks: data.tasks, cycles:data.cycles ?? [], modules:data.modules ?? [], commands: commandsFor(selected), actors: data.capabilities?.actors,
             targets: data.capabilities?.shareTargets?.[selected.id], retired, recoveryTargets:data.capabilities?.recoveryTargets?.[selected.id], uploadEnabled: data.capabilities?.upload === true, uncertain: !canAct, onCommand: run, onUpload: upload, request,
             onCreateItem: createEnabled && scope.kind === 'room' && !selected.shared && !selected.legacy && !selected.parentTaskId && !selected.archivedAt && !selected.blocked && !selected.stale
               && ['feature','bugfix'].includes(selected.type) && !['cancelled','done','reported'].includes(selected.status)
@@ -4817,5 +4902,16 @@ export const TASK_BOARD_CSS = `
 .bt-work-timeline-row{display:grid;grid-template-columns:minmax(120px,26%) 1fr;align-items:center;gap:8px;padding:4px 0;border-top:.5px solid var(--bt-line)}
 .bt-work-timeline-track{position:relative;height:16px;border-radius:4px;background:var(--bt-hover)}
 .bt-work-timeline-bar{position:absolute;top:2px;bottom:2px;border-radius:3px;background:var(--bt-accent);opacity:.75}
+.bt-card-modules{display:flex;flex-wrap:wrap;gap:4px 10px;max-height:120px;overflow:auto}
+.bt-card-modules label{display:inline-flex;align-items:center;gap:4px;font-size:12px}
+.bt-planning-form{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;align-items:end;padding:10px;border:.5px solid var(--bt-line);border-radius:10px;background:var(--bt-card);margin-bottom:10px}
+.bt-planning-form .bt-card-editor-actions{grid-column:1/-1}
+.bt-planning-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,260px),1fr));gap:10px}
+.bt-planning-card{display:flex;flex-direction:column;gap:5px;padding:10px;border:.5px solid var(--bt-line);border-radius:10px;background:var(--bt-card)}
+.bt-planning-card header{display:flex;align-items:center;justify-content:space-between;gap:6px}
+.bt-planning-card p{margin:0;font-size:12px;line-height:17px;color:var(--bt-ink-2)}
+.bt-planning-progress{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--bt-ink-2)}
+.bt-planning-tasks{display:flex;flex-wrap:wrap;gap:4px}
+.bt-planning-tasks button{padding:2px 6px;border:1px solid var(--bt-line);border-radius:5px;background:var(--bt-sidebar);color:var(--bt-ink-2);font:inherit;font-size:11px;cursor:pointer}
 
 `

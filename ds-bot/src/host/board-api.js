@@ -59,6 +59,12 @@ export function createBoardApi({ store, roster, assertWritable, images, goalImag
     const availableTargets = Object.create(null)
     const recoveryTargets = Object.create(null)
     const releases = store.listReleases?.(key, { tasks }) ?? []
+    const cycles = store.listBoardObjects?.('cycle', key) ?? []
+    const modules = store.listBoardObjects?.('module', key) ?? []
+    board.cycles = cycles.map(cycle => ({ ...cycle, itemCount:tasks.filter(task => task.cycleId === cycle.id && !task.parentTaskId && !task.archivedAt).length,
+      doneCount:tasks.filter(task => task.cycleId === cycle.id && !task.parentTaskId && !task.archivedAt && task.status === 'done').length }))
+    board.modules = modules.map(module => ({ ...module, itemCount:tasks.filter(task => (task.moduleIds ?? []).includes(module.id) && !task.parentTaskId && !task.archivedAt).length,
+      doneCount:tasks.filter(task => (task.moduleIds ?? []).includes(module.id) && !task.parentTaskId && !task.archivedAt && task.status === 'done').length }))
     const releasesInScope = new Map(releases.map(release => [release.id, release]))
     const releaseById = new Map(releases.map(release => [release.id, release]))
     const editableReleaseExists = releases.some(release => ['draft','queued'].includes(release.status))
@@ -282,6 +288,8 @@ export function createBoardApi({ store, roster, assertWritable, images, goalImag
         throw fail('Personal task must belong to this board owner')
       }
       if (request.personalProgress !== undefined && (scope.kind !== 'personal' || scope.id !== 'user' || request.owner !== 'user' || !['todo','doing','finished'].includes(request.personalProgress))) throw fail('Invalid personal progress')
+      if (request.cycleId !== undefined && request.cycleId !== null && !board.cycles.some(cycle => cycle.id === request.cycleId)) throw fail('Cycle is unavailable')
+      if (request.moduleIds !== undefined && (!Array.isArray(request.moduleIds) || request.moduleIds.some(id => !board.modules.some(module => module.id === id)))) throw fail('Module is unavailable')
       const candidate = { scope:`${scope.kind}:${scope.id}`, owner:request.owner, reviewer:request.reviewer }
       const dependencyGrants = bindingsFor(scope, principal, candidate, request.dependencies)
       return store.create({ operationId: request.operationId, actor: 'user', task: {
@@ -295,6 +303,8 @@ export function createBoardApi({ store, roster, assertWritable, images, goalImag
         ...(request.priority !== undefined ? {priority:request.priority} : {}),
         ...(request.startDate !== undefined ? {startDate:request.startDate} : {}),
         ...(request.estimate !== undefined ? {estimate:request.estimate} : {}),
+        ...(request.cycleId !== undefined ? {cycleId:request.cycleId} : {}),
+        ...(request.moduleIds !== undefined ? {moduleIds:request.moduleIds} : {}),
         ...(request.labels !== undefined ? {labels:request.labels} : {}),
         ...(request.checklist !== undefined ? {checklist:request.checklist} : {}),
         ...(request.type !== undefined ? {type:request.type} : {}),
@@ -338,7 +348,11 @@ export function createBoardApi({ store, roster, assertWritable, images, goalImag
         value = undefined
       } else if (input.type === 'card-details' || input.type === 'card-comment') {
         if (!value || typeof value !== 'object' || Array.isArray(value)) throw fail('Invalid card details')
-        if (input.type === 'card-details') assertTaskDefinitionEdit(task, value)
+        if (input.type === 'card-details') {
+          if (Object.hasOwn(value, 'cycleId') && value.cycleId !== null && !board.cycles.some(cycle => cycle.id === value.cycleId)) throw fail('Cycle is unavailable')
+          if (Object.hasOwn(value, 'moduleIds') && (!Array.isArray(value.moduleIds) || value.moduleIds.some(id => !board.modules.some(module => module.id === id)))) throw fail('Module is unavailable')
+          assertTaskDefinitionEdit(task, value)
+        }
         if (input.type === 'card-details' && (
           (Object.hasOwn(value,'description') && value.description !== (task.description??''))
           || (Object.hasOwn(value,'type') && value.type !== (task.type ?? 'other')))

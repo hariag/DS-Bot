@@ -58,7 +58,7 @@ state.images=images;
 function record(scope){const status=state.mode==='schedule'?(state.boardStatus??'proposed'):state.mode==='manual'?'proposed':'reported';const card=state.card;return {id:'T1',title:state.boardTitles[scope.kind+':'+scope.id]??(scope.id==='g1'?'Group task':'Personal task'),description:card.description||'',labels:card.labels,checklist:card.checklist,dueDate:card.dueDate||'',dueComplete:card.dueComplete===true,...(card.coverImageId?{coverImageId:card.coverImageId}:{}),comments:card.comments,owner:state.mode==='manual'?'user':'a',reviewer:'b',acceptance:'Evidence',dependencies:[],revision:state.revision,status,...(state.mode==='schedule'&&status==='ready'?{dispatchState:'accepted'}:{}),...(state.mode==='manual'?{personalProgress:state.progress??'todo'}:{}),shares:state.shares,images:state.gallery}}
 globalThis.resetBoardState=()=>{state.calls=[];state.revision=1;state.progress='todo';state.boardStatus='proposed';state.card={description:'',labels:[],checklist:[],dueDate:'',dueComplete:false,comments:[],coverImageId:null};state.shares=[{id:'grant-old',targetRoomId:'g2',fields:['status']}];state.gallery=[{id:'png',name:'existing.png',mediaType:'image/png'},{id:'jpeg',name:'existing.jpg',mediaType:'image/jpeg'},{id:'bad',name:'broken.png',mediaType:'image/gif'}];state.created=[];state.commentSeq=0}
 function phase2Commands(task){const commands=[...(task.fixtureCommands??[]),{type:'edit'},{type:'card-details'},{type:'reorder'},{type:'card-comment'}];if(task.status==='draft'){if(!(task.parentTaskId&&!task.owner&&!task.reviewer))commands.push({type:'submit'});commands.push({type:'cancel'})}else if(task.status==='cancelled')commands.push({type:'restore'});else commands.push({type:'cancel'});if(task.archivedAt)commands.push({type:'unarchive'});else commands.push({type:'archive'});if(!['done','cancelled'].includes(task.status)&&(state.releases??[]).some(release=>['draft','queued'].includes(release.status)))commands.push({type:'release-assign'});return commands}
-globalThis.initPhase2=()=>{state.phase2Tasks=[{id:'T1',title:'Phase task',type:'feature',owner:'a',reviewer:'b',acceptance:'Evidence',dependencies:[],revision:1,status:'proposed',comments:[]}];state.releases=[{id:'rel-1',name:'Release one',version:'1.0',status:'draft',revision:1,position:0,createdAt:1700000000000,updatedAt:1700000000000},{id:'rel-2',name:'Release two',version:'2.0',status:'queued',revision:1,position:1,createdAt:1700100000000,updatedAt:1700200000000}];state.proposals=[{id:'p1',revision:1,kind:'update',status:'pending',taskId:'T1',taskTitle:'Phase task',proposer:'a',createdAt:1700000000000,note:'Confirm change',before:{title:'Phase task'},after:{title:'Phase task renamed'},baseRevision:1,review:{state:'ready'}}];state.calls=[];state.phase2Reject={id:'p2',revision:1,kind:'update',status:'pending',taskId:'T1',taskTitle:'Phase task',proposer:'b',createdAt:1700000001000,note:'Reject change',before:{type:'bugfix'},after:{type:'test'},baseRevision:1,review:{state:'ready'}}}
+globalThis.initPhase2=()=>{state.phase2Tasks=[{id:'T1',title:'Phase task',type:'feature',owner:'a',reviewer:'b',acceptance:'Evidence',dependencies:[],revision:1,status:'proposed',comments:[]}];state.releases=[{id:'rel-1',name:'Release one',version:'1.0',status:'draft',revision:1,position:0,createdAt:1700000000000,updatedAt:1700000000000},{id:'rel-2',name:'Release two',version:'2.0',status:'queued',revision:1,position:1,createdAt:1700100000000,updatedAt:1700200000000}];state.cycles=[];state.modules=[];state.proposals=[{id:'p1',revision:1,kind:'update',status:'pending',taskId:'T1',taskTitle:'Phase task',proposer:'a',createdAt:1700000000000,note:'Confirm change',before:{title:'Phase task'},after:{title:'Phase task renamed'},baseRevision:1,review:{state:'ready'}}];state.calls=[];state.phase2Reject={id:'p2',revision:1,kind:'update',status:'pending',taskId:'T1',taskTitle:'Phase task',proposer:'b',createdAt:1700000001000,note:'Reject change',before:{type:'bugfix'},after:{type:'test'},baseRevision:1,review:{state:'ready'}}}
 async function request(endpoint,payload){
  state.calls.push({endpoint,payload});
  if(endpoint==='board-project'){
@@ -109,7 +109,7 @@ async function request(endpoint,payload){
      releaseRoles:[{key:'projectManager',label:'Project Manager',required:true},{key:'reviewer',label:'Independent Reviewer',required:true}],
      releaseCandidates:{projectManager:[{id:'a',name:'Alice'},{id:'outside',name:'Outside'}],reviewer:[{id:'b',name:'Bob'}]},
    } : {};
-   return {tasks,releases,proposals,...team,capabilities:{create:true,upload:false,actors,commands,shareTargets:{}}};
+   return {tasks,releases,proposals,cycles:state.cycles??[],modules:state.modules??[],...team,capabilities:{create:true,upload:false,actors,commands,shareTargets:{}}};
   }
   // Capture the snapshot before blocking so a stale response is observably old.
   const task=record(payload.scope);
@@ -125,8 +125,10 @@ async function request(endpoint,payload){
   const legacy=state.mode==='legacy'?[{id:'old',title:'Legacy task',owner:'a',revision:1,status:'legacy-pending',legacy:{originalStatus:'pending',current:true,position:'current',goalStatus:'active'}},{id:'old-done',title:'Completed goal task',owner:'b',revision:1,status:'legacy-done',legacy:{originalTitle:'Completed goal task',originalStatus:'done',position:'previous',current:false,goalStatus:'active',useOverlay:true,boardRevision:0}}]:position?[{id:'history',title:state.historyTitle??'Original historical task',owner:'a',revision:5,status:position==='future'?'waiting':'legacy-done',legacy:{originalTitle:'Original historical task',originalStatus:position==='future'?'pending':'done',position,current:false,goalStatus:'active',useOverlay:true,boardRevision:state.historyRevision??0},boardHistory:state.historyAudit??[]}]:[];
   const shared=[{id:'T2',title:'Shared dependency',revision:1,status:'working',shared:true}];
   const created=state.created.filter(item=>item.scope===payload.scope.kind+':'+payload.scope.id).map(item=>item.task);
-  return {tasks:[task,...created,...legacy,...shared],remoteChanges:state.mode.startsWith('monitor')&&payload.scope.kind==='personal'&&payload.scope.id==='user'?{status:state.mode==='monitor-denied'?'authorization unavailable':'ok',repository:'example/project',branch:'main',totalEvents:31,earlierUnknown:true,checkedAt:'2026-11-14T00:00:00.000Z',events:state.mode==='monitor-denied'?[]:[{sha:'a'.repeat(40),title:'Update service',author:'Developer',committed_at:'2026-11-14T00:00:00Z',kind:'relevant',paths:['src/index.js']}]}:undefined,recovery:state.mode==='recovery'?{available:true,incomplete:false,deliveriesIncomplete:false,sampledAt:1700000000000,items:state.recoveryEmpty?[]:[{recoveryId:'rec-1',botId:'a',botName:'Alice',sessionId:'session-original',exchangeId:'exchange-1',status:'uncertain',decision:state.heldDecisions['rec-1']?.choice??'open',decisionRevision:state.heldDecisions['rec-1']?.revision??0,redo:{operationId:'attempt-1',status:'unknown'},evidence:'inflight.json'},{recoveryId:'rec-2',botId:'b',botName:'Bob',sessionId:'session-other',exchangeId:'exchange-2',status:'uncertain',decision:'open',decisionRevision:0,redo:{available:false,state:'source-unavailable'},evidence:'inflight.json',secret:'SECRET-HIDDEN'}],deliveries:state.recoveryEmpty?[]:[{recoveryId:'d'.repeat(64),exchangeId:'queued-exchange-1',sessionId:'session-queued',recipientId:'b',recipientName:'Bob',status:'history-unavailable',decision:state.queuedDecisions['d'.repeat(64)]?.choice??'open',decisionRevision:state.queuedDecisions['d'.repeat(64)]?.revision??0,secret:'SECRET-QUEUED'}]}:{available:true,incomplete:false,sampledAt:1700000000000,items:[]},capabilities:state.mode==='readonly'?{}:state.mode==='capacity'?{create:true,actors,taskCount:1000,taskLimit:1000,taskLimitReached:true}:{create:true,upload:true,actors,shareTargets:{T1:[{id:'g2',name:'Design group'}]},commands:{T1:[{type:'edit'},{type:'card-details'},{type:'card-comment'},{type:'card-comment-edit'},{type:'card-comment-delete'},{type:'upload'},{type:'remove-image'},{type:'share'},{type:'unshare'},...(state.mode==='manual'?[{type:'personal-progress'},{type:'reorder'}]:[]),...(state.mode==='schedule'?[{type:'schedule'},{type:'reorder'}]:[])],old:[{type:'goal-task-edit'},{type:'goal-card-details'},{type:'goal-card-comment'},{type:'upload'}],history:[{type:'goal-history-title'},{type:'goal-card-details'},{type:'goal-card-comment'},{type:'upload'}],T2:[{type:'edit'},{type:'share'},{type:'upload'}]}}}
+  return {tasks:[task,...created,...legacy,...shared],cycles:state.cycles??[],modules:state.modules??[],remoteChanges:state.mode.startsWith('monitor')&&payload.scope.kind==='personal'&&payload.scope.id==='user'?{status:state.mode==='monitor-denied'?'authorization unavailable':'ok',repository:'example/project',branch:'main',totalEvents:31,earlierUnknown:true,checkedAt:'2026-11-14T00:00:00.000Z',events:state.mode==='monitor-denied'?[]:[{sha:'a'.repeat(40),title:'Update service',author:'Developer',committed_at:'2026-11-14T00:00:00Z',kind:'relevant',paths:['src/index.js']}]}:undefined,recovery:state.mode==='recovery'?{available:true,incomplete:false,deliveriesIncomplete:false,sampledAt:1700000000000,items:state.recoveryEmpty?[]:[{recoveryId:'rec-1',botId:'a',botName:'Alice',sessionId:'session-original',exchangeId:'exchange-1',status:'uncertain',decision:state.heldDecisions['rec-1']?.choice??'open',decisionRevision:state.heldDecisions['rec-1']?.revision??0,redo:{operationId:'attempt-1',status:'unknown'},evidence:'inflight.json'},{recoveryId:'rec-2',botId:'b',botName:'Bob',sessionId:'session-other',exchangeId:'exchange-2',status:'uncertain',decision:'open',decisionRevision:0,redo:{available:false,state:'source-unavailable'},evidence:'inflight.json',secret:'SECRET-HIDDEN'}],deliveries:state.recoveryEmpty?[]:[{recoveryId:'d'.repeat(64),exchangeId:'queued-exchange-1',sessionId:'session-queued',recipientId:'b',recipientName:'Bob',status:'history-unavailable',decision:state.queuedDecisions['d'.repeat(64)]?.choice??'open',decisionRevision:state.queuedDecisions['d'.repeat(64)]?.revision??0,secret:'SECRET-QUEUED'}]}:{available:true,incomplete:false,sampledAt:1700000000000,items:[]},capabilities:state.mode==='readonly'?{}:state.mode==='capacity'?{create:true,actors,taskCount:1000,taskLimit:1000,taskLimitReached:true}:{create:true,upload:true,actors,shareTargets:{T1:[{id:'g2',name:'Design group'}]},commands:{T1:[{type:'edit'},{type:'card-details'},{type:'card-comment'},{type:'card-comment-edit'},{type:'card-comment-delete'},{type:'upload'},{type:'remove-image'},{type:'share'},{type:'unshare'},...(state.mode==='manual'?[{type:'personal-progress'},{type:'reorder'}]:[]),...(state.mode==='schedule'?[{type:'schedule'},{type:'reorder'}]:[])],old:[{type:'goal-task-edit'},{type:'goal-card-details'},{type:'goal-card-comment'},{type:'upload'}],history:[{type:'goal-history-title'},{type:'goal-card-details'},{type:'goal-card-comment'},{type:'upload'}],T2:[{type:'edit'},{type:'share'},{type:'upload'}]}}}
  }
+ if(endpoint==='board-cycle-create'){if(!payload.cycle?.name)throw Error('invalid cycle');const item={...payload.cycle,revision:1,itemCount:0,doneCount:0};state.cycles.push(item);return structuredClone(item)}
+ if(endpoint==='board-module-create'){if(!payload.module?.name)throw Error('invalid module');const item={...payload.module,revision:1,itemCount:0,doneCount:0};state.modules.push(item);return structuredClone(item)}
  if(endpoint==='board-release-configure-team'){
   if(state.teamMode==='refused')throw Object.assign(Error('Invalid release team'),{code:'bot/invalid'});
   state.teamRequest=payload;
@@ -211,7 +213,7 @@ async function request(endpoint,payload){
     if(value.type)task.type=value.type;
     if('description' in value)task.description=value.description;
     if('stage' in value)task.stage=value.stage;
-    for(const key of ['priority','startDate','estimate'])if(key in value)task[key]=value[key];
+    for(const key of ['priority','startDate','estimate','cycleId','moduleIds'])if(key in value)task[key]=value[key];
    }
    if(type==='submit'||type==='restore')task.status='proposed';
    if(type==='cancel')task.status='cancelled';
@@ -1212,10 +1214,7 @@ async function runBrowserCases() {
   const personalFrom=await page.locator('[data-stage="todo"] [data-task-id="T1"] .bt-board-card-summary').boundingBox()
   const personalTo=await page.locator('[data-stage="doing"]').boundingBox()
   assert.ok(personalFrom&&personalTo,'the personal card and destination lane are visible')
-  await page.mouse.move(personalFrom.x+personalFrom.width/2,personalFrom.y+personalFrom.height/2)
-  await page.mouse.down()
-  await page.mouse.move(personalTo.x+personalTo.width/2,personalTo.y+personalTo.height/2,{steps:12})
-  await page.mouse.up()
+  await page.locator('[data-stage="todo"] [data-task-id="T1"]').dragTo(page.locator('[data-stage="doing"]'))
   await page.locator('[data-stage="doing"] [data-task-id="T1"]').waitFor()
   const personalDrag=await page.evaluate(()=>globalThis.fixture.calls.filter(x=>x.endpoint==='board-command'&&x.payload.type==='personal-progress').at(-1))
   assert.equal(personalDrag.payload.value.progress,'doing')
@@ -2076,6 +2075,30 @@ async function runBrowserCases() {
   await page.locator('.bt-work-timeline-bar').waitFor()
   await layoutSwitch.getByRole('button',{name:'Board',exact:true}).click()
   await page.locator('article[data-task-id="T1"]').waitFor()
+
+  // Cycles and modules: list views, creation, and card assignment controls.
+  await page.evaluate(()=>{const s=globalThis.fixture;globalThis.initPhase2();const task=s.phase2Tasks[0];
+    s.cycles=[{id:'cycle-1',name:'Sprint 1',status:'active',startDate:'2026-12-01',endDate:'2026-12-14',revision:1,itemCount:1,doneCount:0}];
+    s.modules=[{id:'module-1',name:'Billing',status:'planned',revision:1,itemCount:1,doneCount:0}];
+    task.cycleId='cycle-1';task.moduleIds=['module-1'];s.calls=[];globalThis.renderFixture({kind:'room',id:'g1'},'phase2',true)})
+  await page.locator('.bt-board-views').getByRole('button',{name:'Cycles',exact:true}).click()
+  const cycleRegion=page.getByRole('region',{name:'Cycles',exact:true})
+  await cycleRegion.getByText('Sprint 1',{exact:true}).waitFor()
+  await page.locator('.bt-board-views').getByRole('button',{name:'Modules',exact:true}).click()
+  await page.getByRole('region',{name:'Modules',exact:true}).getByText('Billing',{exact:true}).waitFor()
+  await page.locator('.bt-board-views').getByRole('button',{name:'Cycles',exact:true}).click()
+  await page.getByRole('region',{name:'Cycles',exact:true}).getByRole('button',{name:'New cycle',exact:true}).click()
+  const cycleForm=page.getByRole('region',{name:'Cycles',exact:true}).locator('.bt-planning-form')
+  await cycleForm.getByLabel('Title').fill('Sprint 2')
+  await cycleForm.getByRole('button',{name:'Create',exact:true}).click()
+  await page.waitForFunction(()=>globalThis.fixture.calls.some(call=>call.endpoint==='board-cycle-create'&&call.payload.cycle?.name==='Sprint 2'))
+  await page.locator('.bt-board-views').getByRole('button',{name:'Status',exact:true}).click()
+  await page.locator('article[data-task-id="T1"]').click()
+  const planningCard=page.getByRole('dialog',{name:'Phase task',exact:true})
+  await planningCard.getByLabel('Cycle',{exact:true}).waitFor()
+  assert.equal(await planningCard.getByLabel('Cycle',{exact:true}).inputValue(),'cycle-1')
+  assert.equal(await planningCard.getByText('Billing',{exact:true}).isVisible(),true)
+  await planningCard.getByRole('button',{name:'Close card'}).click()
 
   // An unassigned group task item can set its owner and reviewer inline, then
   // submit it without hunting through More actions.
