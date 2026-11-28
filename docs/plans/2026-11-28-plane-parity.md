@@ -121,3 +121,10 @@ DS-Bot 的 `scope` 只有 `room` 与 `personal`，没有 Plane 的 workspace/pro
 - `estimate`：`0..1000` 的数字（可空）。
 - 已贯通 `task-store` 校验/历史、`board-api` 创建、`board-list` 投影、卡片显示、卡片侧栏编辑、优先级筛选、优先级/开始日期排序。
 - 验证：`task-store`/`board-query`/`board-api` host tests 105 passed；浏览器 fixture 434 assertions，0 failed。
+
+### 2026-11-29：Phase 3 布局基础
+
+- Status 视图增加布局切换：**Board / List / Table / Calendar / Timeline**。
+- List 支持 Group by（status/priority/assignee/type/none）与 Order by（manual/due/priority/title）；Table 显示 Title/Status/Priority/Owner/Start/Due/Estimate；Calendar 按 due date 月视图；Timeline 按 start/due 日期绘制条带。
+- 布局均为只读展示，点击行/卡片继续打开原卡片编辑器；不改变看板命令、权限和拖拽语义。
+- 验证：浏览器 fixture 436 assertions，0 failed。
