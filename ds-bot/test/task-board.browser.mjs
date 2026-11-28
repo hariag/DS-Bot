@@ -2126,6 +2126,16 @@ async function runBrowserCases() {
   await page.getByRole('button',{name:/^Views/}).click()
   await page.getByRole('button',{name:'High priority',exact:true}).click()
 
+  // Bulk property update: set priority on the selected cards.
+  await page.evaluate(()=>{const s=globalThis.fixture;globalThis.initPhase2();s.phase2Tasks.push({id:'T2',title:'Second task',type:'bugfix',owner:'b',reviewer:'a',acceptance:'Evidence',dependencies:[],revision:1,status:'proposed',comments:[]});s.calls=[];globalThis.renderFixture({kind:'room',id:'g1'},'phase2',true)})
+  await page.getByRole('button',{name:'Select',exact:true}).click()
+  const bulkChecks=page.getByLabel('Select card')
+  await bulkChecks.nth(0).check(); await bulkChecks.nth(1).check()
+  await page.getByLabel('Set priority for selected cards').selectOption('high')
+  await page.locator('.bt-board-confirm').getByRole('button',{name:'Confirm',exact:true}).click()
+  await page.waitForFunction(()=>globalThis.fixture.calls.filter(call=>call.endpoint==='board-command'&&call.payload.type==='card-details'&&call.payload.value.priority==='high').length===2)
+  assert.equal(await page.evaluate(()=>globalThis.fixture.phase2Tasks.every(task=>task.priority==='high')),true)
+
   // Typed relations: add a Relates to link from the card sidebar.
   await page.evaluate(()=>{const s=globalThis.fixture;globalThis.initPhase2();s.phase2Tasks.push({id:'T2',title:'Related task',type:'feature',owner:'a',reviewer:'b',acceptance:'Evidence',dependencies:[],revision:1,status:'proposed',comments:[]});s.calls=[];globalThis.renderFixture({kind:'room',id:'g1'},'phase2',true)})
   await page.locator('article[data-task-id="T1"]').click()

@@ -158,3 +158,9 @@ DS-Bot 的 `scope` 只有 `room` 与 `personal`，没有 Plane 的 workspace/pro
 - `conditions` 可随 Saved View 保存/应用；服务端校验字段、运算符、数量和值长度。
 - 仍保留原有单值筛选；两者同时生效。
 - 验证：task-store 75 tests passed；浏览器 fixture 441 assertions，0 failed。
+
+### 2026-11-29：Phase 4 批量属性更新
+
+- 批量选择新增 Priority、Estimate、Cycle、Module 四项属性更新；沿用确认层、逐卡 revision 和失败中断语义。
+- Module 批量按每张卡自身的 moduleIds 追加，不互相覆盖。
+- 验证：浏览器 fixture 442 assertions，0 failed。
