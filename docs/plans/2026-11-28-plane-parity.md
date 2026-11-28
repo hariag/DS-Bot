@@ -200,3 +200,9 @@ DS-Bot 的 `scope` 只有 `room` 与 `personal`，没有 Plane 的 workspace/pro
 - States 视图可编辑名称/颜色；Status 看板分栏标题使用自定义 label。
 - 注意：这是固定状态的展示自定义，不是新增/删除状态；workflow 迁移规则仍未实现。
 - 验证：task-store 79 tests passed；浏览器 fixture 444 assertions，0 failed。
+
+### 2026-11-29：Analytics 基础
+
+- 新增 Analytics 视图：Total/Open/Done/Overdue/Blocked/Completion 汇总，以及 By status/priority/type/assignee/cycle 条形分布。
+- 只读取当前筛选后的 `activeFiltered`，不改变任务数据；无新 API/权限路径。
+- 验证：浏览器 fixture 446 assertions，0 failed。
