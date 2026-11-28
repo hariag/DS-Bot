@@ -178,3 +178,11 @@ DS-Bot 的 `scope` 只有 `room` 与 `personal`，没有 Plane 的 workspace/pro
 - 卡片侧栏 Subscribers 区可订阅/取消订阅。
 - 批量选择新增 Label 追加与 Due date 设置；日期设置走确认层和逐卡 revision。
 - 验证：task-store 77 tests passed；浏览器 fixture 443 assertions，0 failed。
+
+### 2026-11-29：Phase 5 自定义属性基础
+
+- `board_objects(kind='property')`：Text/Number/Select/Multi-select/Date/Boolean/URL，支持 options/required。
+- API：`board-property-list/create/update`；task body 新增 `custom` 映射，board-list 投影。
+- Properties 视图可创建属性；卡片侧栏 Custom fields 按类型渲染并保存。
+- 服务端按属性类型校验 custom 值（number/boolean/date/select/multiselect/text）。
+- 验证：task-store 78 tests passed；浏览器 fixture 444 assertions，0 failed。

@@ -14,6 +14,15 @@ const liveAction = action => ['pending','claimed','accepted','uncertain'].includ
 const workflowStatuses = new Set(['ready','working','reported'])
 const isRetiredTask = (task, rooms) => task?.scope?.startsWith('room:') && !has(rooms, task.scope.slice(5))
 const openAction = action => ['claimed','accepted','uncertain'].includes(action.state)
+const validCustomValue = (property, value) => {
+  if (value === null || value === undefined || value === '') return true
+  if (property.type === 'number') return typeof value === 'number' && Number.isFinite(value)
+  if (property.type === 'boolean') return typeof value === 'boolean'
+  if (property.type === 'date') return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)
+  if (property.type === 'select') return typeof value === 'string' && (property.options ?? []).includes(value)
+  if (property.type === 'multiselect') return Array.isArray(value) && value.every(entry => typeof entry === 'string' && (property.options ?? []).includes(entry))
+  return typeof value === 'string' && value.length <= 2000
+}
 const retiredCommands = new Set(['card-comment', 'card-comment-edit', 'card-comment-delete', 'card-details', 'cancel', 'close-held-delivery', 'archive', 'unarchive', 'restore', 'recover-to-room', 'release-assign'])
 const canDetachRetiredRelease = (task, release) => !task.parentTaskId && task.releaseId && release?.scope === task.scope
   && ['draft','queued'].includes(release.status)
@@ -67,6 +76,7 @@ export function createBoardApi({ store, roster, assertWritable, images, goalImag
       doneCount:tasks.filter(task => (task.moduleIds ?? []).includes(module.id) && !task.parentTaskId && !task.archivedAt && task.status === 'done').length }))
     board.views = store.listViews?.(key) ?? []
     board.intake = store.listIntake?.(key) ?? []
+    board.properties = store.listProperties?.(key) ?? []
     const releasesInScope = new Map(releases.map(release => [release.id, release]))
     const releaseById = new Map(releases.map(release => [release.id, release]))
     const editableReleaseExists = releases.some(release => ['draft','queued'].includes(release.status))
@@ -294,6 +304,13 @@ export function createBoardApi({ store, roster, assertWritable, images, goalImag
       if (request.moduleIds !== undefined && (!Array.isArray(request.moduleIds) || request.moduleIds.some(id => !board.modules.some(module => module.id === id)))) throw fail('Module is unavailable')
       if (request.relations !== undefined && (!Array.isArray(request.relations) || request.relations.some(relation => relation?.taskId === request.taskId || !board.tasks.some(item => item.id === relation?.taskId)))) throw fail('Related task is unavailable')
       if (request.subscribers !== undefined && (!Array.isArray(request.subscribers) || request.subscribers.some(id => !board.capabilities.actors.some(actor => actor.id === id)))) throw fail('Subscriber is unavailable')
+      if (request.custom !== undefined) {
+        if (!request.custom || typeof request.custom !== 'object' || Array.isArray(request.custom)) throw fail('Invalid custom properties')
+        for (const [key, item] of Object.entries(request.custom)) {
+          const property = (board.properties ?? []).find(entry => entry.id === key)
+          if (!property || !validCustomValue(property, item)) throw fail('Invalid custom property value')
+        }
+      }
       const candidate = { scope:`${scope.kind}:${scope.id}`, owner:request.owner, reviewer:request.reviewer }
       const dependencyGrants = bindingsFor(scope, principal, candidate, request.dependencies)
       return store.create({ operationId: request.operationId, actor: 'user', task: {
@@ -311,6 +328,7 @@ export function createBoardApi({ store, roster, assertWritable, images, goalImag
         ...(request.moduleIds !== undefined ? {moduleIds:request.moduleIds} : {}),
         ...(request.relations !== undefined ? {relations:request.relations} : {}),
         ...(request.subscribers !== undefined ? {subscribers:request.subscribers} : {}),
+        ...(request.custom !== undefined ? {custom:request.custom} : {}),
         ...(request.labels !== undefined ? {labels:request.labels} : {}),
         ...(request.checklist !== undefined ? {checklist:request.checklist} : {}),
         ...(request.type !== undefined ? {type:request.type} : {}),
@@ -359,6 +377,13 @@ export function createBoardApi({ store, roster, assertWritable, images, goalImag
           if (Object.hasOwn(value, 'moduleIds') && (!Array.isArray(value.moduleIds) || value.moduleIds.some(id => !board.modules.some(module => module.id === id)))) throw fail('Module is unavailable')
           if (Object.hasOwn(value, 'relations') && (!Array.isArray(value.relations) || value.relations.some(relation => relation?.taskId === task.id || !board.tasks.some(item => item.id === relation?.taskId)))) throw fail('Related task is unavailable')
           if (Object.hasOwn(value, 'subscribers') && (!Array.isArray(value.subscribers) || value.subscribers.some(id => !board.capabilities.actors.some(actor => actor.id === id)))) throw fail('Subscriber is unavailable')
+          if (Object.hasOwn(value, 'custom')) {
+            if (!value.custom || typeof value.custom !== 'object' || Array.isArray(value.custom)) throw fail('Invalid custom properties')
+            for (const [key, item] of Object.entries(value.custom)) {
+              const property = (board.properties ?? []).find(entry => entry.id === key)
+              if (!property || !validCustomValue(property, item)) throw fail('Invalid custom property value')
+            }
+          }
           assertTaskDefinitionEdit(task, value)
         }
         if (input.type === 'card-details' && (

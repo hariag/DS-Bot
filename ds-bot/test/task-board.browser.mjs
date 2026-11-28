@@ -58,7 +58,7 @@ state.images=images;
 function record(scope){const status=state.mode==='schedule'?(state.boardStatus??'proposed'):state.mode==='manual'?'proposed':'reported';const card=state.card;return {id:'T1',title:state.boardTitles[scope.kind+':'+scope.id]??(scope.id==='g1'?'Group task':'Personal task'),description:card.description||'',labels:card.labels,checklist:card.checklist,dueDate:card.dueDate||'',dueComplete:card.dueComplete===true,...(card.coverImageId?{coverImageId:card.coverImageId}:{}),comments:card.comments,owner:state.mode==='manual'?'user':'a',reviewer:'b',acceptance:'Evidence',dependencies:[],revision:state.revision,status,...(state.mode==='schedule'&&status==='ready'?{dispatchState:'accepted'}:{}),...(state.mode==='manual'?{personalProgress:state.progress??'todo'}:{}),shares:state.shares,images:state.gallery}}
 globalThis.resetBoardState=()=>{state.calls=[];state.revision=1;state.progress='todo';state.boardStatus='proposed';state.card={description:'',labels:[],checklist:[],dueDate:'',dueComplete:false,comments:[],coverImageId:null};state.shares=[{id:'grant-old',targetRoomId:'g2',fields:['status']}];state.gallery=[{id:'png',name:'existing.png',mediaType:'image/png'},{id:'jpeg',name:'existing.jpg',mediaType:'image/jpeg'},{id:'bad',name:'broken.png',mediaType:'image/gif'}];state.created=[];state.commentSeq=0}
 function phase2Commands(task){const commands=[...(task.fixtureCommands??[]),{type:'edit'},{type:'card-details'},{type:'reorder'},{type:'card-comment'}];if(task.status==='draft'){if(!(task.parentTaskId&&!task.owner&&!task.reviewer))commands.push({type:'submit'});commands.push({type:'cancel'})}else if(task.status==='cancelled')commands.push({type:'restore'});else commands.push({type:'cancel'});if(task.archivedAt)commands.push({type:'unarchive'});else commands.push({type:'archive'});if(!['done','cancelled'].includes(task.status)&&(state.releases??[]).some(release=>['draft','queued'].includes(release.status)))commands.push({type:'release-assign'});return commands}
-globalThis.initPhase2=()=>{state.phase2Tasks=[{id:'T1',title:'Phase task',type:'feature',owner:'a',reviewer:'b',acceptance:'Evidence',dependencies:[],revision:1,status:'proposed',comments:[]}];state.releases=[{id:'rel-1',name:'Release one',version:'1.0',status:'draft',revision:1,position:0,createdAt:1700000000000,updatedAt:1700000000000},{id:'rel-2',name:'Release two',version:'2.0',status:'queued',revision:1,position:1,createdAt:1700100000000,updatedAt:1700200000000}];state.cycles=[];state.modules=[];state.views=[];state.intake=[];state.proposals=[{id:'p1',revision:1,kind:'update',status:'pending',taskId:'T1',taskTitle:'Phase task',proposer:'a',createdAt:1700000000000,note:'Confirm change',before:{title:'Phase task'},after:{title:'Phase task renamed'},baseRevision:1,review:{state:'ready'}}];state.calls=[];state.phase2Reject={id:'p2',revision:1,kind:'update',status:'pending',taskId:'T1',taskTitle:'Phase task',proposer:'b',createdAt:1700000001000,note:'Reject change',before:{type:'bugfix'},after:{type:'test'},baseRevision:1,review:{state:'ready'}}}
+globalThis.initPhase2=()=>{state.phase2Tasks=[{id:'T1',title:'Phase task',type:'feature',owner:'a',reviewer:'b',acceptance:'Evidence',dependencies:[],revision:1,status:'proposed',comments:[]}];state.releases=[{id:'rel-1',name:'Release one',version:'1.0',status:'draft',revision:1,position:0,createdAt:1700000000000,updatedAt:1700000000000},{id:'rel-2',name:'Release two',version:'2.0',status:'queued',revision:1,position:1,createdAt:1700100000000,updatedAt:1700200000000}];state.cycles=[];state.modules=[];state.views=[];state.intake=[];state.properties=[];state.proposals=[{id:'p1',revision:1,kind:'update',status:'pending',taskId:'T1',taskTitle:'Phase task',proposer:'a',createdAt:1700000000000,note:'Confirm change',before:{title:'Phase task'},after:{title:'Phase task renamed'},baseRevision:1,review:{state:'ready'}}];state.calls=[];state.phase2Reject={id:'p2',revision:1,kind:'update',status:'pending',taskId:'T1',taskTitle:'Phase task',proposer:'b',createdAt:1700000001000,note:'Reject change',before:{type:'bugfix'},after:{type:'test'},baseRevision:1,review:{state:'ready'}}}
 async function request(endpoint,payload){
  state.calls.push({endpoint,payload});
  if(endpoint==='board-project'){
@@ -109,7 +109,7 @@ async function request(endpoint,payload){
      releaseRoles:[{key:'projectManager',label:'Project Manager',required:true},{key:'reviewer',label:'Independent Reviewer',required:true}],
      releaseCandidates:{projectManager:[{id:'a',name:'Alice'},{id:'outside',name:'Outside'}],reviewer:[{id:'b',name:'Bob'}]},
    } : {};
-   return {tasks,releases,proposals,cycles:state.cycles??[],modules:state.modules??[],views:state.views??[],intake:state.intake??[],...team,capabilities:{create:true,upload:false,actors,commands,shareTargets:{}}};
+   return {tasks,releases,proposals,cycles:state.cycles??[],modules:state.modules??[],views:state.views??[],intake:state.intake??[],properties:state.properties??[],...team,capabilities:{create:true,upload:false,actors,commands,shareTargets:{}}};
   }
   // Capture the snapshot before blocking so a stale response is observably old.
   const task=record(payload.scope);
@@ -132,6 +132,7 @@ async function request(endpoint,payload){
  if(endpoint==='board-view-create'){if(!payload.view?.name)throw Error('invalid view');const item={...payload.view,revision:1};state.views.push(item);return structuredClone(item)}
  if(endpoint==='board-intake-create'){if(!payload.item?.title)throw Error('invalid intake');const item={...payload.item,revision:1,createdAt:1700000000000,status:'pending'};state.intake.push(item);return structuredClone(item)}
  if(endpoint==='board-intake-update'){const item=state.intake.find(row=>row.id===payload.intakeId);if(!item)throw Error('unknown intake');item.status=payload.value.status;item.revision++;return structuredClone(item)}
+ if(endpoint==='board-property-create'){if(!payload.property?.name)throw Error('invalid property');const item={...payload.property,revision:1};state.properties.push(item);return structuredClone(item)}
  if(endpoint==='board-release-configure-team'){
   if(state.teamMode==='refused')throw Object.assign(Error('Invalid release team'),{code:'bot/invalid'});
   state.teamRequest=payload;
@@ -216,7 +217,7 @@ async function request(endpoint,payload){
     if(value.type)task.type=value.type;
     if('description' in value)task.description=value.description;
     if('stage' in value)task.stage=value.stage;
-    for(const key of ['priority','startDate','estimate','cycleId','moduleIds','relations','subscribers'])if(key in value)task[key]=value[key];
+    for(const key of ['priority','startDate','estimate','cycleId','moduleIds','relations','subscribers','custom'])if(key in value)task[key]=value[key];
    }
    if(type==='submit'||type==='restore')task.status='proposed';
    if(type==='cancel')task.status='cancelled';
@@ -2153,6 +2154,26 @@ async function runBrowserCases() {
   await page.getByRole('button',{name:'Apply',exact:true}).click()
   await page.locator('.bt-board-confirm').getByRole('button',{name:'Confirm',exact:true}).click()
   await page.waitForFunction(()=>globalThis.fixture.calls.some(call=>call.endpoint==='board-command'&&call.payload.type==='card-details'&&call.payload.value.dueDate==='2026-12-20'))
+
+  // Custom properties: create a board property and set it on a card.
+  await page.evaluate(()=>{globalThis.initPhase2();globalThis.fixture.calls=[];globalThis.renderFixture({kind:'room',id:'g1'},'phase2',true)})
+  await page.locator('.bt-board-views').getByRole('button',{name:'Properties',exact:true}).click()
+  const propertiesRegion=page.getByRole('region',{name:'Custom properties',exact:true})
+  await propertiesRegion.getByRole('button',{name:'New property',exact:true}).click()
+  const propertyForm=propertiesRegion.locator('.bt-planning-form')
+  await propertyForm.getByLabel('Name').fill('Severity')
+  await propertyForm.getByRole('button',{name:'Create',exact:true}).click()
+  await page.waitForFunction(()=>globalThis.fixture.calls.some(call=>call.endpoint==='board-property-create'))
+  await page.locator('.bt-board-views').getByRole('button',{name:'Status',exact:true}).click()
+  await page.locator('article[data-task-id="T1"]').click()
+  const customDialog=page.getByRole('dialog',{name:'Phase task',exact:true})
+  const severity=customDialog.getByLabel('Severity',{exact:true})
+  await severity.fill('Major'); await severity.blur()
+  await approveChange(page,customDialog)
+  await page.waitForFunction(()=>globalThis.fixture.calls.some(call=>call.endpoint==='board-command'&&call.payload.type==='card-details'&&call.payload.value.custom&&Object.keys(call.payload.value.custom).length))
+  const customCommand=await page.evaluate(()=>globalThis.fixture.calls.find(call=>call.endpoint==='board-command'&&call.payload.type==='card-details'&&call.payload.value.custom&&Object.keys(call.payload.value.custom).length))
+  assert.equal(Object.values(customCommand.payload.value.custom)[0],'Major')
+  await customDialog.getByRole('button',{name:'Close card'}).click()
 
   // Intake triage: create a request, then accept it into a draft card.
   await page.evaluate(()=>{globalThis.initPhase2();globalThis.fixture.calls=[];globalThis.renderFixture({kind:'room',id:'g1'},'phase2',true)})
