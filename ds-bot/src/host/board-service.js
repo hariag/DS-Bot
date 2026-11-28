@@ -967,6 +967,13 @@ export function install(rt) {
         api.list(scope, principal)
         return store.updateProperty({ operationId:payload.operationId, actor:'user', propertyId:payload.propertyId, expectedRevision:payload.expectedRevision, value:payload.value })
       }
+      case 'board-state-list':
+        api.list(scope, principal)
+        return store.listStates(`${scope.kind}:${scope.id}`)
+      case 'board-state-update': {
+        api.list(scope, principal)
+        return store.updateState({ operationId:payload.operationId, actor:'user', scope:`${scope.kind}:${scope.id}`, stateId:payload.stateId, expectedRevision:payload.expectedRevision, value:payload.value })
+      }
       case 'board-release-create': {
         api.list(scope, principal)
         if (!payload.operationId || !payload.release) throw new Error('Invalid release request')

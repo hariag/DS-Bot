@@ -77,6 +77,7 @@ export function createBoardApi({ store, roster, assertWritable, images, goalImag
     board.views = store.listViews?.(key) ?? []
     board.intake = store.listIntake?.(key) ?? []
     board.properties = store.listProperties?.(key) ?? []
+    board.states = store.listStates?.(key) ?? []
     const releasesInScope = new Map(releases.map(release => [release.id, release]))
     const releaseById = new Map(releases.map(release => [release.id, release]))
     const editableReleaseExists = releases.some(release => ['draft','queued'].includes(release.status))
