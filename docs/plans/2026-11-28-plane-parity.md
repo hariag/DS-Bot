@@ -186,3 +186,9 @@ DS-Bot 的 `scope` 只有 `room` 与 `personal`，没有 Plane 的 workspace/pro
 - Properties 视图可创建属性；卡片侧栏 Custom fields 按类型渲染并保存。
 - 服务端按属性类型校验 custom 值（number/boolean/date/select/multiselect/text）。
 - 验证：task-store 78 tests passed；浏览器 fixture 444 assertions，0 failed。
+
+### 2026-11-29：Subscriber 通知投递
+
+- `card-details` / `edit` / `card-comment` 提交后，向卡片 subscribers 中的 Bot 投递 board-subscriber 消息（跳过 user、scheduler、owner 和私有 Bot）。
+- 消息带 card id、change type、revision、title，使用 operationId 派生 exchangeId 去重。
+- 投递失败只记录 warning，不影响卡片提交结果。
