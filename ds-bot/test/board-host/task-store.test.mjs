@@ -965,6 +965,22 @@ test('personal progress accepts afterId and updates order atomically', t => {
   assert.equal(reopened.get('b').personalProgress, 'doing'); assert.equal(reopened.get('b').position, first.position)
 })
 
+test('card priority, start date and estimate validate and persist', t => {
+  const { store } = fixture(t); create(store, 'card')
+  const updated = command(store, 'card', 'card-details', 'user', { priority:'high', startDate:'2028-02-01', dueDate:'2028-02-10', estimate:5 })
+  assert.equal(updated.priority, 'high'); assert.equal(updated.startDate, '2028-02-01'); assert.equal(updated.estimate, 5)
+  const cleared = command(store, 'card', 'card-details', 'user', { priority:'none', startDate:null, estimate:null }, 'clear-properties')
+  assert.equal(cleared.priority, 'none'); assert.equal(cleared.startDate, null); assert.equal(cleared.estimate, null)
+  const revision = store.get('card').revision
+  const bad = [
+    { priority:'blocker' }, { priority:null }, { estimate:-1 }, { estimate:1001 }, { estimate:'3' },
+    { startDate:'2027-02-29' }, { startDate:'tomorrow' },
+    { startDate:'2028-02-11', dueDate:'2028-02-10' }, { startDate:'2028-02-01', dueDate:'2028-01-31' },
+  ]
+  for (const [index, value] of bad.entries()) assert.throws(() => command(store, 'card', 'card-details', 'user', value, `bad-properties-${index}`), /invalid card details/)
+  assert.equal(store.get('card').revision, revision)
+})
+
 test('card due dates accept an optional local time and completion mark', t => {
   const { store } = fixture(t); create(store, 'card')
   const timed = command(store, 'card', 'card-details', 'user', { dueDate:'2028-02-29T23:59', dueComplete:true })
