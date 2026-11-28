@@ -200,7 +200,7 @@ async function request(endpoint,payload){
   if(state.mode==='phase2'&&endpoint==='board-command'){
    const type=payload.type,value=payload.value??{};
    if(type==='create'){
-    state.phase2Tasks.push({id:payload.taskId,title:value.title,type:value.type||'feature',owner:value.owner,reviewer:value.reviewer,acceptance:value.acceptance,dependencies:value.dependencies??[],revision:1,status:value.draft?'draft':'proposed',comments:[],...(value.description?{description:value.description}:{}),...(value.parentTaskId?{parentTaskId:value.parentTaskId}:{})});
+    state.phase2Tasks.push({id:payload.taskId,title:value.title,type:value.type||'feature',owner:value.owner,reviewer:value.reviewer,acceptance:value.acceptance,dependencies:value.dependencies??[],revision:1,status:value.draft?'draft':'proposed',comments:[],...(value.description?{description:value.description}:{}),...(value.priority?{priority:value.priority}:{}),...(value.startDate?{startDate:value.startDate}:{}),...(value.estimate!==undefined?{estimate:value.estimate}:{}),...(value.parentTaskId?{parentTaskId:value.parentTaskId}:{})});
     return {};
    }
    const task=state.phase2Tasks.find(item=>item.id===payload.taskId);
@@ -211,6 +211,7 @@ async function request(endpoint,payload){
     if(value.type)task.type=value.type;
     if('description' in value)task.description=value.description;
     if('stage' in value)task.stage=value.stage;
+    for(const key of ['priority','startDate','estimate'])if(key in value)task[key]=value[key];
    }
    if(type==='submit'||type==='restore')task.status='proposed';
    if(type==='cancel')task.status='cancelled';
@@ -2044,6 +2045,20 @@ async function runBrowserCases() {
   await page.keyboard.press('n')
   await page.locator('.bt-create-modal').waitFor()
   await page.locator('.bt-create-modal').getByRole('button',{name:'Cancel'}).click()
+
+  // Plane-style properties: priority, estimate and start date render on the
+  // card, and the priority filter narrows the board.
+  await page.evaluate(()=>{const s=globalThis.fixture;globalThis.initPhase2();const task=s.phase2Tasks[0];task.priority='high';task.startDate='2026-12-01';task.estimate=5;s.calls=[];globalThis.renderFixture({kind:'room',id:'g1'},'phase2',true)})
+  const propertyCard=page.locator('article[data-task-id="T1"]')
+  await propertyCard.waitFor()
+  assert.equal(await propertyCard.locator('.bt-board-priority-high').innerText(),'High')
+  assert.match(await propertyCard.innerText(),/Estimate 5/)
+  assert.match(await propertyCard.innerText(),/Starts 2026-12-01/)
+  await page.getByLabel('Filter by priority').selectOption('high')
+  await page.waitForFunction(()=>document.querySelectorAll('article.bt-board-card').length===1)
+  await page.getByLabel('Filter by priority').selectOption('low')
+  await page.waitForFunction(()=>document.querySelectorAll('article.bt-board-card').length===0)
+  await page.getByLabel('Filter by priority').selectOption('')
 
   // An unassigned group task item can set its owner and reviewer inline, then
   // submit it without hunting through More actions.

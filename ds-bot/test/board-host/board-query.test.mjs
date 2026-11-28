@@ -20,6 +20,16 @@ test('a Bot sees its own personal items and both execution and review tasks from
   assert.deepEqual(view.capabilities.commands, {})
 })
 
+test('priority, start date and estimate project with defaults for old cards', () => {
+  const scoped = [
+    { id:'a1', revision:1, title:'Group A', status:'working', owner:'one', reviewer:'two', scope:'room:a', dependencies:[], priority:'high', startDate:'2028-02-01', estimate:5 },
+    { id:'a2', revision:1, title:'Review', status:'reported', owner:'two', reviewer:'one', scope:'room:a', dependencies:[] },
+  ]
+  const view = boardList({ scope:{ kind:'room', id:'a' }, principal:{ kind:'user' }, rooms, bots, tasks:scoped })
+  assert.deepEqual({ priority:view.tasks[0].priority, startDate:view.tasks[0].startDate, estimate:view.tasks[0].estimate }, { priority:'high', startDate:'2028-02-01', estimate:5 })
+  assert.deepEqual({ priority:view.tasks[1].priority, startDate:view.tasks[1].startDate, estimate:view.tasks[1].estimate }, { priority:'none', startDate:null, estimate:null })
+})
+
 test('a group member cannot query another Bot or a group they do not belong to', () => {
   assert.throws(() => list({ kind: 'personal', id: 'secret' }, { kind: 'bot', id: 'one' }), /not available/)
   assert.throws(() => list({ kind: 'room', id: 'b' }, { kind: 'bot', id: 'one' }), /not available/)

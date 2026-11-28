@@ -132,6 +132,11 @@ const cardLane = task => task.personalProgress ?? task.status
 const sameCardLane = (left, right) => left.scope === right.scope && cardLane(left) === cardLane(right)
 const TASK_TYPE_SET = new Set(TASK_TYPES)
 const validTaskType = value => typeof value === 'string' && TASK_TYPE_SET.has(value)
+const TASK_PRIORITIES = ['urgent', 'high', 'medium', 'low', 'none']
+const TASK_PRIORITY_SET = new Set(TASK_PRIORITIES)
+const validPriority = value => typeof value === 'string' && TASK_PRIORITY_SET.has(value)
+const validEstimate = value => value === null || (typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1000)
+const dateOrder = (startDate, dueDate) => !startDate || !dueDate || startDate <= dueDate
 const dueDateIsValid = value => {
   if (typeof value !== 'string') return false
   const match = /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2}))?$/.exec(value)
@@ -144,7 +149,7 @@ const dueDateIsValid = value => {
   return match[4] === undefined || (Number(match[4]) <= 23 && Number(match[5]) <= 59)
 }
 const applyCardDetails = (target, value) => {
-  keysOnly(value, ['description', 'stage', 'dueDate', 'dueComplete', 'labels', 'checklist', 'coverImageId', 'type', ...taskDefinitionFields])
+  keysOnly(value, ['description', 'stage', 'dueDate', 'dueComplete', 'labels', 'checklist', 'coverImageId', 'type', 'priority', 'startDate', 'estimate', ...taskDefinitionFields])
   for (const field of taskDefinitionFields) if (Object.hasOwn(value, field)) target[field] = value[field].trim()
   if (Object.hasOwn(value, 'type')) {
     if (!validTaskType(value.type)) throw new Error('invalid card details')
@@ -162,6 +167,20 @@ const applyCardDetails = (target, value) => {
   if (Object.hasOwn(value, 'dueDate')) {
     if (value.dueDate !== null && !dueDateIsValid(value.dueDate)) throw new Error('invalid card details')
     target.dueDate = value.dueDate
+    if (!dateOrder(target.startDate, target.dueDate)) throw new Error('invalid card details')
+  }
+  if (Object.hasOwn(value, 'startDate')) {
+    if (value.startDate !== null && !dueDateIsValid(value.startDate)) throw new Error('invalid card details')
+    target.startDate = value.startDate
+    if (!dateOrder(target.startDate, target.dueDate)) throw new Error('invalid card details')
+  }
+  if (Object.hasOwn(value, 'priority')) {
+    if (!validPriority(value.priority)) throw new Error('invalid card details')
+    target.priority = value.priority
+  }
+  if (Object.hasOwn(value, 'estimate')) {
+    if (!validEstimate(value.estimate)) throw new Error('invalid card details')
+    target.estimate = value.estimate
   }
   if (Object.hasOwn(value, 'dueComplete')) {
     if (typeof value.dueComplete !== 'boolean') throw new Error('invalid card details')
@@ -1463,7 +1482,7 @@ const releaseIsDone = release => {
         const dependencies = task.dependencies ?? [], dependencyGrants = task.dependencyGrants ?? []; checkGraph(id, dependencies)
         checkBindings({ scope:task.scope, owner, reviewer }, dependencies, dependencyGrants)
         const card = {}
-        applyCardDetails(card, Object.fromEntries(['description','stage','dueDate','dueComplete','labels','checklist','coverImageId','type']
+        applyCardDetails(card, Object.fromEntries(['description','stage','dueDate','dueComplete','labels','checklist','coverImageId','type','priority','startDate','estimate']
           .filter(key => Object.hasOwn(task, key)).map(key => [key, task[key]])))
         if (task.draft !== undefined && typeof task.draft !== 'boolean') throw new Error('invalid draft state')
         const record = { id, title: task.title, owner, reviewer, scope: task.scope, acceptance: task.acceptance, dependencies, dependencyGrants, attachments: [], shares: [], revision: 1, actionRevision: null, status: task.draft === true ? 'draft' : 'proposed', type: 'other', authority: null, evidence: null, blocked: null, stale: false, position: appendPosition(task.scope),

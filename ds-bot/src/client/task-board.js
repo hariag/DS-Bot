@@ -68,6 +68,11 @@ const textValue = value => typeof value === 'string' ? value : ''
 const cardStamp = task => ({revision:task.revision,...(task.legacy?.useOverlay?{boardRevision:task.legacy.boardRevision,position:task.legacy.position}:{})})
 const sameCardStamp = (task,stamp) => JSON.stringify(cardStamp(task))===JSON.stringify(stamp)
 const stampedTask = (task,stamp) => ({...task,revision:stamp.revision,...(task.legacy?{legacy:{...task.legacy,useOverlay:stamp.position!==undefined,boardRevision:stamp.boardRevision,position:stamp.position}}:{})})
+const TASK_PRIORITIES = [['urgent', 'Urgent'], ['high', 'High'], ['medium', 'Medium'], ['low', 'Low'], ['none', 'No priority']]
+const TASK_PRIORITY_KEYS = new Set(TASK_PRIORITIES.map(([id]) => id))
+const taskPriority = task => TASK_PRIORITY_KEYS.has(task?.priority) ? task.priority : 'none'
+const taskEstimate = task => typeof task?.estimate === 'number' && Number.isFinite(task.estimate) ? task.estimate : null
+const taskStartDate = task => textValue(task?.startDate)
 const taskType = task => TASK_TYPE_KEYS.has(task?.type) ? task.type : 'other'
 const releaseStatusLabel = value => t(RELEASE_STATUS_LABELS[value] ?? 'Unknown')
 const releasePosition = release => typeof release?.position === 'string' ? release.position : ''
@@ -93,7 +98,7 @@ const boardActionError = message => message === 'task action unresolved'
 const CONFIRM_FIELD_LABELS = {
   title:'Title', owner:'Owner', reviewer:'Reviewer', acceptance:'Acceptance criteria', dependencies:'Dependencies',
   description:'Description', stage:'Work stage', dueDate:'Due date', dueComplete:'Due date complete', labels:'Labels', checklist:'Checklist',
-  coverImageId:'Cover image', type:'Type', note:'Goal task note', status:'Goal task status', reason:'Reason for correction',
+  coverImageId:'Cover image', type:'Type', priority:'Priority', startDate:'Start date', estimate:'Estimate', note:'Goal task note', status:'Goal task status', reason:'Reason for correction',
 }
 
 /** Group task cards into display columns without inferring completion. */
@@ -763,6 +768,19 @@ function TypeChip({ type }) {
   return h('span', { className: 'bt-board-type bt-board-type-' + id, title: t(TASK_TYPE_LABELS[id]) }, t(TASK_TYPE_LABELS[id]))
 }
 
+function PriorityChip({ task }) {
+  const priority = taskPriority(task)
+  if (priority === 'none') return null
+  return h('span', { className: 'bt-board-priority bt-board-priority-' + priority, title: t('Priority') + ': ' + t(TASK_PRIORITIES.find(([id]) => id === priority)?.[1] ?? 'No priority') },
+    t(TASK_PRIORITIES.find(([id]) => id === priority)?.[1] ?? 'No priority'))
+}
+
+function EstimateChip({ task }) {
+  const estimate = taskEstimate(task)
+  if (estimate === null) return null
+  return h('span', { className: 'bt-board-chip', title: t('Estimate') }, t('Estimate') + ' ' + String(estimate))
+}
+
 function ReleaseStatusChip({ status }) {
   return h('span', { className: 'bt-board-release-status bt-board-release-status-' + (RELEASE_STATUS_LABELS[status] ? status : 'unknown') }, releaseStatusLabel(status))
 }
@@ -779,6 +797,9 @@ function ReleaseGateStrip({ release, compact = false }) {
 const statusValueLabel = value => t(({draft:'Draft',proposed:'Preparing',waiting:'Waiting',ready:'Ready',pending:'Not started',working:'In progress',reported:'Awaiting review',done:'Done',cancelled:'Cancelled'})[value] ?? 'Status unknown')
 const displayFieldValue = (value, field, task, actors, tasks) => {
   if (field === 'type') return t(TASK_TYPE_LABELS[value] ?? 'Other')
+  if (field === 'priority') return t(TASK_PRIORITIES.find(([id]) => id === value)?.[1] ?? 'No priority')
+  if (field === 'estimate') return value === null || value === undefined ? t('None') : String(value)
+  if (field === 'startDate') return textValue(value) || t('None')
   if (field === 'status') return statusValueLabel(value)
   if (field === 'owner' || field === 'reviewer') return actorName(value, actors)
   if (field === 'coverImageId') {
@@ -917,6 +938,9 @@ function TaskCard({ scope, task, items, commands, actors, uncertain, dragging, d
       !task.blocked && !task.stale ? h('span', { title: task.progress.next }, t('Next action'), ' · ', task.progress.next) : null) : null,
     h('span', { className: 'bt-board-card-meta' },
       h(TypeChip, { type: taskType(task) }),
+      h(PriorityChip, { task }),
+      h(EstimateChip, { task }),
+      taskStartDate(task) ? h('span', { className: 'bt-board-chip', title: t('Start date') }, t('Starts {date}', { date: taskStartDate(task) })) : null,
       task.stage ? h('span', {className:'bt-board-chip',title:t('Work stage')}, task.stage) : null,
       info ? h(DueChip, { task }) : null,
       h(ChecklistProgress, { task, compact: true }),
@@ -1638,6 +1662,85 @@ function TypeBlock({ task, editable, disabled, onSave }) {
     error ? h('p', { className: 'bt-form-error', role: 'alert' }, error) : null)
 }
 
+function PriorityBlock({ task, editable, disabled, onSave }) {
+  const [value, setValue] = useState(() => taskPriority(task))
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  useEffect(() => { setValue(taskPriority(task)); setError('') }, [task.priority])
+  if (!editable) return h(SideSection, { title: t('Priority') }, h('div', { className: 'bt-card-status' },
+    taskPriority(task) === 'none' ? h('span', { className: 'bt-card-muted' }, t('No priority')) : h(PriorityChip, { task })))
+  const save = async next => {
+    if (busy || disabled || next === taskPriority(task)) return
+    const previous = taskPriority(task)
+    setValue(next); setBusy(true); setError('')
+    try {
+      const result = await onSave(task, { priority: next })
+      if (result === 'cancelled') setValue(previous)
+      else if (result !== 'committed') { setValue(previous); setError(t('The priority could not be saved.')) }
+    } catch { setValue(previous); setError(t('The priority could not be saved.')) }
+    finally { setBusy(false) }
+  }
+  return h(SideSection, { title: t('Priority') },
+    h('label', { className: 'bt-field' }, h('span', null, t('Priority')),
+      h('select', { value, disabled: disabled || busy, 'aria-label': t('Priority'), onChange: event => void save(event.target.value) },
+        TASK_PRIORITIES.map(([id, label]) => h('option', { key: id, value: id }, t(label))))),
+    error ? h('p', { className: 'bt-form-error', role: 'alert' }, error) : null)
+}
+
+function EstimateBlock({ task, editable, disabled, onSave }) {
+  const [value, setValue] = useState(() => taskEstimate(task) === null ? '' : String(taskEstimate(task)))
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  useEffect(() => { setValue(taskEstimate(task) === null ? '' : String(taskEstimate(task))); setError('') }, [task.estimate])
+  if (!editable && taskEstimate(task) === null) return null
+  if (!editable) return h(SideSection, { title: t('Estimate') }, h('div', { className: 'bt-card-status' }, h(EstimateChip, { task })))
+  const save = async override => {
+    if (busy || disabled) return
+    const raw = (override === undefined ? value : override).trim()
+    const next = raw === '' ? null : Number(raw)
+    if (next !== null && (!Number.isFinite(next) || next < 0 || next > 1000)) { setError(t('Use a number from 0 to 1000.')); return }
+    if (next === taskEstimate(task)) return
+    setBusy(true); setError('')
+    try {
+      const result = await onSave(task, { estimate: next })
+      if (result !== 'committed' && result !== 'cancelled') setError(t('The estimate could not be saved.'))
+    } catch { setError(t('The estimate could not be saved.')) }
+    finally { setBusy(false) }
+  }
+  return h(SideSection, { title: t('Estimate') },
+    h('div', { className: 'bt-card-inline' },
+      h('input', { type: 'number', min: 0, max: 1000, step: 1, value, disabled: disabled || busy, 'aria-label': t('Estimate'), placeholder: t('Points'), onChange: event => setValue(event.target.value), onKeyDown: event => { if (event.key === 'Enter') { event.preventDefault(); void save() } } }),
+      h('button', { type: 'button', className: 'bt-btn bt-btn-ghost', disabled: disabled || busy, onClick: () => void save() }, t('Save'))),
+    h('button', { type: 'button', className: 'bt-card-mini', disabled: disabled || busy || value === '', onClick: () => { setValue(''); void save('') } }, t('Clear')),
+    error ? h('p', { className: 'bt-form-error', role: 'alert' }, error) : null)
+}
+
+function StartDateEditor({ task, editable, disabled, onSave }) {
+  const [date, setDate] = useState(() => taskStartDate(task).slice(0, 10))
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  useEffect(() => { setDate(taskStartDate(task).slice(0, 10)); setError('') }, [task.startDate])
+  if (!editable && !taskStartDate(task)) return null
+  if (!editable) return h(SideSection, { title: t('Start date') }, h(Fact, { label: t('Start date'), value: taskStartDate(task) }))
+  const save = async clear => {
+    if (busy || disabled) return
+    const next = clear ? null : date || null
+    if (!clear && date && !/^\d{4}-\d{2}-\d{2}$/.test(date)) { setError(t('Choose a valid date.')); return }
+    setBusy(true); setError('')
+    try {
+      const result = await onSave(task, { startDate: next })
+      if (result !== 'committed' && result !== 'cancelled') setError(t('The start date could not be saved.'))
+    } catch { setError(t('The start date could not be saved.')) }
+    finally { setBusy(false) }
+  }
+  return h(SideSection, { title: t('Start date') },
+    h('div', { className: 'bt-card-inline' },
+      h('input', { type: 'date', value: date, disabled: disabled || busy, 'aria-label': t('Start date'), onChange: event => setDate(event.target.value) }),
+      h('button', { type: 'button', className: 'bt-btn bt-btn-ghost', disabled: disabled || busy, onClick: () => void save(false) }, t('Save')),
+      h('button', { type: 'button', className: 'bt-card-mini', disabled: disabled || busy, onClick: () => { setDate(''); void save(true) } }, t('Clear'))),
+    error ? h('p', { className: 'bt-form-error', role: 'alert' }, error) : null)
+}
+
 function ParticipantsBlock({ task, actors, commands, disabled = false, onCommand }) {
   const current = Array.isArray(task.participants) ? task.participants : []
   const canManage = commandOf(commands, 'participants') && !task.archivedAt && !disabled && typeof onCommand === 'function'
@@ -2114,6 +2217,9 @@ function TaskCardDialog({ scope, task, tasks, commands, actors, targets, retired
           h(ParticipantsBlock, { task, actors, commands, disabled: uncertain || busy, onCommand }),
           !legacy ? h(CardTextEditor, { task, field:'stage', editable:canDetails, disabled:uncertain || busy, onSave:detailsSave }) : null,
           h(TypeBlock, { task, editable: canDetails, disabled: uncertain || busy, onSave: detailsSave }),
+          !legacy ? h(PriorityBlock, { task, editable: canDetails, disabled: uncertain || busy, onSave: detailsSave }) : null,
+          !legacy ? h(EstimateBlock, { task, editable: canDetails, disabled: uncertain || busy, onSave: detailsSave }) : null,
+          !legacy ? h(StartDateEditor, { task, editable: canDetails, disabled: uncertain || busy, onSave: detailsSave }) : null,
           h(DueEditor, { task, editable: canDetails, disabled: uncertain || busy, legacy, onSave: detailsSave }),
           h(LabelsEditor, { task, editable: canDetails, disabled: uncertain || busy, onSave: detailsSave }),
           h(DependenciesBlock, { task, tasks }),
@@ -2655,6 +2761,7 @@ function ScopedTaskBoard({ scope, title, close, request = call, goal, resolveRev
   const [labelFilter, setLabelFilter] = useState('')
   const [dueFilter, setDueFilter] = useState('')
   const [typeFilter, setTypeFilter] = useState('')
+  const [priorityFilter, setPriorityFilter] = useState('')
   const [sortMode, setSortMode] = useState('')
   const preferenceKey = `ds-bot:board-prefs:${scope.kind}:${scope.id}`
   const [lanePrefs, setLanePrefs] = useState(() => {
@@ -3443,7 +3550,8 @@ function ScopedTaskBoard({ scope, title, close, request = call, goal, resolveRev
     const labelOk = !labelFilter || labels.includes(labelFilter)
     const dueOk = dueFilterMatch(task, dueFilter)
     const typeOk = !typeFilter || type === typeFilter
-    return matched && memberOk && labelOk && dueOk && typeOk
+    const priorityOk = !priorityFilter || taskPriority(task) === priorityFilter
+    return matched && memberOk && labelOk && dueOk && typeOk && priorityOk
   })
   const personal = scope.kind === 'personal' && scope.id === 'user'
   const retiredBoards = personal && Array.isArray(data?.retiredBoards) ? data.retiredBoards.filter(board => textValue(board?.id)) : []
@@ -3623,9 +3731,13 @@ function ScopedTaskBoard({ scope, title, close, request = call, goal, resolveRev
       ? [...laneTasks].sort((a, b) => textValue(a.title).localeCompare(textValue(b.title)))
       : sortMode === 'due'
         ? [...laneTasks].sort((a, b) => (textValue(a.dueDate) || '9999').localeCompare(textValue(b.dueDate) || '9999'))
-        : sortMode === 'type'
-          ? [...laneTasks].sort((a, b) => taskType(a).localeCompare(taskType(b)))
-          : laneTasks
+        : sortMode === 'priority'
+          ? [...laneTasks].sort((a, b) => TASK_PRIORITIES.findIndex(([id]) => id === taskPriority(a)) - TASK_PRIORITIES.findIndex(([id]) => id === taskPriority(b)))
+          : sortMode === 'start'
+            ? [...laneTasks].sort((a, b) => (textValue(a.startDate) || '9999').localeCompare(textValue(b.startDate) || '9999'))
+            : sortMode === 'type'
+              ? [...laneTasks].sort((a, b) => taskType(a).localeCompare(taskType(b)))
+              : laneTasks
     const dropHere = drop && drop.kind === kind && drop.stage === stage
     const children = []
     sorted.forEach((task, index) => {
@@ -3783,11 +3895,13 @@ function ScopedTaskBoard({ scope, title, close, request = call, goal, resolveRev
             h('option', { value: '' }, t('All types')), TASK_TYPES.map(([id, label]) => h('option', { key: id, value: id }, t(label)))),
           labelOptions.length ? h('select', { value: labelFilter, 'aria-label': t('Filter by label'), onChange: event => setLabelFilter(event.target.value) },
             h('option', { value: '' }, t('All labels')), labelOptions.map(label => h('option', { key: label, value: label }, label))) : null,
+          h('select', { value: priorityFilter, 'aria-label': t('Filter by priority'), onChange: event => setPriorityFilter(event.target.value) },
+            h('option', { value: '' }, t('Any priority')), TASK_PRIORITIES.map(([id, label]) => h('option', { key: id, value: id }, t(label)))),
           h('select', { value: dueFilter, 'aria-label': t('Filter by due date'), onChange: event => setDueFilter(event.target.value) },
             h('option', { value: '' }, t('Any due date')), h('option', { value: 'overdue' }, t('Overdue')), h('option', { value: 'soon' }, t('Due soon')), h('option', { value: 'complete' }, t('Due complete')), h('option', { value: 'none' }, t('No due date'))),
           h('select', { value: sortMode, 'aria-label': t('Sort cards'), onChange: event => setSortMode(event.target.value) },
-            h('option', { value: '' }, t('Manual order')), h('option', { value: 'due' }, t('Due date')), h('option', { value: 'title' }, t('Title')), h('option', { value: 'type' }, t('Type'))),
-          hasFilters ? h('button', { type: 'button', className: 'bt-card-mini', onClick: () => { setSearch(''); setMemberFilter(''); setLabelFilter(''); setDueFilter(''); setTypeFilter('') } }, t('Clear filters')) : null),
+            h('option', { value: '' }, t('Manual order')), h('option', { value: 'due' }, t('Due date')), h('option', { value: 'priority' }, t('Priority')), h('option', { value: 'start' }, t('Start date')), h('option', { value: 'title' }, t('Title')), h('option', { value: 'type' }, t('Type'))),
+          hasFilters ? h('button', { type: 'button', className: 'bt-card-mini', onClick: () => { setSearch(''); setMemberFilter(''); setLabelFilter(''); setDueFilter(''); setTypeFilter(''); setPriorityFilter('') } }, t('Clear filters')) : null),
         proposalSupported ? h('button', { type: 'button', className: 'bt-board-changes' + (changesOpen ? ' bt-board-changes-open' : '') + (proposalUnread > 0 && !changesOpen ? ' bt-board-changes-new' : ''), 'aria-pressed': changesOpen,
           onClick: () => { setChangesOpen(value => !value); if (!changesOpen) { setProposalUnread(0); void load() } } },
         t('Changes'), proposals.length ? h('span', { className: 'bt-board-count' }, proposals.length) : null) : null,
@@ -4398,6 +4512,11 @@ export const TASK_BOARD_CSS = `
 .bt-board-summary b{color:var(--bt-ink);font-weight:600;font-variant-numeric:tabular-nums}
 .bt-board-summary-alert,.bt-board-summary-alert b{color:var(--bt-danger)}
 .bt-board-type{display:inline-flex;align-items:center;max-width:100%;padding:1px 6px;border-radius:4px;background:var(--bt-tag-bg);color:var(--bt-ink-2);font-size:11px;line-height:16px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bt-board-priority{display:inline-flex;align-items:center;padding:1px 6px;border-radius:4px;font-size:11px;line-height:16px;font-weight:600;white-space:nowrap}
+.bt-board-priority-urgent{background:color-mix(in srgb,var(--bt-danger) 16%,transparent);color:var(--bt-danger)}
+.bt-board-priority-high{background:color-mix(in srgb,#f59e0b 16%,transparent);color:#b45309}
+.bt-board-priority-medium{background:color-mix(in srgb,#3b82f6 14%,transparent);color:#1d4ed8}
+.bt-board-priority-low{background:color-mix(in srgb,var(--bt-ink-3) 12%,transparent);color:var(--bt-ink-3)}
 .bt-board-stage-dot-draft{background:var(--bt-ink-3)}
 .bt-board-stage-dot-cancelled{background:color-mix(in srgb,var(--bt-danger) 55%,var(--bt-ink-3))}
 .bt-board-stage-dot-unassigned{background:var(--bt-ink-3)}

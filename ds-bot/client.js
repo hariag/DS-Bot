@@ -18752,6 +18752,22 @@ var ZH = {
   "These stages contain board details or comments. Preserve them before rebuilding the stages.": "这些阶段包含看板详情或评论。请先保全这些内容，再重建阶段。",
   "These stages contain board images. Download and remove the images before rebuilding the stages.": "这些阶段包含看板图片，请先下载并移除图片，再重建阶段。",
   "Due date": "截止日期",
+  "Start date": "开始日期",
+  "Starts {date}": "{date} 开始",
+  "Priority": "优先级",
+  "No priority": "无优先级",
+  "Urgent": "紧急",
+  "High": "高",
+  "Medium": "中",
+  "Low": "低",
+  "Estimate": "估算",
+  "Points": "点数",
+  "Any priority": "任意优先级",
+  "Filter by priority": "按优先级筛选",
+  "Use a number from 0 to 1000.": "请输入 0 到 1000 之间的数字。",
+  "The priority could not be saved.": "优先级保存失败。",
+  "The estimate could not be saved.": "估算保存失败。",
+  "The start date could not be saved.": "开始日期保存失败。",
   "Labels": "标签",
   "Labels, one per line": "标签，每行一个",
   "Checklist": "清单",
@@ -68126,6 +68142,11 @@ var textValue = (value) => typeof value === "string" ? value : "";
 var cardStamp = (task) => ({ revision: task.revision, ...task.legacy?.useOverlay ? { boardRevision: task.legacy.boardRevision, position: task.legacy.position } : {} });
 var sameCardStamp = (task, stamp) => JSON.stringify(cardStamp(task)) === JSON.stringify(stamp);
 var stampedTask = (task, stamp) => ({ ...task, revision: stamp.revision, ...task.legacy ? { legacy: { ...task.legacy, useOverlay: stamp.position !== void 0, boardRevision: stamp.boardRevision, position: stamp.position } } : {} });
+var TASK_PRIORITIES = [["urgent", "Urgent"], ["high", "High"], ["medium", "Medium"], ["low", "Low"], ["none", "No priority"]];
+var TASK_PRIORITY_KEYS = new Set(TASK_PRIORITIES.map(([id]) => id));
+var taskPriority = (task) => TASK_PRIORITY_KEYS.has(task?.priority) ? task.priority : "none";
+var taskEstimate = (task) => typeof task?.estimate === "number" && Number.isFinite(task.estimate) ? task.estimate : null;
+var taskStartDate = (task) => textValue(task?.startDate);
 var taskType = (task) => TASK_TYPE_KEYS.has(task?.type) ? task.type : "other";
 var releaseStatusLabel = (value) => t(RELEASE_STATUS_LABELS[value] ?? "Unknown");
 var releasePosition = (release) => typeof release?.position === "string" ? release.position : "";
@@ -68164,6 +68185,9 @@ var CONFIRM_FIELD_LABELS = {
   checklist: "Checklist",
   coverImageId: "Cover image",
   type: "Type",
+  priority: "Priority",
+  startDate: "Start date",
+  estimate: "Estimate",
   note: "Goal task note",
   status: "Goal task status",
   reason: "Reason for correction"
@@ -69151,6 +69175,20 @@ function TypeChip({ type }) {
   const id = TASK_TYPE_KEYS.has(type) ? type : "other";
   return (0, import_react82.createElement)("span", { className: "bt-board-type bt-board-type-" + id, title: t(TASK_TYPE_LABELS[id]) }, t(TASK_TYPE_LABELS[id]));
 }
+function PriorityChip({ task }) {
+  const priority = taskPriority(task);
+  if (priority === "none") return null;
+  return (0, import_react82.createElement)(
+    "span",
+    { className: "bt-board-priority bt-board-priority-" + priority, title: t("Priority") + ": " + t(TASK_PRIORITIES.find(([id]) => id === priority)?.[1] ?? "No priority") },
+    t(TASK_PRIORITIES.find(([id]) => id === priority)?.[1] ?? "No priority")
+  );
+}
+function EstimateChip({ task }) {
+  const estimate = taskEstimate(task);
+  if (estimate === null) return null;
+  return (0, import_react82.createElement)("span", { className: "bt-board-chip", title: t("Estimate") }, t("Estimate") + " " + String(estimate));
+}
 function ReleaseStatusChip({ status }) {
   return (0, import_react82.createElement)("span", { className: "bt-board-release-status bt-board-release-status-" + (RELEASE_STATUS_LABELS[status] ? status : "unknown") }, releaseStatusLabel(status));
 }
@@ -69169,6 +69207,9 @@ function ReleaseGateStrip({ release, compact: compact2 = false }) {
 var statusValueLabel = (value) => t({ draft: "Draft", proposed: "Preparing", waiting: "Waiting", ready: "Ready", pending: "Not started", working: "In progress", reported: "Awaiting review", done: "Done", cancelled: "Cancelled" }[value] ?? "Status unknown");
 var displayFieldValue = (value, field3, task, actors, tasks) => {
   if (field3 === "type") return t(TASK_TYPE_LABELS[value] ?? "Other");
+  if (field3 === "priority") return t(TASK_PRIORITIES.find(([id]) => id === value)?.[1] ?? "No priority");
+  if (field3 === "estimate") return value === null || value === void 0 ? t("None") : String(value);
+  if (field3 === "startDate") return textValue(value) || t("None");
   if (field3 === "status") return statusValueLabel(value);
   if (field3 === "owner" || field3 === "reviewer") return actorName(value, actors);
   if (field3 === "coverImageId") {
@@ -69329,6 +69370,9 @@ function TaskCard({ scope, task, items, commands, actors, uncertain, dragging, d
         "span",
         { className: "bt-board-card-meta" },
         (0, import_react82.createElement)(TypeChip, { type: taskType(task) }),
+        (0, import_react82.createElement)(PriorityChip, { task }),
+        (0, import_react82.createElement)(EstimateChip, { task }),
+        taskStartDate(task) ? (0, import_react82.createElement)("span", { className: "bt-board-chip", title: t("Start date") }, t("Starts {date}", { date: taskStartDate(task) })) : null,
         task.stage ? (0, import_react82.createElement)("span", { className: "bt-board-chip", title: t("Work stage") }, task.stage) : null,
         info ? (0, import_react82.createElement)(DueChip, { task }) : null,
         (0, import_react82.createElement)(ChecklistProgress, { task, compact: true }),
@@ -70390,6 +70434,150 @@ function TypeBlock({ task, editable, disabled, onSave }) {
     error ? (0, import_react82.createElement)("p", { className: "bt-form-error", role: "alert" }, error) : null
   );
 }
+function PriorityBlock({ task, editable, disabled, onSave }) {
+  const [value, setValue] = (0, import_react82.useState)(() => taskPriority(task));
+  const [busy, setBusy] = (0, import_react82.useState)(false);
+  const [error, setError] = (0, import_react82.useState)("");
+  (0, import_react82.useEffect)(() => {
+    setValue(taskPriority(task));
+    setError("");
+  }, [task.priority]);
+  if (!editable) return (0, import_react82.createElement)(SideSection, { title: t("Priority") }, (0, import_react82.createElement)(
+    "div",
+    { className: "bt-card-status" },
+    taskPriority(task) === "none" ? (0, import_react82.createElement)("span", { className: "bt-card-muted" }, t("No priority")) : (0, import_react82.createElement)(PriorityChip, { task })
+  ));
+  const save = async (next) => {
+    if (busy || disabled || next === taskPriority(task)) return;
+    const previous = taskPriority(task);
+    setValue(next);
+    setBusy(true);
+    setError("");
+    try {
+      const result = await onSave(task, { priority: next });
+      if (result === "cancelled") setValue(previous);
+      else if (result !== "committed") {
+        setValue(previous);
+        setError(t("The priority could not be saved."));
+      }
+    } catch {
+      setValue(previous);
+      setError(t("The priority could not be saved."));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (0, import_react82.createElement)(
+    SideSection,
+    { title: t("Priority") },
+    (0, import_react82.createElement)(
+      "label",
+      { className: "bt-field" },
+      (0, import_react82.createElement)("span", null, t("Priority")),
+      (0, import_react82.createElement)(
+        "select",
+        { value, disabled: disabled || busy, "aria-label": t("Priority"), onChange: (event) => void save(event.target.value) },
+        TASK_PRIORITIES.map(([id, label]) => (0, import_react82.createElement)("option", { key: id, value: id }, t(label)))
+      )
+    ),
+    error ? (0, import_react82.createElement)("p", { className: "bt-form-error", role: "alert" }, error) : null
+  );
+}
+function EstimateBlock({ task, editable, disabled, onSave }) {
+  const [value, setValue] = (0, import_react82.useState)(() => taskEstimate(task) === null ? "" : String(taskEstimate(task)));
+  const [busy, setBusy] = (0, import_react82.useState)(false);
+  const [error, setError] = (0, import_react82.useState)("");
+  (0, import_react82.useEffect)(() => {
+    setValue(taskEstimate(task) === null ? "" : String(taskEstimate(task)));
+    setError("");
+  }, [task.estimate]);
+  if (!editable && taskEstimate(task) === null) return null;
+  if (!editable) return (0, import_react82.createElement)(SideSection, { title: t("Estimate") }, (0, import_react82.createElement)("div", { className: "bt-card-status" }, (0, import_react82.createElement)(EstimateChip, { task })));
+  const save = async (override) => {
+    if (busy || disabled) return;
+    const raw = (override === void 0 ? value : override).trim();
+    const next = raw === "" ? null : Number(raw);
+    if (next !== null && (!Number.isFinite(next) || next < 0 || next > 1e3)) {
+      setError(t("Use a number from 0 to 1000."));
+      return;
+    }
+    if (next === taskEstimate(task)) return;
+    setBusy(true);
+    setError("");
+    try {
+      const result = await onSave(task, { estimate: next });
+      if (result !== "committed" && result !== "cancelled") setError(t("The estimate could not be saved."));
+    } catch {
+      setError(t("The estimate could not be saved."));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (0, import_react82.createElement)(
+    SideSection,
+    { title: t("Estimate") },
+    (0, import_react82.createElement)(
+      "div",
+      { className: "bt-card-inline" },
+      (0, import_react82.createElement)("input", { type: "number", min: 0, max: 1e3, step: 1, value, disabled: disabled || busy, "aria-label": t("Estimate"), placeholder: t("Points"), onChange: (event) => setValue(event.target.value), onKeyDown: (event) => {
+        if (event.key === "Enter") {
+          event.preventDefault();
+          void save();
+        }
+      } }),
+      (0, import_react82.createElement)("button", { type: "button", className: "bt-btn bt-btn-ghost", disabled: disabled || busy, onClick: () => void save() }, t("Save"))
+    ),
+    (0, import_react82.createElement)("button", { type: "button", className: "bt-card-mini", disabled: disabled || busy || value === "", onClick: () => {
+      setValue("");
+      void save("");
+    } }, t("Clear")),
+    error ? (0, import_react82.createElement)("p", { className: "bt-form-error", role: "alert" }, error) : null
+  );
+}
+function StartDateEditor({ task, editable, disabled, onSave }) {
+  const [date, setDate] = (0, import_react82.useState)(() => taskStartDate(task).slice(0, 10));
+  const [busy, setBusy] = (0, import_react82.useState)(false);
+  const [error, setError] = (0, import_react82.useState)("");
+  (0, import_react82.useEffect)(() => {
+    setDate(taskStartDate(task).slice(0, 10));
+    setError("");
+  }, [task.startDate]);
+  if (!editable && !taskStartDate(task)) return null;
+  if (!editable) return (0, import_react82.createElement)(SideSection, { title: t("Start date") }, (0, import_react82.createElement)(Fact, { label: t("Start date"), value: taskStartDate(task) }));
+  const save = async (clear) => {
+    if (busy || disabled) return;
+    const next = clear ? null : date || null;
+    if (!clear && date && !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+      setError(t("Choose a valid date."));
+      return;
+    }
+    setBusy(true);
+    setError("");
+    try {
+      const result = await onSave(task, { startDate: next });
+      if (result !== "committed" && result !== "cancelled") setError(t("The start date could not be saved."));
+    } catch {
+      setError(t("The start date could not be saved."));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (0, import_react82.createElement)(
+    SideSection,
+    { title: t("Start date") },
+    (0, import_react82.createElement)(
+      "div",
+      { className: "bt-card-inline" },
+      (0, import_react82.createElement)("input", { type: "date", value: date, disabled: disabled || busy, "aria-label": t("Start date"), onChange: (event) => setDate(event.target.value) }),
+      (0, import_react82.createElement)("button", { type: "button", className: "bt-btn bt-btn-ghost", disabled: disabled || busy, onClick: () => void save(false) }, t("Save")),
+      (0, import_react82.createElement)("button", { type: "button", className: "bt-card-mini", disabled: disabled || busy, onClick: () => {
+        setDate("");
+        void save(true);
+      } }, t("Clear"))
+    ),
+    error ? (0, import_react82.createElement)("p", { className: "bt-form-error", role: "alert" }, error) : null
+  );
+}
 function ParticipantsBlock({ task, actors, commands, disabled = false, onCommand }) {
   const current2 = Array.isArray(task.participants) ? task.participants : [];
   const canManage = commandOf(commands, "participants") && !task.archivedAt && !disabled && typeof onCommand === "function";
@@ -71226,6 +71414,9 @@ function TaskCardDialog({ scope, task, tasks, commands, actors, targets, retired
           (0, import_react82.createElement)(ParticipantsBlock, { task, actors, commands, disabled: uncertain || busy, onCommand }),
           !legacy ? (0, import_react82.createElement)(CardTextEditor, { task, field: "stage", editable: canDetails, disabled: uncertain || busy, onSave: detailsSave }) : null,
           (0, import_react82.createElement)(TypeBlock, { task, editable: canDetails, disabled: uncertain || busy, onSave: detailsSave }),
+          !legacy ? (0, import_react82.createElement)(PriorityBlock, { task, editable: canDetails, disabled: uncertain || busy, onSave: detailsSave }) : null,
+          !legacy ? (0, import_react82.createElement)(EstimateBlock, { task, editable: canDetails, disabled: uncertain || busy, onSave: detailsSave }) : null,
+          !legacy ? (0, import_react82.createElement)(StartDateEditor, { task, editable: canDetails, disabled: uncertain || busy, onSave: detailsSave }) : null,
           (0, import_react82.createElement)(DueEditor, { task, editable: canDetails, disabled: uncertain || busy, legacy, onSave: detailsSave }),
           (0, import_react82.createElement)(LabelsEditor, { task, editable: canDetails, disabled: uncertain || busy, onSave: detailsSave }),
           (0, import_react82.createElement)(DependenciesBlock, { task, tasks }),
@@ -72173,6 +72364,7 @@ function ScopedTaskBoard({ scope, title, close, request = call, goal, resolveRev
   const [labelFilter, setLabelFilter] = (0, import_react82.useState)("");
   const [dueFilter, setDueFilter] = (0, import_react82.useState)("");
   const [typeFilter, setTypeFilter] = (0, import_react82.useState)("");
+  const [priorityFilter, setPriorityFilter] = (0, import_react82.useState)("");
   const [sortMode, setSortMode] = (0, import_react82.useState)("");
   const preferenceKey = `ds-bot:board-prefs:${scope.kind}:${scope.id}`;
   const [lanePrefs, setLanePrefs] = (0, import_react82.useState)(() => {
@@ -73257,7 +73449,8 @@ function ScopedTaskBoard({ scope, title, close, request = call, goal, resolveRev
     const labelOk = !labelFilter || labels2.includes(labelFilter);
     const dueOk = dueFilterMatch(task, dueFilter);
     const typeOk = !typeFilter || type === typeFilter;
-    return matched && memberOk && labelOk && dueOk && typeOk;
+    const priorityOk = !priorityFilter || taskPriority(task) === priorityFilter;
+    return matched && memberOk && labelOk && dueOk && typeOk && priorityOk;
   });
   const personal = scope.kind === "personal" && scope.id === "user";
   const retiredBoards = personal && Array.isArray(data?.retiredBoards) ? data.retiredBoards.filter((board) => textValue(board?.id)) : [];
@@ -73523,7 +73716,7 @@ function ScopedTaskBoard({ scope, title, close, request = call, goal, resolveRev
   };
   const renderLane = (kind, stage, label, laneTasks, config) => {
     const shownLabel = laneLabelFor(kind, stage, label);
-    const sorted = sortMode === "title" ? [...laneTasks].sort((a, b2) => textValue(a.title).localeCompare(textValue(b2.title))) : sortMode === "due" ? [...laneTasks].sort((a, b2) => (textValue(a.dueDate) || "9999").localeCompare(textValue(b2.dueDate) || "9999")) : sortMode === "type" ? [...laneTasks].sort((a, b2) => taskType(a).localeCompare(taskType(b2))) : laneTasks;
+    const sorted = sortMode === "title" ? [...laneTasks].sort((a, b2) => textValue(a.title).localeCompare(textValue(b2.title))) : sortMode === "due" ? [...laneTasks].sort((a, b2) => (textValue(a.dueDate) || "9999").localeCompare(textValue(b2.dueDate) || "9999")) : sortMode === "priority" ? [...laneTasks].sort((a, b2) => TASK_PRIORITIES.findIndex(([id]) => id === taskPriority(a)) - TASK_PRIORITIES.findIndex(([id]) => id === taskPriority(b2))) : sortMode === "start" ? [...laneTasks].sort((a, b2) => (textValue(a.startDate) || "9999").localeCompare(textValue(b2.startDate) || "9999")) : sortMode === "type" ? [...laneTasks].sort((a, b2) => taskType(a).localeCompare(taskType(b2))) : laneTasks;
     const dropHere = drop && drop.kind === kind && drop.stage === stage;
     const children = [];
     sorted.forEach((task, index) => {
@@ -73800,6 +73993,12 @@ function ScopedTaskBoard({ scope, title, close, request = call, goal, resolveRev
           ) : null,
           (0, import_react82.createElement)(
             "select",
+            { value: priorityFilter, "aria-label": t("Filter by priority"), onChange: (event) => setPriorityFilter(event.target.value) },
+            (0, import_react82.createElement)("option", { value: "" }, t("Any priority")),
+            TASK_PRIORITIES.map(([id, label]) => (0, import_react82.createElement)("option", { key: id, value: id }, t(label)))
+          ),
+          (0, import_react82.createElement)(
+            "select",
             { value: dueFilter, "aria-label": t("Filter by due date"), onChange: (event) => setDueFilter(event.target.value) },
             (0, import_react82.createElement)("option", { value: "" }, t("Any due date")),
             (0, import_react82.createElement)("option", { value: "overdue" }, t("Overdue")),
@@ -73812,6 +74011,8 @@ function ScopedTaskBoard({ scope, title, close, request = call, goal, resolveRev
             { value: sortMode, "aria-label": t("Sort cards"), onChange: (event) => setSortMode(event.target.value) },
             (0, import_react82.createElement)("option", { value: "" }, t("Manual order")),
             (0, import_react82.createElement)("option", { value: "due" }, t("Due date")),
+            (0, import_react82.createElement)("option", { value: "priority" }, t("Priority")),
+            (0, import_react82.createElement)("option", { value: "start" }, t("Start date")),
             (0, import_react82.createElement)("option", { value: "title" }, t("Title")),
             (0, import_react82.createElement)("option", { value: "type" }, t("Type"))
           ),
@@ -73821,6 +74022,7 @@ function ScopedTaskBoard({ scope, title, close, request = call, goal, resolveRev
             setLabelFilter("");
             setDueFilter("");
             setTypeFilter("");
+            setPriorityFilter("");
           } }, t("Clear filters")) : null
         ),
         proposalSupported ? (0, import_react82.createElement)(
@@ -74593,6 +74795,11 @@ var TASK_BOARD_CSS = `
 .bt-board-summary b{color:var(--bt-ink);font-weight:600;font-variant-numeric:tabular-nums}
 .bt-board-summary-alert,.bt-board-summary-alert b{color:var(--bt-danger)}
 .bt-board-type{display:inline-flex;align-items:center;max-width:100%;padding:1px 6px;border-radius:4px;background:var(--bt-tag-bg);color:var(--bt-ink-2);font-size:11px;line-height:16px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bt-board-priority{display:inline-flex;align-items:center;padding:1px 6px;border-radius:4px;font-size:11px;line-height:16px;font-weight:600;white-space:nowrap}
+.bt-board-priority-urgent{background:color-mix(in srgb,var(--bt-danger) 16%,transparent);color:var(--bt-danger)}
+.bt-board-priority-high{background:color-mix(in srgb,#f59e0b 16%,transparent);color:#b45309}
+.bt-board-priority-medium{background:color-mix(in srgb,#3b82f6 14%,transparent);color:#1d4ed8}
+.bt-board-priority-low{background:color-mix(in srgb,var(--bt-ink-3) 12%,transparent);color:var(--bt-ink-3)}
 .bt-board-stage-dot-draft{background:var(--bt-ink-3)}
 .bt-board-stage-dot-cancelled{background:color-mix(in srgb,var(--bt-danger) 55%,var(--bt-ink-3))}
 .bt-board-stage-dot-unassigned{background:var(--bt-ink-3)}

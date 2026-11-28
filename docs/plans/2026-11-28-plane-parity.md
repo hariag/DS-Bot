@@ -1,0 +1,123 @@
+# Plane 对标调研与 DS-Bot 任务面板实施路线
+
+- 日期：2026-11-28
+- 状态：调研完成，Phase 1 开始
+- 目标：DS-Bot 任务面板在“工作项管理 + 规划 + 视图”层面完整对标 Plane；不把 Plane 的 Wiki/Pages、AI、计费、集成市场等平台能力混入本次范围。
+- 依据：
+  - [Plane Core concepts](https://docs.plane.so/introduction/core-concepts)
+  - [Plane Layouts](https://docs.plane.so/core-concepts/issues/layouts)
+  - [Plane Work item properties](https://docs.plane.so/work-items/work-item-properties)
+  - [Plane Filters](https://docs.plane.so/core-concepts/issues/visualise_filter)
+  - [Plane Display options](https://docs.plane.so/core-concepts/issues/display-options)
+  - [Plane Cycles](https://docs.plane.so/core-concepts/cycles)
+  - [Plane Modules](https://docs.plane.so/core-concepts/modules)
+  - [Plane Views](https://docs.plane.so/core-concepts/views)
+- 本地对照：`ds-bot/src/client/task-board.js`、`ds-bot/src/host/task-store.mjs`、`board-api.js`、`board-query.js`、`board-service.js`；现有浏览器 fixture 431 assertions。
+
+## 1. 范围界定
+
+Plane 的“任务面板”实际由四层组成：
+
+1. **工作项**：标题、富文本描述、类型、状态、优先级、负责人（可多选）、标签、开始/截止日期、估算、父工作项、Cycle、Module、里程碑、Release、自定义属性、附件、评论、活动、订阅、关联/依赖。
+2. **规划**：Cycles（时间盒）、Modules（范围分组）、Milestones、Releases、Intake（外部请求）。
+3. **视图**：List / Board / Calendar / Table / Timeline 五种布局；Group by、Sub-group by、Order by、显示属性、Show sub-items、Show empty groups；Filters（字段 + 操作符 + 多条件）；保存的公共/私有 View。
+4. **协作与治理**：多成员/角色、订阅与通知、评论/反应、批量操作、工作流/审批、自动化与集成。
+
+DS-Bot 的 `scope` 只有 `room` 与 `personal`，没有 Plane 的 workspace/project/teamspace 层级。因此本次把 `room` 视作项目、`personal` 视作个人工作区；不复制 Plane 的 Workspace/Teamspace/Pages/Wiki/AI/计费/集成市场。
+
+## 2. 现状差距矩阵
+
+图例：✅ 已有；◐ 部分；❌ 缺失。
+
+| Plane 能力 | DS-Bot 现状 | 差距 |
+|---|---|---|
+| 工作项 ID / 标题 / 描述 | ✅ 标题、描述、revision | 无项目短 ID（如 `WEB-142`） |
+| 类型 | ◐ 固定 10 种 `TASK_TYPES` | 无自定义 Work item type |
+| 状态 | ◐ 固定生命周期状态 + personal progress | 无自定义 State/State group；无 workflow 迁移限制 |
+| 优先级 | ❌ | 需新增 Urgent/High/Medium/Low/None |
+| 负责人 | ◐ owner + reviewer + participants | Plane 是多个 assignees；DS-Bot 的独立 reviewer 是额外语义，应保留 |
+| 标签 | ✅ labels | ✅ |
+| 开始日期 | ❌ | 需新增 startDate，并校验 <= dueDate |
+| 截止日期 | ✅ dueDate/dueComplete | ✅ |
+| 估算 | ❌ | 需新增 estimate（points/categories/time 先做 numeric points） |
+| 父/子工作项 | ✅ parentTaskId + task items | ✅ |
+| Cycle | ❌ | 需新增 cycles 表/字段/进度 |
+| Module | ❌ | 需新增 modules 表、多对多 membership |
+| Milestone | ❌ | 可复用 Release/Module 语义，后续新增 |
+| Release | ✅ DS-Bot 自有 release + 时间线 | 与 Plane Release 语义不同，保留并映射 |
+| 自定义属性 | ❌ | 需新增 property definitions/options/values |
+| 附件/封面 | ✅ | ✅ |
+| 评论/活动 | ✅ comments/boardActivity | 无 reactions/subscribers |
+| 关联/依赖 | ◐ dependencies + blocked | 无 relates/duplicate/blocking 类型化关系 |
+| Intake | ◐ 有 `board-intake.mjs` 的入站语义 | 无独立 Triage 队列/接受-拒绝-延后-重复 |
+| 布局 | ◐ Status Board、Type Board、Release Timeline、Archive、Activity | 缺 List/Calendar/Table/Timeline（工作项级） |
+| Group by | ◐ 固定状态/类型/发布分栏 | 无 priority/assignee/label/cycle/module/type 分组 |
+| Sub-group by | ❌ | 无 |
+| Order by | ◐ Manual/Due/Title/Type | 缺 priority/created/updated/start |
+| 显示属性 | ◐ 卡片固定字段 | 无 Display options |
+| Filters | ◐ 成员/类型/标签/截止/搜索 | 无多条件、操作符、priority/cycle/module/date range |
+| 保存的 View | ❌ | 仅 localStorage 的 lane 排序偏好 |
+| 批量操作 | ◐ archive/duplicate/cancel/status/personal | 缺 priority/assignee/label/cycle/module/date/estimate 批量 |
+| 订阅/通知 | ◐ 群/发布通知 | 无 per-work-item subscribers |
+| 工作流/审批 | ◐ DS-Bot 自有 execute/review 证据链 | 不是 Plane workflow，但不应削弱 |
+
+## 3. 实施阶段
+
+### Phase 1：工作项属性与视图基础（当前）
+
+- 新增 `priority`、`startDate`、`estimate` 三个属性，贯通 host 校验、`board-list` 投影、客户端编辑器、卡片显示、筛选和排序。
+- 新增工作项级布局切换：**List / Board / Calendar / Table / Timeline**，复用现有卡片与命令。
+- 新增 Group by（status/priority/assignee/type/label）与 Display options（显示哪些属性）；仅在前端投影，不改数据归属。
+- 验收：host 单元测试 + 浏览器 fixture；旧 431 assertions 不回归。
+
+### Phase 2：Cycles 与 Modules
+
+- SQLite 新表 `cycles`、`modules`、`module_tasks`；task body 增加 `cycleId`、`moduleIds`。
+- Cycle：标题/描述/起止日期/状态（draft/upcoming/active/completed）；同一 scope 默认不允许日期重叠；完成时可转移未完成项；进度/燃尽数据由 board-list 计算。
+- Module：标题/描述/状态/lead/members/起止日期；工作项可属于多个 module；进度按状态组统计。
+- 验收：创建、编辑、归档、分配/移除、完成/转移、权限与 revision 冲突测试。
+
+### Phase 3：Views/Filters/Display
+
+- 服务端 `views` 表保存 scope、名称、描述、布局、filters、display、group/order、access、owner、revision。
+- 富过滤器：字段 + 操作符 + 多值；支持 title/state/priority/assignee/label/cycle/module/date/estimate。
+- 保存/更新/删除/收藏/私有视图；内置“All / Assigned to me / Created by me”。
+- 验收：过滤组合、视图 CRUD、revision 冲突、私有访问。
+
+### Phase 4：关系、Intake、协作
+
+- 类型化关系（relates/duplicate/blocking/blocked_by）+ 时间线依赖连线。
+- Intake triage：pending/accepted/declined/snoozed/duplicate，来源与请求人。
+- subscribers、reactions、通知偏好；批量属性更新。
+- 验收：关系图、triage 决策、订阅通知、批量 undo。
+
+### Phase 5：自定义属性与工作流
+
+- property definitions/options/values，支持 text/number/dropdown/boolean/date/member/url。
+- 可配置 State/State group + 迁移规则；与 DS-Bot 现有 dispatch/review 状态机做映射层，不直接替换证据链。
+- 验收：属性类型校验、必填/默认值、状态迁移拒绝、旧数据迁移。
+
+## 4. 技术原则
+
+1. **数据兼容**：task body 只做增量字段；旧记录缺字段按默认值投影；SQLite 版本仍为 6，新增表只在缺失时创建，避免破坏现有 `quick_check`。
+2. **命令边界**：所有写操作继续走 `board-command` / `board-operation`，保留 operationId、expectedRevision、revision conflict、audit/history。
+3. **权限**：沿用 room/personal scope 的现有可见性与命令能力；新增对象也必须在 `board-list` 中按 principal 过滤。
+4. **UI 渐进**：先加属性和布局，不改现有 Status/Type/Release 视图的语义；新视图通过 View 切换进入。
+5. **测试先行**：每个 host 字段先加校验/投影测试，再加客户端 fixture 断言；不删除既有断言。
+
+## 5. 本轮已开始
+
+- 本文档。
+- Phase 1 属性：`priority`、`startDate`、`estimate` 的 host 校验与投影、客户端编辑器/卡片/筛选/排序。
+
+后续每阶段单独提交/PR，并在本文件更新“已完成/验证”一节。
+
+## 6. 已完成/验证
+
+### 2026-11-28：Phase 1 属性
+
+- `priority`：`urgent/high/medium/low/none`，默认 `none`。
+- `startDate`：`YYYY-MM-DD`（可空），保存时与 `dueDate` 双向校验先后顺序。
+- `estimate`：`0..1000` 的数字（可空）。
+- 已贯通 `task-store` 校验/历史、`board-api` 创建、`board-list` 投影、卡片显示、卡片侧栏编辑、优先级筛选、优先级/开始日期排序。
+- 验证：`task-store`/`board-query`/`board-api` host tests 105 passed；浏览器 fixture 434 assertions，0 failed。
