@@ -18862,6 +18862,15 @@ var ZH = {
   "The intake item could not be created.": "收件项创建失败。",
   "The intake item could not be updated.": "收件项更新失败。",
   "The intake item could not be accepted.": "收件项接受失败。",
+  "Subscribers": "订阅者",
+  "No subscribers yet.": "暂无订阅者。",
+  "Add a subscriber": "添加订阅者",
+  "Subscribe": "订阅",
+  "Unsubscribe": "取消订阅",
+  "The subscribers could not be saved.": "订阅者保存失败。",
+  "Add label": "添加标签",
+  "Add label to selected cards": "为选中卡片添加标签",
+  "Set due date for selected cards": "为选中卡片设置截止日期",
   "Labels": "标签",
   "Labels, one per line": "标签，每行一个",
   "Checklist": "清单",
@@ -68244,6 +68253,7 @@ var taskStartDate = (task) => textValue(task?.startDate);
 var RELATION_TYPES = [["relates_to", "Relates to"], ["duplicate_of", "Duplicate of"], ["blocks", "Blocks"], ["blocked_by", "Blocked by"]];
 var RELATION_LABELS = Object.fromEntries(RELATION_TYPES);
 var relationsOf = (task) => Array.isArray(task?.relations) ? task.relations.filter((relation) => relation && RELATION_LABELS[relation.type] && typeof relation.taskId === "string") : [];
+var subscribersOf = (task) => Array.isArray(task?.subscribers) ? task.subscribers.filter((id) => typeof id === "string") : [];
 var FILTER_FIELDS = [["title", "Title"], ["status", "Status"], ["priority", "Priority"], ["type", "Type"], ["assignee", "Assignee"], ["label", "Label"], ["dueDate", "Due date"], ["startDate", "Start date"], ["estimate", "Estimate"]];
 var FILTER_OPERATORS = [["is", "is"], ["is_not", "is not"], ["any_of", "is any of"], ["contains", "contains"], ["is_empty", "is empty"], ["is_not_empty", "is not empty"], ["before", "before"], ["after", "after"], ["between", "between"]];
 var filterFieldValue = (task, field3, actors) => {
@@ -71042,6 +71052,54 @@ function PeopleBlock({ task, actors, canEdit = false, disabled = false, onAssign
     ))
   ));
 }
+function SubscribersBlock({ task, actors, editable, disabled, onSave }) {
+  const current2 = subscribersOf(task);
+  const [pick2, setPick] = (0, import_react82.useState)("");
+  const [busy, setBusy] = (0, import_react82.useState)(false);
+  const [error, setError] = (0, import_react82.useState)("");
+  const candidates = (Array.isArray(actors) ? actors : []).filter((actor) => actor && typeof actor.id === "string" && !current2.includes(actor.id));
+  const save = async (next) => {
+    if (busy || disabled) return;
+    setBusy(true);
+    setError("");
+    try {
+      const result = await onSave(task, { subscribers: next });
+      if (result !== "committed" && result !== "cancelled") setError(t("The subscribers could not be saved."));
+    } catch {
+      setError(t("The subscribers could not be saved."));
+    } finally {
+      setBusy(false);
+    }
+  };
+  if (!current2.length && !editable) return null;
+  return (0, import_react82.createElement)(
+    SideSection,
+    { title: t("Subscribers") },
+    current2.length ? (0, import_react82.createElement)("div", { className: "bt-card-people" }, current2.map((id) => (0, import_react82.createElement)(
+      "div",
+      { key: id, className: "bt-card-person" },
+      (0, import_react82.createElement)(MemberAvatar, { name: actorName(id, actors), size: 22 }),
+      (0, import_react82.createElement)("span", null, actorName(id, actors)),
+      editable ? (0, import_react82.createElement)("button", { type: "button", className: "bt-card-mini", disabled: disabled || busy, onClick: () => void save(current2.filter((item) => item !== id)) }, t("Unsubscribe")) : null
+    ))) : (0, import_react82.createElement)("p", { className: "bt-card-muted" }, t("No subscribers yet.")),
+    editable && candidates.length ? (0, import_react82.createElement)(
+      "div",
+      { className: "bt-card-inline" },
+      (0, import_react82.createElement)(
+        "select",
+        { value: pick2, disabled: disabled || busy, "aria-label": t("Add a subscriber"), onChange: (event) => setPick(event.target.value) },
+        (0, import_react82.createElement)("option", { value: "" }, t("Add a subscriber")),
+        candidates.map((actor) => (0, import_react82.createElement)("option", { key: actor.id, value: actor.id }, actor.name || actor.id))
+      ),
+      (0, import_react82.createElement)("button", { type: "button", className: "bt-card-mini", disabled: disabled || busy || !pick2, onClick: () => {
+        const id = pick2;
+        setPick("");
+        void save([...current2, id]);
+      } }, t("Subscribe"))
+    ) : null,
+    error ? (0, import_react82.createElement)("p", { className: "bt-form-error", role: "alert" }, error) : null
+  );
+}
 function DependenciesBlock({ task, tasks }) {
   const ids = dependenciesOf(task);
   if (!ids.length) return null;
@@ -71976,6 +72034,7 @@ function TaskCardDialog({ scope, task, tasks, cycles = [], modules = [], command
           canRecover ? (0, import_react82.createElement)(RecoverTask, { task, targets: recoveryTargets, disabled: uncertain || busy || !!pending, onCommand }) : null,
           (0, import_react82.createElement)(PeopleBlock, { task, actors, canEdit, disabled: uncertain || busy, onAssign: assignPeople }),
           (0, import_react82.createElement)(ParticipantsBlock, { task, actors, commands, disabled: uncertain || busy, onCommand }),
+          (0, import_react82.createElement)(SubscribersBlock, { task, actors, editable: canDetails, disabled: uncertain || busy, onSave: detailsSave }),
           !legacy ? (0, import_react82.createElement)(CardTextEditor, { task, field: "stage", editable: canDetails, disabled: uncertain || busy, onSave: detailsSave }) : null,
           (0, import_react82.createElement)(TypeBlock, { task, editable: canDetails, disabled: uncertain || busy, onSave: detailsSave }),
           !legacy ? (0, import_react82.createElement)(PriorityBlock, { task, editable: canDetails, disabled: uncertain || busy, onSave: detailsSave }) : null,
@@ -72998,6 +73057,7 @@ function ScopedTaskBoard({ scope, title, close, request = call, goal, resolveRev
   const [pending, setPending] = (0, import_react82.useState)(() => pendingStore(scope)?.current ?? "");
   const [busy, setBusy] = (0, import_react82.useState)(false);
   const [bulkBusy, setBulkBusy] = (0, import_react82.useState)(false);
+  const [bulkDate, setBulkDate] = (0, import_react82.useState)("");
   const [cancelBusy, setCancelBusy] = (0, import_react82.useState)(false);
   const active = (0, import_react82.useRef)(false);
   const generation = (0, import_react82.useRef)(0);
@@ -73519,6 +73579,52 @@ function ScopedTaskBoard({ scope, title, close, request = call, goal, resolveRev
         const task = allTasks.find((item) => item.id === id);
         if (!task || task.archivedAt || (task.moduleIds ?? []).includes(moduleId) || !commandsFor(task).some((command) => command.type === "card-details")) continue;
         await request("board-command", { scope, operationId: window.crypto.randomUUID(), taskId: id, expectedRevision: task.revision, type: "card-details", value: { moduleIds: [...task.moduleIds ?? [], moduleId] } });
+        changed += 1;
+      }
+      setSelectedIds(/* @__PURE__ */ new Set());
+      setSelectionMode(false);
+      await load();
+      notify(t("Updated {count} cards", { count: changed }));
+    } catch (caught) {
+      setError(hostText(caught?.message) || t("Unable to update cards"));
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+  const bulkAddLabel = async (label) => {
+    const ids = [...selectedIds];
+    if (!ids.length || !label || bulkBusy || !window.crypto?.randomUUID) return;
+    setBulkBusy(true);
+    let changed = 0;
+    try {
+      for (const id of ids) {
+        const task = allTasks.find((item) => item.id === id);
+        if (!task || task.archivedAt || labelsOf(task).includes(label) || !commandsFor(task).some((command) => command.type === "card-details")) continue;
+        await request("board-command", { scope, operationId: window.crypto.randomUUID(), taskId: id, expectedRevision: task.revision, type: "card-details", value: { labels: [...labelsOf(task), label] } });
+        changed += 1;
+      }
+      setSelectedIds(/* @__PURE__ */ new Set());
+      setSelectionMode(false);
+      await load();
+      notify(t("Updated {count} cards", { count: changed }));
+    } catch (caught) {
+      setError(hostText(caught?.message) || t("Unable to update cards"));
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+  const bulkSetDue = async (dueDate) => {
+    const ids = [...selectedIds];
+    if (!ids.length || !dueDate || bulkBusy || !window.crypto?.randomUUID) return;
+    const approved = await askBoardConfirm({ title: t("Update {count} cards", { count: ids.length }), rows: [{ label: t("Due date"), before: t("Selected cards"), after: dueDate }] });
+    if (!approved) return;
+    setBulkBusy(true);
+    let changed = 0;
+    try {
+      for (const id of ids) {
+        const task = allTasks.find((item) => item.id === id);
+        if (!task || task.archivedAt || !commandsFor(task).some((command) => command.type === "card-details")) continue;
+        await request("board-command", { scope, operationId: window.crypto.randomUUID(), taskId: id, expectedRevision: task.revision, type: "card-details", value: { dueDate } });
         changed += 1;
       }
       setSelectedIds(/* @__PURE__ */ new Set());
@@ -74937,6 +75043,23 @@ function ScopedTaskBoard({ scope, title, close, request = call, goal, resolveRev
           (0, import_react82.createElement)("option", { value: "" }, t("Add to module")),
           (data.modules ?? []).map((module2) => (0, import_react82.createElement)("option", { key: module2.id, value: module2.id }, textValue(module2.name) || module2.id))
         )) : null,
+        labelOptions.length ? (0, import_react82.createElement)("label", { className: "bt-board-bulk-select" }, (0, import_react82.createElement)("span", null, t("Label")), (0, import_react82.createElement)(
+          "select",
+          { defaultValue: "", disabled: bulkBusy || !selectedIds.size, "aria-label": t("Add label to selected cards"), onChange: (event) => {
+            const next = event.target.value;
+            event.target.value = "";
+            if (next) void bulkAddLabel(next);
+          } },
+          (0, import_react82.createElement)("option", { value: "" }, t("Add label")),
+          labelOptions.map((label) => (0, import_react82.createElement)("option", { key: label, value: label }, label))
+        )) : null,
+        (0, import_react82.createElement)(
+          "label",
+          { className: "bt-board-bulk-select" },
+          (0, import_react82.createElement)("span", null, t("Due date")),
+          (0, import_react82.createElement)("input", { type: "date", value: bulkDate, disabled: bulkBusy || !selectedIds.size, "aria-label": t("Set due date for selected cards"), onChange: (event) => setBulkDate(event.target.value) }),
+          (0, import_react82.createElement)("button", { type: "button", className: "bt-card-mini", disabled: bulkBusy || !selectedIds.size || !bulkDate, onClick: () => void bulkSetDue(bulkDate) }, t("Apply"))
+        ),
         (0, import_react82.createElement)("button", { type: "button", className: "bt-card-mini", disabled: bulkBusy, onClick: () => {
           setSelectedIds(/* @__PURE__ */ new Set());
           setSelectionMode(false);

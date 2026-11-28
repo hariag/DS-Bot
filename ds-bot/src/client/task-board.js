@@ -76,6 +76,7 @@ const taskStartDate = task => textValue(task?.startDate)
 const RELATION_TYPES = [['relates_to','Relates to'], ['duplicate_of','Duplicate of'], ['blocks','Blocks'], ['blocked_by','Blocked by']]
 const RELATION_LABELS = Object.fromEntries(RELATION_TYPES)
 const relationsOf = task => Array.isArray(task?.relations) ? task.relations.filter(relation => relation && RELATION_LABELS[relation.type] && typeof relation.taskId === 'string') : []
+const subscribersOf = task => Array.isArray(task?.subscribers) ? task.subscribers.filter(id => typeof id === 'string') : []
 const FILTER_FIELDS = [['title','Title'],['status','Status'],['priority','Priority'],['type','Type'],['assignee','Assignee'],['label','Label'],['dueDate','Due date'],['startDate','Start date'],['estimate','Estimate']]
 const FILTER_OPERATORS = [['is','is'],['is_not','is not'],['any_of','is any of'],['contains','contains'],['is_empty','is empty'],['is_not_empty','is not empty'],['before','before'],['after','after'],['between','between']]
 const filterFieldValue = (task, field, actors) => {
@@ -1978,6 +1979,33 @@ function PeopleBlock({ task, actors, canEdit = false, disabled = false, onAssign
       h(MemberAvatar, { name: actorName(id, actors), size: 28 }), h('span', null, h('strong', null, actorName(id, actors)), h('small', null, t(role)))))))
 }
 
+function SubscribersBlock({ task, actors, editable, disabled, onSave }) {
+  const current = subscribersOf(task)
+  const [pick, setPick] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const candidates = (Array.isArray(actors) ? actors : []).filter(actor => actor && typeof actor.id === 'string' && !current.includes(actor.id))
+  const save = async next => {
+    if (busy || disabled) return
+    setBusy(true); setError('')
+    try {
+      const result = await onSave(task, { subscribers:next })
+      if (result !== 'committed' && result !== 'cancelled') setError(t('The subscribers could not be saved.'))
+    } catch { setError(t('The subscribers could not be saved.')) }
+    finally { setBusy(false) }
+  }
+  if (!current.length && !editable) return null
+  return h(SideSection, { title:t('Subscribers') },
+    current.length ? h('div', { className:'bt-card-people' }, current.map(id => h('div', { key:id, className:'bt-card-person' },
+      h(MemberAvatar, { name:actorName(id, actors), size:22 }), h('span', null, actorName(id, actors)),
+      editable ? h('button', { type:'button', className:'bt-card-mini', disabled:disabled || busy, onClick:() => void save(current.filter(item => item !== id)) }, t('Unsubscribe')) : null))) : h('p', { className:'bt-card-muted' }, t('No subscribers yet.')),
+    editable && candidates.length ? h('div', { className:'bt-card-inline' },
+      h('select', { value:pick, disabled:disabled || busy, 'aria-label':t('Add a subscriber'), onChange:event => setPick(event.target.value) },
+        h('option', { value:'' }, t('Add a subscriber')), candidates.map(actor => h('option', { key:actor.id, value:actor.id }, actor.name || actor.id))),
+      h('button', { type:'button', className:'bt-card-mini', disabled:disabled || busy || !pick, onClick:() => { const id = pick; setPick(''); void save([...current, id]) } }, t('Subscribe'))) : null,
+    error ? h('p', { className:'bt-form-error', role:'alert' }, error) : null)
+}
+
 function DependenciesBlock({ task, tasks }) {
   const ids = dependenciesOf(task)
   if (!ids.length) return null
@@ -2520,6 +2548,7 @@ function TaskCardDialog({ scope, task, tasks, cycles = [], modules = [], command
           canRecover ? h(RecoverTask, { task, targets:recoveryTargets, disabled: uncertain || busy || !!pending, onCommand }) : null,
           h(PeopleBlock, { task, actors, canEdit, disabled: uncertain || busy, onAssign: assignPeople }),
           h(ParticipantsBlock, { task, actors, commands, disabled: uncertain || busy, onCommand }),
+          h(SubscribersBlock, { task, actors, editable:canDetails, disabled:uncertain || busy, onSave:detailsSave }),
           !legacy ? h(CardTextEditor, { task, field:'stage', editable:canDetails, disabled:uncertain || busy, onSave:detailsSave }) : null,
           h(TypeBlock, { task, editable: canDetails, disabled: uncertain || busy, onSave: detailsSave }),
           !legacy ? h(PriorityBlock, { task, editable: canDetails, disabled: uncertain || busy, onSave: detailsSave }) : null,
@@ -3118,6 +3147,7 @@ function ScopedTaskBoard({ scope, title, close, request = call, goal, resolveRev
   const [pending, setPending] = useState(() => pendingStore(scope)?.current ?? '')
   const [busy, setBusy] = useState(false)
   const [bulkBusy, setBulkBusy] = useState(false)
+  const [bulkDate, setBulkDate] = useState('')
   const [cancelBusy, setCancelBusy] = useState(false)
   const active = useRef(false)
   const generation = useRef(0)
@@ -3467,6 +3497,40 @@ function ScopedTaskBoard({ scope, title, close, request = call, goal, resolveRev
       }
       setSelectedIds(new Set()); setSelectionMode(false)
       await load(); notify(t('Updated {count} cards', { count:changed }))
+    } catch (caught) { setError(hostText(caught?.message) || t('Unable to update cards')) }
+    finally { setBulkBusy(false) }
+  }
+  const bulkAddLabel = async label => {
+    const ids = [...selectedIds]
+    if (!ids.length || !label || bulkBusy || !window.crypto?.randomUUID) return
+    setBulkBusy(true)
+    let changed = 0
+    try {
+      for (const id of ids) {
+        const task = allTasks.find(item => item.id === id)
+        if (!task || task.archivedAt || labelsOf(task).includes(label) || !commandsFor(task).some(command => command.type === 'card-details')) continue
+        await request('board-command', { scope, operationId:window.crypto.randomUUID(), taskId:id, expectedRevision:task.revision, type:'card-details', value:{ labels:[...labelsOf(task), label] } })
+        changed += 1
+      }
+      setSelectedIds(new Set()); setSelectionMode(false); await load(); notify(t('Updated {count} cards', { count:changed }))
+    } catch (caught) { setError(hostText(caught?.message) || t('Unable to update cards')) }
+    finally { setBulkBusy(false) }
+  }
+  const bulkSetDue = async dueDate => {
+    const ids = [...selectedIds]
+    if (!ids.length || !dueDate || bulkBusy || !window.crypto?.randomUUID) return
+    const approved = await askBoardConfirm({ title:t('Update {count} cards', { count:ids.length }), rows:[{ label:t('Due date'), before:t('Selected cards'), after:dueDate }] })
+    if (!approved) return
+    setBulkBusy(true)
+    let changed = 0
+    try {
+      for (const id of ids) {
+        const task = allTasks.find(item => item.id === id)
+        if (!task || task.archivedAt || !commandsFor(task).some(command => command.type === 'card-details')) continue
+        await request('board-command', { scope, operationId:window.crypto.randomUUID(), taskId:id, expectedRevision:task.revision, type:'card-details', value:{ dueDate } })
+        changed += 1
+      }
+      setSelectedIds(new Set()); setSelectionMode(false); await load(); notify(t('Updated {count} cards', { count:changed }))
     } catch (caught) { setError(hostText(caught?.message) || t('Unable to update cards')) }
     finally { setBulkBusy(false) }
   }
@@ -4367,6 +4431,10 @@ function ScopedTaskBoard({ scope, title, close, request = call, goal, resolveRev
           h('option', { value:'' }, t('Set cycle')), h('option', { value:'none' }, t('No cycle')), (data.cycles ?? []).map(cycle => h('option', { key:cycle.id, value:cycle.id }, textValue(cycle.name) || cycle.id)))) : null,
         (data?.modules ?? []).length ? h('label', { className:'bt-board-bulk-select' }, h('span', null, t('Module')), h('select', { defaultValue:'', disabled:bulkBusy || !selectedIds.size, 'aria-label':t('Add selected cards to module'), onChange:event => { const next=event.target.value; event.target.value=''; if(next) void bulkAddModule(next, textValue((data.modules ?? []).find(module => module.id === next)?.name) || next) } },
           h('option', { value:'' }, t('Add to module')), (data.modules ?? []).map(module => h('option', { key:module.id, value:module.id }, textValue(module.name) || module.id)))) : null,
+        labelOptions.length ? h('label', { className:'bt-board-bulk-select' }, h('span', null, t('Label')), h('select', { defaultValue:'', disabled:bulkBusy || !selectedIds.size, 'aria-label':t('Add label to selected cards'), onChange:event => { const next=event.target.value; event.target.value=''; if(next) void bulkAddLabel(next) } },
+          h('option', { value:'' }, t('Add label')), labelOptions.map(label => h('option', { key:label, value:label }, label)))) : null,
+        h('label', { className:'bt-board-bulk-select' }, h('span', null, t('Due date')), h('input', { type:'date', value:bulkDate, disabled:bulkBusy || !selectedIds.size, 'aria-label':t('Set due date for selected cards'), onChange:event => setBulkDate(event.target.value) }),
+          h('button', { type:'button', className:'bt-card-mini', disabled:bulkBusy || !selectedIds.size || !bulkDate, onClick:() => void bulkSetDue(bulkDate) }, t('Apply'))),
         h('button', { type:'button', className:'bt-card-mini', disabled:bulkBusy, onClick:() => { setSelectedIds(new Set()); setSelectionMode(false) } }, t('Clear selection'))) : null,
       view === 'status' && data?.summary ? h('div', { className:'bt-board-summary', role:'status', 'aria-label':t('Board summary') },
         h('span', null, h('b', null, data.summary.statuses?.working ?? 0), ' ', t('In progress')),

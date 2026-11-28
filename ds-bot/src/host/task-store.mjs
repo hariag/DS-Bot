@@ -159,7 +159,7 @@ const dueDateIsValid = value => {
   return match[4] === undefined || (Number(match[4]) <= 23 && Number(match[5]) <= 59)
 }
 const applyCardDetails = (target, value) => {
-  keysOnly(value, ['description', 'stage', 'dueDate', 'dueComplete', 'labels', 'checklist', 'coverImageId', 'type', 'priority', 'startDate', 'estimate', 'cycleId', 'moduleIds', 'relations', ...taskDefinitionFields])
+  keysOnly(value, ['description', 'stage', 'dueDate', 'dueComplete', 'labels', 'checklist', 'coverImageId', 'type', 'priority', 'startDate', 'estimate', 'cycleId', 'moduleIds', 'relations', 'subscribers', ...taskDefinitionFields])
   for (const field of taskDefinitionFields) if (Object.hasOwn(value, field)) target[field] = value[field].trim()
   if (Object.hasOwn(value, 'type')) {
     if (!validTaskType(value.type)) throw new Error('invalid card details')
@@ -211,6 +211,10 @@ const applyCardDetails = (target, value) => {
       seen.add(key)
       return { type:relation.type, taskId:relation.taskId }
     })
+  }
+  if (Object.hasOwn(value, 'subscribers')) {
+    if (!Array.isArray(value.subscribers) || value.subscribers.length > 50 || new Set(value.subscribers).size !== value.subscribers.length || value.subscribers.some(id => !validId(id))) throw new Error('invalid card details')
+    target.subscribers = [...value.subscribers]
   }
   if (Object.hasOwn(value, 'dueComplete')) {
     if (typeof value.dueComplete !== 'boolean') throw new Error('invalid card details')
@@ -1730,7 +1734,7 @@ const releaseIsDone = release => {
         const dependencies = task.dependencies ?? [], dependencyGrants = task.dependencyGrants ?? []; checkGraph(id, dependencies)
         checkBindings({ scope:task.scope, owner, reviewer }, dependencies, dependencyGrants)
         const card = {}
-        applyCardDetails(card, Object.fromEntries(['description','stage','dueDate','dueComplete','labels','checklist','coverImageId','type','priority','startDate','estimate','cycleId','moduleIds','relations']
+        applyCardDetails(card, Object.fromEntries(['description','stage','dueDate','dueComplete','labels','checklist','coverImageId','type','priority','startDate','estimate','cycleId','moduleIds','relations','subscribers']
           .filter(key => Object.hasOwn(task, key)).map(key => [key, task[key]])))
         if (task.draft !== undefined && typeof task.draft !== 'boolean') throw new Error('invalid draft state')
         const record = { id, title: task.title, owner, reviewer, scope: task.scope, acceptance: task.acceptance, dependencies, dependencyGrants, attachments: [], shares: [], revision: 1, actionRevision: null, status: task.draft === true ? 'draft' : 'proposed', type: 'other', authority: null, evidence: null, blocked: null, stale: false, position: appendPosition(task.scope),

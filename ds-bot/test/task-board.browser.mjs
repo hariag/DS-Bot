@@ -216,7 +216,7 @@ async function request(endpoint,payload){
     if(value.type)task.type=value.type;
     if('description' in value)task.description=value.description;
     if('stage' in value)task.stage=value.stage;
-    for(const key of ['priority','startDate','estimate','cycleId','moduleIds','relations'])if(key in value)task[key]=value[key];
+    for(const key of ['priority','startDate','estimate','cycleId','moduleIds','relations','subscribers'])if(key in value)task[key]=value[key];
    }
    if(type==='submit'||type==='restore')task.status='proposed';
    if(type==='cancel')task.status='cancelled';
@@ -2128,6 +2128,16 @@ async function runBrowserCases() {
   await page.getByRole('button',{name:/^Views/}).click()
   await page.getByRole('button',{name:'High priority',exact:true}).click()
 
+  // Subscribers: add an actor from the card sidebar.
+  await page.evaluate(()=>{globalThis.initPhase2();globalThis.fixture.calls=[];globalThis.renderFixture({kind:'room',id:'g1'},'phase2',true)})
+  await page.locator('article[data-task-id="T1"]').click()
+  const subscriberDialog=page.getByRole('dialog',{name:'Phase task',exact:true})
+  await subscriberDialog.getByLabel('Add a subscriber',{exact:true}).selectOption('a')
+  await subscriberDialog.getByRole('button',{name:'Subscribe',exact:true}).click()
+  await approveChange(page,subscriberDialog)
+  await page.waitForFunction(()=>globalThis.fixture.calls.some(call=>call.endpoint==='board-command'&&call.payload.type==='card-details'&&call.payload.value.subscribers?.includes('a')))
+  await subscriberDialog.getByRole('button',{name:'Close card'}).click()
+
   // Bulk property update: set priority on the selected cards.
   await page.evaluate(()=>{const s=globalThis.fixture;globalThis.initPhase2();s.phase2Tasks.push({id:'T2',title:'Second task',type:'bugfix',owner:'b',reviewer:'a',acceptance:'Evidence',dependencies:[],revision:1,status:'proposed',comments:[]});s.calls=[];globalThis.renderFixture({kind:'room',id:'g1'},'phase2',true)})
   await page.getByRole('button',{name:'Select',exact:true}).click()
@@ -2137,6 +2147,12 @@ async function runBrowserCases() {
   await page.locator('.bt-board-confirm').getByRole('button',{name:'Confirm',exact:true}).click()
   await page.waitForFunction(()=>globalThis.fixture.calls.filter(call=>call.endpoint==='board-command'&&call.payload.type==='card-details'&&call.payload.value.priority==='high').length===2)
   assert.equal(await page.evaluate(()=>globalThis.fixture.phase2Tasks.every(task=>task.priority==='high')),true)
+  await page.getByRole('button',{name:'Select',exact:true}).click()
+  await page.getByLabel('Select card').first().check()
+  await page.getByLabel('Set due date for selected cards').fill('2026-12-20')
+  await page.getByRole('button',{name:'Apply',exact:true}).click()
+  await page.locator('.bt-board-confirm').getByRole('button',{name:'Confirm',exact:true}).click()
+  await page.waitForFunction(()=>globalThis.fixture.calls.some(call=>call.endpoint==='board-command'&&call.payload.type==='card-details'&&call.payload.value.dueDate==='2026-12-20'))
 
   // Intake triage: create a request, then accept it into a draft card.
   await page.evaluate(()=>{globalThis.initPhase2();globalThis.fixture.calls=[];globalThis.renderFixture({kind:'room',id:'g1'},'phase2',true)})
