@@ -1265,6 +1265,19 @@ test('cycles and modules are scoped, revision-bound objects assignable to cards'
   assert.throws(() => store.createBoardObject({ operationId:'cycle-bad', actor:'user', kind:'cycle', object:{ id:'cycle-2', scope:'personal:user', name:'Bad', startDate:'2028-02-02' } }), /invalid cycle dates/)
 })
 
+test('saved views are scoped, revision-bound configuration objects', t => {
+  const { store } = fixture(t)
+  const view = store.createView({ operationId:'view-create', actor:'user', view:{ id:'view-1', scope:'personal:user', name:'Urgent', layout:'list', groupBy:'priority', order:'priority', filters:{ priority:'urgent' }, display:{ estimate:false } } })
+  assert.equal(view.name, 'Urgent'); assert.equal(view.layout, 'list'); assert.deepEqual(view.filters, { priority:'urgent' }); assert.deepEqual(view.display, { estimate:false })
+  assert.deepEqual(store.listViews('personal:user').map(item => item.id), ['view-1'])
+  const updated = store.updateView({ operationId:'view-update', actor:'user', viewId:'view-1', expectedRevision:1, value:{ name:'Urgent work', access:'private' } })
+  assert.equal(updated.name, 'Urgent work'); assert.equal(updated.access, 'private'); assert.equal(updated.revision, 2)
+  assert.throws(() => store.updateView({ operationId:'view-stale', actor:'user', viewId:'view-1', expectedRevision:1, value:{ name:'stale' } }), /revision conflict/)
+  assert.throws(() => store.createView({ operationId:'view-bad', actor:'user', view:{ id:'view-2', scope:'personal:user', name:'Bad', layout:'grid' } }), /invalid view configuration/)
+  assert.deepEqual(store.deleteView({ operationId:'view-delete', actor:'user', viewId:'view-1', expectedRevision:2 }), { id:'view-1', deleted:true })
+  assert.deepEqual(store.listViews('personal:user'), [])
+})
+
 test('schema v5 is migrated in place without touching existing tasks', t => {
   const { store, path, trackStore } = fixture(t)
   create(store, 'kept')

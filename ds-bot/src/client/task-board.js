@@ -906,7 +906,7 @@ function CardItems({ items, actors, onOpen }) {
   opened ? h('div', { className:'bt-board-item-list' }, items.map(item => h(TaskItemLink, { key:item.id, item, actors, onOpen }))) : null)
 }
 
-function TaskCard({ scope, task, items, commands, actors, uncertain, dragging, dragEnabled, request, onOpen, onDragStart, onDragEnd, onDragOverCard, selectionMode = false, selected = false, onSelect }) {
+function TaskCard({ scope, task, items, commands, actors, uncertain, dragging, dragEnabled, request, onOpen, onDragStart, onDragEnd, onDragOverCard, selectionMode = false, selected = false, onSelect, display = {} }) {
   const owner = actorLabel(task.owner, actors)
   const labels = labelsOf(task)
   const dependencies = dependenciesOf(task)
@@ -931,18 +931,18 @@ function TaskCard({ scope, task, items, commands, actors, uncertain, dragging, d
   selectionMode ? h('label', { className: 'bt-board-select', onClick: event => event.stopPropagation() },
     h('input', { type:'checkbox', checked:selected, 'aria-label': t('Select card'), onChange:event => onSelect?.(task.id, event.target.checked) })) : null,
   h('button', { type: 'button', className: 'bt-board-card-summary', onClick: event => onOpen(task.id, event.currentTarget) },
-    labels.length ? h('span', { className: 'bt-board-card-labels' }, labels.slice(0, 4).map(label => h(LabelChip, { key: label, label })), labels.length > 4 ? h('span', { className: 'bt-board-card-more-labels' }, '+' + (labels.length - 4)) : null) : null,
+    labels.length && display.labels !== false ? h('span', { className: 'bt-board-card-labels' }, labels.slice(0, 4).map(label => h(LabelChip, { key: label, label })), labels.length > 4 ? h('span', { className: 'bt-board-card-more-labels' }, '+' + (labels.length - 4)) : null) : null,
     h('strong', { className: 'bt-board-card-title' }, textValue(task.title) || task.id),
     task.progress && task.status === 'working' ? h('span', { className: 'bt-board-card-milestone' },
       h('span', { title: task.progress.summary }, task.progress.summary),
       !task.blocked && !task.stale ? h('span', { title: task.progress.next }, t('Next action'), ' · ', task.progress.next) : null) : null,
     h('span', { className: 'bt-board-card-meta' },
       h(TypeChip, { type: taskType(task) }),
-      h(PriorityChip, { task }),
-      h(EstimateChip, { task }),
-      taskStartDate(task) ? h('span', { className: 'bt-board-chip', title: t('Start date') }, t('Starts {date}', { date: taskStartDate(task) })) : null,
+      display.priority !== false ? h(PriorityChip, { task }) : null,
+      display.estimate !== false ? h(EstimateChip, { task }) : null,
+      display.startDate !== false && taskStartDate(task) ? h('span', { className: 'bt-board-chip', title: t('Start date') }, t('Starts {date}', { date: taskStartDate(task) })) : null,
       task.stage ? h('span', {className:'bt-board-chip',title:t('Work stage')}, task.stage) : null,
-      info ? h(DueChip, { task }) : null,
+      display.dueDate !== false && info ? h(DueChip, { task }) : null,
       h(ChecklistProgress, { task, compact: true }),
       textValue(task.description) ? h('span', { className: 'bt-board-card-count', title: t('Description') }, h(TextIcon)) : null,
       comments.length ? h('span', { className: 'bt-board-card-count', title: t('Comments') }, h(ChatsIcon), comments.length) : null,
@@ -952,7 +952,7 @@ function TaskCard({ scope, task, items, commands, actors, uncertain, dragging, d
       dependencies.length ? h('span', { className: 'bt-board-chip' }, t('{count} dependencies', { count: dependencies.length })) : null,
       task.shared ? h('span', { className: 'bt-board-chip' }, t('Shared task · read only')) : null),
     h('span', { className: 'bt-board-card-foot' },
-      h('span', { className: 'bt-board-card-owner' }, h(MemberAvatar, { name: owner || t('You'), size: 22, muted: !owner || owner === t('You') }), h('span', null, owner || t('Unknown'))))),
+      display.assignee !== false ? h('span', { className: 'bt-board-card-owner' }, h(MemberAvatar, { name: owner || t('You'), size: 22, muted: !owner || owner === t('You') }), h('span', null, owner || t('Unknown'))) : null)),
   items?.length ? h(CardItems, { items, actors, onOpen }) : null)
 }
 
@@ -2958,6 +2958,14 @@ function ScopedTaskBoard({ scope, title, close, request = call, goal, resolveRev
   const [layout, setLayout] = useState('board')
   const [workGroup, setWorkGroup] = useState('status')
   const [workOrder, setWorkOrder] = useState('manual')
+  const displayKey = `ds-bot:board-display:${scope.kind}:${scope.id}`
+  const [display, setDisplay] = useState(() => {
+    try { return JSON.parse(globalThis.localStorage?.getItem(displayKey) ?? '{}') ?? {} } catch { return {} }
+  })
+  useEffect(() => { try { globalThis.localStorage?.setItem(displayKey, JSON.stringify(display)) } catch {} }, [displayKey, display])
+  const [viewsOpen, setViewsOpen] = useState(false)
+  const [displayOpen, setDisplayOpen] = useState(false)
+  const [viewName, setViewName] = useState('')
   const [releaseFocus, setReleaseFocus] = useState('')
   const [changesOpen, setChangesOpen] = useState(false)
   const [proposalUnread, setProposalUnread] = useState(0)
@@ -3256,6 +3264,24 @@ function ScopedTaskBoard({ scope, title, close, request = call, goal, resolveRev
     return request(`board-${kind}-create`, { scope, operationId:window.crypto.randomUUID(), [kind]:{ id:`${kind}-${window.crypto.randomUUID()}`, ...value } })
       .then(async () => { await load(generation.current, true); return true })
       .catch(() => false)
+  }
+  const applyView = view => {
+    if (!view) return
+    setLayout(view.layout ?? 'board'); setWorkGroup(view.groupBy ?? 'status'); setWorkOrder(view.order ?? 'manual')
+    setSearch(view.filters?.search ?? ''); setMemberFilter(view.filters?.member ?? ''); setLabelFilter(view.filters?.label ?? '')
+    setDueFilter(view.filters?.due ?? ''); setTypeFilter(view.filters?.type ?? ''); setPriorityFilter(view.filters?.priority ?? '')
+    setDisplay(view.display ?? {}); setView('status'); setViewsOpen(false)
+  }
+  const saveView = async () => {
+    const name = viewName.trim()
+    if (!name || !window.crypto?.randomUUID) return
+    try {
+      await request('board-view-create', { scope, operationId:window.crypto.randomUUID(), view:{
+        id:`view-${window.crypto.randomUUID()}`, name, layout, groupBy:workGroup, order:workOrder, access:'public',
+        filters:{ search, member:memberFilter, label:labelFilter, due:dueFilter, type:typeFilter, priority:priorityFilter }, display,
+      } })
+      setViewName(''); setViewsOpen(false); await load(generation.current, true)
+    } catch { setError(t('The view could not be saved.')) }
   }
   const bulkArchive = async () => {
     const ids = [...selectedIds]
@@ -3830,7 +3856,7 @@ function ScopedTaskBoard({ scope, title, close, request = call, goal, resolveRev
   }
   const openCard = (id, opener) => { cardOpener.current = opener; setSelectedCard({ key, id }) }
   const card = (task, index, laneTasks, kind, stage) => h(TaskCard, { key: task.id, scope, task, items:(kind === 'archive' ? archivedItems : activeItems).get(task.id), commands: commandsFor(task), actors, uncertain: !canAct, dragging: dragId === task.id,
-    dragEnabled: kind === 'type' || kind === 'release', request, selectionMode, selected: selectedIds.has(task.id),
+    dragEnabled: kind === 'type' || kind === 'release', request, selectionMode, selected: selectedIds.has(task.id), display,
     onSelect: (id, checked) => setSelectedIds(current => { const next = new Set(current); if (checked) next.add(id); else next.delete(id); return next }),
     onOpen: openCard, onDragStart: (item, event) => { if (!canAct) return; event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('application/x-ds-bot-card', item.id); setDragId(item.id); setDrop(null) },
     onDragEnd: () => { setDragId(''); setDrop(null) },
@@ -4089,6 +4115,18 @@ function ScopedTaskBoard({ scope, title, close, request = call, goal, resolveRev
             [['manual','Manual'],['due','Due date'],['priority','Priority'],['title','Title']].map(([id,label]) => h('option', { key:id, value:id }, t(label)))))) : null,
         h('label', { className: 'bt-board-search' }, h(SearchIcon), h('input', { ref:searchRef, type: 'search', 'aria-label': t('Search tasks'), placeholder: t('Search tasks'), value: search, onChange: event => setSearch(event.target.value) })),
         h('button', { type:'button', className:'bt-board-filter-toggle', 'aria-expanded':filtersOpen, onClick:() => setFiltersOpen(value => !value) }, t('Filters'), hasFilters ? h('span', { className:'bt-board-count' }, '•') : null),
+        h('button', { type:'button', className:'bt-board-menu-toggle', 'aria-expanded':displayOpen, onClick:() => { setDisplayOpen(value => !value); setViewsOpen(false) } }, t('Display')),
+        h('button', { type:'button', className:'bt-board-menu-toggle', 'aria-expanded':viewsOpen, onClick:() => { setViewsOpen(value => !value); setDisplayOpen(false) } }, t('Views'), Array.isArray(data?.views) && data.views.length ? h('span', { className:'bt-board-count' }, data.views.length) : null),
+        displayOpen ? h('div', { className:'bt-view-menu bt-display-menu' },
+          h('strong', null, t('Display properties')),
+          [['type','Type'],['priority','Priority'],['estimate','Estimate'],['startDate','Start date'],['dueDate','Due date'],['assignee','Assignee'],['labels','Labels']].map(([key,label]) =>
+            h('label', { key, className:'bt-display-option' }, h('input', { type:'checkbox', checked:display[key] !== false, onChange:event => setDisplay(current => ({ ...current, [key]:event.target.checked })) }), t(label)))) : null,
+        viewsOpen ? h('div', { className:'bt-view-menu' },
+          h('strong', null, t('Saved views')),
+          (data?.views ?? []).length ? (data.views).map(view => h('button', { key:view.id, type:'button', className:'bt-view-choice', onClick:() => applyView(view) }, textValue(view.name) || view.id)) : h('p', { className:'bt-card-muted' }, t('No saved views yet.')),
+          h('div', { className:'bt-view-save' },
+            h('input', { value:viewName, placeholder:t('View name'), 'aria-label':t('View name'), onChange:event => setViewName(event.target.value), onKeyDown:event => { if (event.key === 'Enter' && !event.nativeEvent?.isComposing) { event.preventDefault(); void saveView() } } }),
+            h('button', { type:'button', className:'bt-card-mini', disabled:!viewName.trim(), onClick:() => void saveView() }, t('Save view')))) : null,
         filtersOpen ? h('div', { className:'bt-board-filter-scrim', 'aria-hidden':true, onClick:() => setFiltersOpen(false) }) : null,
         h('div', { className: 'bt-board-filters' + (filtersOpen ? ' bt-board-filters-open' : '') },
           h('select', { value: memberFilter, 'aria-label': t('Filter by member'), onChange: event => setMemberFilter(event.target.value) },
@@ -4913,5 +4951,15 @@ export const TASK_BOARD_CSS = `
 .bt-planning-progress{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--bt-ink-2)}
 .bt-planning-tasks{display:flex;flex-wrap:wrap;gap:4px}
 .bt-planning-tasks button{padding:2px 6px;border:1px solid var(--bt-line);border-radius:5px;background:var(--bt-sidebar);color:var(--bt-ink-2);font:inherit;font-size:11px;cursor:pointer}
+.bt-board-toolbar{position:relative}
+.bt-board-menu-toggle{display:inline-flex;align-items:center;gap:4px;padding:5px 8px;border:1px solid var(--bt-line);border-radius:7px;background:var(--bt-main);color:var(--bt-ink-2);font:inherit;font-size:12px;cursor:pointer}
+.bt-view-menu{position:absolute;top:calc(100% + 4px);right:12px;z-index:20;display:flex;flex-direction:column;gap:5px;width:min(280px,80vw);padding:10px;border:.5px solid var(--bt-line-2);border-radius:10px;background:var(--bt-card);box-shadow:0 12px 30px rgba(0,0,0,.18);font-size:12px}
+.bt-view-menu strong{font-size:11px;color:var(--bt-ink-2);text-transform:uppercase;letter-spacing:.04em}
+.bt-view-choice{width:100%;padding:5px 7px;border:0;border-radius:6px;background:transparent;color:var(--bt-ink);font:inherit;text-align:left;cursor:pointer}
+.bt-view-choice:hover{background:var(--bt-hover)}
+.bt-view-save{display:flex;gap:5px;margin-top:4px;padding-top:6px;border-top:.5px solid var(--bt-line)}
+.bt-view-save input{min-width:0;flex:1;padding:4px 6px;border:1px solid var(--bt-line);border-radius:6px;background:var(--bt-main);color:var(--bt-ink);font:inherit}
+.bt-display-option{display:flex;align-items:center;gap:6px;padding:2px 0}
+.bt-display-option input{margin:0}
 
 `

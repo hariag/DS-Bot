@@ -18806,6 +18806,14 @@ var ZH = {
   "work items": "个工作项",
   "The {kind} could not be created.": "{kind}创建失败。",
   "The planning fields could not be saved.": "规划字段保存失败。",
+  "Display": "显示",
+  "Views": "视图",
+  "Saved views": "已保存视图",
+  "No saved views yet.": "暂无已保存视图。",
+  "View name": "视图名称",
+  "Save view": "保存视图",
+  "Display properties": "显示属性",
+  "The view could not be saved.": "视图保存失败。",
   "Labels": "标签",
   "Labels, one per line": "标签，每行一个",
   "Checklist": "清单",
@@ -69365,7 +69373,7 @@ function CardItems({ items, actors, onOpen }) {
     opened ? (0, import_react82.createElement)("div", { className: "bt-board-item-list" }, items.map((item) => (0, import_react82.createElement)(TaskItemLink, { key: item.id, item, actors, onOpen }))) : null
   );
 }
-function TaskCard({ scope, task, items, commands, actors, uncertain, dragging, dragEnabled, request, onOpen, onDragStart, onDragEnd, onDragOverCard, selectionMode = false, selected = false, onSelect }) {
+function TaskCard({ scope, task, items, commands, actors, uncertain, dragging, dragEnabled, request, onOpen, onDragStart, onDragEnd, onDragOverCard, selectionMode = false, selected = false, onSelect, display = {} }) {
   const owner = actorLabel(task.owner, actors);
   const labels2 = labelsOf(task);
   const dependencies = dependenciesOf(task);
@@ -69396,7 +69404,7 @@ function TaskCard({ scope, task, items, commands, actors, uncertain, dragging, d
     (0, import_react82.createElement)(
       "button",
       { type: "button", className: "bt-board-card-summary", onClick: (event) => onOpen(task.id, event.currentTarget) },
-      labels2.length ? (0, import_react82.createElement)("span", { className: "bt-board-card-labels" }, labels2.slice(0, 4).map((label) => (0, import_react82.createElement)(LabelChip, { key: label, label })), labels2.length > 4 ? (0, import_react82.createElement)("span", { className: "bt-board-card-more-labels" }, "+" + (labels2.length - 4)) : null) : null,
+      labels2.length && display.labels !== false ? (0, import_react82.createElement)("span", { className: "bt-board-card-labels" }, labels2.slice(0, 4).map((label) => (0, import_react82.createElement)(LabelChip, { key: label, label })), labels2.length > 4 ? (0, import_react82.createElement)("span", { className: "bt-board-card-more-labels" }, "+" + (labels2.length - 4)) : null) : null,
       (0, import_react82.createElement)("strong", { className: "bt-board-card-title" }, textValue(task.title) || task.id),
       task.progress && task.status === "working" ? (0, import_react82.createElement)(
         "span",
@@ -69408,11 +69416,11 @@ function TaskCard({ scope, task, items, commands, actors, uncertain, dragging, d
         "span",
         { className: "bt-board-card-meta" },
         (0, import_react82.createElement)(TypeChip, { type: taskType(task) }),
-        (0, import_react82.createElement)(PriorityChip, { task }),
-        (0, import_react82.createElement)(EstimateChip, { task }),
-        taskStartDate(task) ? (0, import_react82.createElement)("span", { className: "bt-board-chip", title: t("Start date") }, t("Starts {date}", { date: taskStartDate(task) })) : null,
+        display.priority !== false ? (0, import_react82.createElement)(PriorityChip, { task }) : null,
+        display.estimate !== false ? (0, import_react82.createElement)(EstimateChip, { task }) : null,
+        display.startDate !== false && taskStartDate(task) ? (0, import_react82.createElement)("span", { className: "bt-board-chip", title: t("Start date") }, t("Starts {date}", { date: taskStartDate(task) })) : null,
         task.stage ? (0, import_react82.createElement)("span", { className: "bt-board-chip", title: t("Work stage") }, task.stage) : null,
-        info ? (0, import_react82.createElement)(DueChip, { task }) : null,
+        display.dueDate !== false && info ? (0, import_react82.createElement)(DueChip, { task }) : null,
         (0, import_react82.createElement)(ChecklistProgress, { task, compact: true }),
         textValue(task.description) ? (0, import_react82.createElement)("span", { className: "bt-board-card-count", title: t("Description") }, (0, import_react82.createElement)(TextIcon)) : null,
         comments.length ? (0, import_react82.createElement)("span", { className: "bt-board-card-count", title: t("Comments") }, (0, import_react82.createElement)(ChatsIcon), comments.length) : null,
@@ -69425,7 +69433,7 @@ function TaskCard({ scope, task, items, commands, actors, uncertain, dragging, d
       (0, import_react82.createElement)(
         "span",
         { className: "bt-board-card-foot" },
-        (0, import_react82.createElement)("span", { className: "bt-board-card-owner" }, (0, import_react82.createElement)(MemberAvatar, { name: owner || t("You"), size: 22, muted: !owner || owner === t("You") }), (0, import_react82.createElement)("span", null, owner || t("Unknown")))
+        display.assignee !== false ? (0, import_react82.createElement)("span", { className: "bt-board-card-owner" }, (0, import_react82.createElement)(MemberAvatar, { name: owner || t("You"), size: 22, muted: !owner || owner === t("You") }), (0, import_react82.createElement)("span", null, owner || t("Unknown"))) : null
       )
     ),
     items?.length ? (0, import_react82.createElement)(CardItems, { items, actors, onOpen }) : null
@@ -72712,6 +72720,23 @@ function ScopedTaskBoard({ scope, title, close, request = call, goal, resolveRev
   const [layout, setLayout] = (0, import_react82.useState)("board");
   const [workGroup, setWorkGroup] = (0, import_react82.useState)("status");
   const [workOrder, setWorkOrder] = (0, import_react82.useState)("manual");
+  const displayKey = `ds-bot:board-display:${scope.kind}:${scope.id}`;
+  const [display, setDisplay] = (0, import_react82.useState)(() => {
+    try {
+      return JSON.parse(globalThis.localStorage?.getItem(displayKey) ?? "{}") ?? {};
+    } catch {
+      return {};
+    }
+  });
+  (0, import_react82.useEffect)(() => {
+    try {
+      globalThis.localStorage?.setItem(displayKey, JSON.stringify(display));
+    } catch {
+    }
+  }, [displayKey, display]);
+  const [viewsOpen, setViewsOpen] = (0, import_react82.useState)(false);
+  const [displayOpen, setDisplayOpen] = (0, import_react82.useState)(false);
+  const [viewName, setViewName] = (0, import_react82.useState)("");
   const [releaseFocus, setReleaseFocus] = (0, import_react82.useState)("");
   const [changesOpen, setChangesOpen] = (0, import_react82.useState)(false);
   const [proposalUnread, setProposalUnread] = (0, import_react82.useState)(0);
@@ -73151,6 +73176,42 @@ function ScopedTaskBoard({ scope, title, close, request = call, goal, resolveRev
       await load(generation.current, true);
       return true;
     }).catch(() => false);
+  };
+  const applyView = (view2) => {
+    if (!view2) return;
+    setLayout(view2.layout ?? "board");
+    setWorkGroup(view2.groupBy ?? "status");
+    setWorkOrder(view2.order ?? "manual");
+    setSearch(view2.filters?.search ?? "");
+    setMemberFilter(view2.filters?.member ?? "");
+    setLabelFilter(view2.filters?.label ?? "");
+    setDueFilter(view2.filters?.due ?? "");
+    setTypeFilter(view2.filters?.type ?? "");
+    setPriorityFilter(view2.filters?.priority ?? "");
+    setDisplay(view2.display ?? {});
+    setView("status");
+    setViewsOpen(false);
+  };
+  const saveView = async () => {
+    const name = viewName.trim();
+    if (!name || !window.crypto?.randomUUID) return;
+    try {
+      await request("board-view-create", { scope, operationId: window.crypto.randomUUID(), view: {
+        id: `view-${window.crypto.randomUUID()}`,
+        name,
+        layout,
+        groupBy: workGroup,
+        order: workOrder,
+        access: "public",
+        filters: { search, member: memberFilter, label: labelFilter, due: dueFilter, type: typeFilter, priority: priorityFilter },
+        display
+      } });
+      setViewName("");
+      setViewsOpen(false);
+      await load(generation.current, true);
+    } catch {
+      setError(t("The view could not be saved."));
+    }
   };
   const bulkArchive = async () => {
     const ids = [...selectedIds];
@@ -73879,6 +73940,7 @@ function ScopedTaskBoard({ scope, title, close, request = call, goal, resolveRev
     request,
     selectionMode,
     selected: selectedIds.has(task.id),
+    display,
     onSelect: (id, checked) => setSelectedIds((current3) => {
       const next = new Set(current3);
       if (checked) next.add(id);
@@ -74325,6 +74387,37 @@ function ScopedTaskBoard({ scope, title, close, request = call, goal, resolveRev
         ) : null,
         (0, import_react82.createElement)("label", { className: "bt-board-search" }, (0, import_react82.createElement)(SearchIcon), (0, import_react82.createElement)("input", { ref: searchRef, type: "search", "aria-label": t("Search tasks"), placeholder: t("Search tasks"), value: search, onChange: (event) => setSearch(event.target.value) })),
         (0, import_react82.createElement)("button", { type: "button", className: "bt-board-filter-toggle", "aria-expanded": filtersOpen, onClick: () => setFiltersOpen((value) => !value) }, t("Filters"), hasFilters ? (0, import_react82.createElement)("span", { className: "bt-board-count" }, "•") : null),
+        (0, import_react82.createElement)("button", { type: "button", className: "bt-board-menu-toggle", "aria-expanded": displayOpen, onClick: () => {
+          setDisplayOpen((value) => !value);
+          setViewsOpen(false);
+        } }, t("Display")),
+        (0, import_react82.createElement)("button", { type: "button", className: "bt-board-menu-toggle", "aria-expanded": viewsOpen, onClick: () => {
+          setViewsOpen((value) => !value);
+          setDisplayOpen(false);
+        } }, t("Views"), Array.isArray(data?.views) && data.views.length ? (0, import_react82.createElement)("span", { className: "bt-board-count" }, data.views.length) : null),
+        displayOpen ? (0, import_react82.createElement)(
+          "div",
+          { className: "bt-view-menu bt-display-menu" },
+          (0, import_react82.createElement)("strong", null, t("Display properties")),
+          [["type", "Type"], ["priority", "Priority"], ["estimate", "Estimate"], ["startDate", "Start date"], ["dueDate", "Due date"], ["assignee", "Assignee"], ["labels", "Labels"]].map(([key2, label]) => (0, import_react82.createElement)("label", { key: key2, className: "bt-display-option" }, (0, import_react82.createElement)("input", { type: "checkbox", checked: display[key2] !== false, onChange: (event) => setDisplay((current3) => ({ ...current3, [key2]: event.target.checked })) }), t(label)))
+        ) : null,
+        viewsOpen ? (0, import_react82.createElement)(
+          "div",
+          { className: "bt-view-menu" },
+          (0, import_react82.createElement)("strong", null, t("Saved views")),
+          (data?.views ?? []).length ? data.views.map((view2) => (0, import_react82.createElement)("button", { key: view2.id, type: "button", className: "bt-view-choice", onClick: () => applyView(view2) }, textValue(view2.name) || view2.id)) : (0, import_react82.createElement)("p", { className: "bt-card-muted" }, t("No saved views yet.")),
+          (0, import_react82.createElement)(
+            "div",
+            { className: "bt-view-save" },
+            (0, import_react82.createElement)("input", { value: viewName, placeholder: t("View name"), "aria-label": t("View name"), onChange: (event) => setViewName(event.target.value), onKeyDown: (event) => {
+              if (event.key === "Enter" && !event.nativeEvent?.isComposing) {
+                event.preventDefault();
+                void saveView();
+              }
+            } }),
+            (0, import_react82.createElement)("button", { type: "button", className: "bt-card-mini", disabled: !viewName.trim(), onClick: () => void saveView() }, t("Save view"))
+          )
+        ) : null,
         filtersOpen ? (0, import_react82.createElement)("div", { className: "bt-board-filter-scrim", "aria-hidden": true, onClick: () => setFiltersOpen(false) }) : null,
         (0, import_react82.createElement)(
           "div",
@@ -75363,6 +75456,16 @@ var TASK_BOARD_CSS = `
 .bt-planning-progress{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--bt-ink-2)}
 .bt-planning-tasks{display:flex;flex-wrap:wrap;gap:4px}
 .bt-planning-tasks button{padding:2px 6px;border:1px solid var(--bt-line);border-radius:5px;background:var(--bt-sidebar);color:var(--bt-ink-2);font:inherit;font-size:11px;cursor:pointer}
+.bt-board-toolbar{position:relative}
+.bt-board-menu-toggle{display:inline-flex;align-items:center;gap:4px;padding:5px 8px;border:1px solid var(--bt-line);border-radius:7px;background:var(--bt-main);color:var(--bt-ink-2);font:inherit;font-size:12px;cursor:pointer}
+.bt-view-menu{position:absolute;top:calc(100% + 4px);right:12px;z-index:20;display:flex;flex-direction:column;gap:5px;width:min(280px,80vw);padding:10px;border:.5px solid var(--bt-line-2);border-radius:10px;background:var(--bt-card);box-shadow:0 12px 30px rgba(0,0,0,.18);font-size:12px}
+.bt-view-menu strong{font-size:11px;color:var(--bt-ink-2);text-transform:uppercase;letter-spacing:.04em}
+.bt-view-choice{width:100%;padding:5px 7px;border:0;border-radius:6px;background:transparent;color:var(--bt-ink);font:inherit;text-align:left;cursor:pointer}
+.bt-view-choice:hover{background:var(--bt-hover)}
+.bt-view-save{display:flex;gap:5px;margin-top:4px;padding-top:6px;border-top:.5px solid var(--bt-line)}
+.bt-view-save input{min-width:0;flex:1;padding:4px 6px;border:1px solid var(--bt-line);border-radius:6px;background:var(--bt-main);color:var(--bt-ink);font:inherit}
+.bt-display-option{display:flex;align-items:center;gap:6px;padding:2px 0}
+.bt-display-option input{margin:0}
 
 `;
 

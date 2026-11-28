@@ -136,3 +136,11 @@ DS-Bot 的 `scope` 只有 `room` 与 `personal`，没有 Plane 的 workspace/pro
 - `board-cycle-list/create/update`、`board-module-list/create/update`；创建/更新走 operationId + revision。
 - 卡片新增 `cycleId`、`moduleIds`；卡片侧栏 Planning 区可设置 Cycle/Modules；Cycles/Modules 视图可创建并查看进度。
 - 验证：task-store/board-query/board-api host tests 106 passed；浏览器 fixture 438 assertions，0 failed。
+
+### 2026-11-29：Phase 3 Saved Views + Display
+
+- `board_objects` 复用 `kind='view'` 保存视图：名称/描述/layout/groupBy/order/access/filters/display，revision 冲突保护。
+- `board-view-list/create/update/delete`；卡片看板 toolbar 增加 Views 菜单，可保存当前布局、分组、排序、筛选与显示属性，并可一键应用。
+- Display 菜单可开关卡片上的 Type/Priority/Estimate/Start/Due/Assignee/Labels。
+- 当前筛选仍是看板既有单值筛选，保存视图会完整记录；操作符级富过滤留待下一阶段。
+- 验证：task-store 74 tests passed；浏览器 fixture 440 assertions，0 failed。
