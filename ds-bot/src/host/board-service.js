@@ -701,6 +701,24 @@ export function install(rt) {
     }
   }
   rt.notifyBoardMentions = notifyCardMentions
+  const notifyCardSubscribers = async (taskId, change, operationId) => {
+    const task = service().store.get(taskId)
+    if (!task || !Array.isArray(task.subscribers) || !task.subscribers.length || typeof rt.deliver !== 'function') return
+    const scope = String(task.scope ?? '')
+    const room = scope.startsWith('room:') ? rt.roomOf(scope.slice(5)) : undefined
+    for (const id of task.subscribers) {
+      if (id === 'user' || id === 'scheduler' || id === task.owner) continue
+      const bot = rt.botOf?.(id)
+      if (!bot || bot.private === true) continue
+      const sessionId = room ? room.sessions?.[id] : rt.chatOf?.(id)
+      if (!sessionId) continue
+      const text = `[Board card ${task.id}] A subscribed card was updated (${change?.type ?? 'update'}, revision ${task.revision}):\n${task.title}\n\nOpen it with board_task show to read the latest.`
+      try {
+        await rt.deliver({ ...(room ? { roomId:room.id } : {}), toId:id, sessionId, role:room ? 'room' : 'request', fromName:'DS Bot', boardSubscriber:true,
+          text, exchangeId:createHash('sha256').update(`${operationId}:subscriber:${id}`).digest('hex') })
+      } catch (error) { rt.warn?.('ds-bot: board subscriber delivery failed: %s', error) }
+    }
+  }
   rt.hasOpenPersonalBoardTasks = () => {
     if (closing || rt.stopping || rt.readOnly?.() !== undefined) return false
     if (!instance && !existsSync(join(rt.home, 'board-v1', 'tasks.sqlite'))) return false
@@ -752,6 +770,9 @@ export function install(rt) {
     }
     if (committedHere && ['card-comment','card-comment-edit'].includes(payload.type)) {
       void notifyCardMentions(payload.taskId, payload.value?.text ?? '', payload.operationId).catch(error => rt.warn?.('ds-bot: board mention dispatch: %s', error))
+    }
+    if (committedHere && ['card-details','edit','card-comment','card-comment-edit'].includes(payload.type)) {
+      void notifyCardSubscribers(payload.taskId, change, payload.operationId).catch(error => rt.warn?.('ds-bot: board subscriber dispatch: %s', error))
     }
     if (committedHere && releaseSyncTypes.has(payload.type)) void notifyBoardChange(payload.taskId, change).catch(error => rt.warn?.('ds-bot: board change not synced to release group: %s', error))
     return result
