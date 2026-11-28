@@ -18883,6 +18883,15 @@ var ZH = {
   "States": "状态",
   "Customize the labels and colors of the fixed workflow states.": "自定义固定工作流状态的名称和颜色。",
   "The state could not be saved.": "状态保存失败。",
+  "Analytics": "分析",
+  "A snapshot of the filtered board.": "当前筛选看板的快照。",
+  "Total": "总数",
+  "Completion": "完成率",
+  "By status": "按状态",
+  "By priority": "按优先级",
+  "By assignee": "按负责人",
+  "By cycle": "按周期",
+  "No data.": "暂无数据。",
   "Labels": "标签",
   "Labels, one per line": "标签，每行一个",
   "Checklist": "清单",
@@ -71205,6 +71214,54 @@ function TaskItemLink({ item, actors, onOpen }) {
     ) : null
   );
 }
+function AnalyticsView({ tasks, states, cycles, actors }) {
+  const roots = tasks.filter((task) => !task.archivedAt && !task.legacy && !task.parentTaskId);
+  const total = roots.length;
+  const done = roots.filter((task) => task.status === "done").length;
+  const cancelled = roots.filter((task) => task.status === "cancelled").length;
+  const open = total - done - cancelled;
+  const overdue = roots.filter((task) => task.dueDate && task.dueComplete !== true && new Date(task.dueDate).getTime() < Date.now()).length;
+  const blocked = roots.filter((task) => task.blocked || task.stale).length;
+  const percent3 = total ? Math.round(done / total * 100) : 0;
+  const group = (label, values, colorOf2) => {
+    const counts2 = /* @__PURE__ */ new Map();
+    for (const value of values) counts2.set(value, (counts2.get(value) ?? 0) + 1);
+    const max = Math.max(1, ...counts2.values());
+    return (0, import_react82.createElement)(
+      "section",
+      { className: "bt-analytics-card" },
+      (0, import_react82.createElement)("h4", null, label),
+      counts2.size ? [...counts2].sort((left, right) => right[1] - left[1]).map(([key, count]) => (0, import_react82.createElement)(
+        "div",
+        { key, className: "bt-analytics-row" },
+        (0, import_react82.createElement)("span", { className: "bt-analytics-label" }, key),
+        (0, import_react82.createElement)("span", { className: "bt-analytics-track" }, (0, import_react82.createElement)("span", { className: "bt-analytics-bar", style: { width: count / max * 100 + "%", ...colorOf2?.(key) ? { background: colorOf2(key) } : {} } })),
+        (0, import_react82.createElement)("span", { className: "bt-analytics-count" }, count)
+      )) : (0, import_react82.createElement)("p", { className: "bt-card-muted" }, t("No data."))
+    );
+  };
+  const stateLabel = (status) => states.find((state) => state.status === status)?.label || t(STATUS_LABELS[status] ?? status);
+  const stateColor = (status) => states.find((state) => state.status === status)?.color;
+  return (0, import_react82.createElement)(
+    "section",
+    { className: "bt-board-section", "aria-label": t("Analytics") },
+    (0, import_react82.createElement)("div", { className: "bt-board-section-heading" }, (0, import_react82.createElement)("h3", null, t("Analytics")), (0, import_react82.createElement)("p", null, t("A snapshot of the filtered board."))),
+    (0, import_react82.createElement)(
+      "div",
+      { className: "bt-analytics-summary" },
+      [["Total", total], ["Open", open], ["Done", done], ["Overdue", overdue], ["Blocked", blocked], ["Completion", percent3 + "%"]].map(([label, value]) => (0, import_react82.createElement)("div", { key: label, className: "bt-analytics-stat" }, (0, import_react82.createElement)("strong", null, value), (0, import_react82.createElement)("span", null, t(label))))
+    ),
+    (0, import_react82.createElement)(
+      "div",
+      { className: "bt-analytics-grid" },
+      group(t("By status"), roots.map((task) => stateLabel(task.status)), (status) => stateColor(status) ?? void 0),
+      group(t("By priority"), roots.map((task) => t(TASK_PRIORITIES.find(([id]) => id === taskPriority(task))?.[1] ?? "No priority"))),
+      group(t("By type"), roots.map((task) => t(TASK_TYPE_LABELS[taskType(task)] ?? "Other"))),
+      group(t("By assignee"), roots.map((task) => actorName(task.owner, actors))),
+      cycles.length ? group(t("By cycle"), roots.map((task) => textValue(cycles.find((cycle) => cycle.id === task.cycleId)?.name) || t("No cycle"))) : null
+    )
+  );
+}
 function StatesView({ states, disabled, onUpdate }) {
   const [draft, setDraft] = (0, import_react82.useState)(() => Object.fromEntries(states.map((state) => [state.status, { label: state.label, color: state.color }])));
   const [busy, setBusy] = (0, import_react82.useState)("");
@@ -74988,7 +75045,7 @@ function ScopedTaskBoard({ scope, title, close, request = call, goal, resolveRev
         (0, import_react82.createElement)(
           "div",
           { className: "bt-board-views", role: "group", "aria-label": t("Board view") },
-          [["status", "Status"], ["type", "Type"], ...releaseSupported ? [["release", "Release"]] : [], ["cycles", "Cycles"], ["modules", "Modules"], ["intake", "Intake"], ["properties", "Properties"], ["states", "States"], ...archivedTasks.length > 0 || canAct ? [["archive", "Archive"]] : [], ["activity", "Activity"], ...scope.kind === "room" && !retired ? [["project", "Project coordination"]] : []].map(([id, label]) => (0, import_react82.createElement)("button", { key: id, type: "button", className: "bt-board-view", "aria-pressed": view === id, onClick: () => chooseView(id) }, t(label)))
+          [["status", "Status"], ["type", "Type"], ...releaseSupported ? [["release", "Release"]] : [], ["cycles", "Cycles"], ["modules", "Modules"], ["intake", "Intake"], ["properties", "Properties"], ["states", "States"], ["analytics", "Analytics"], ...archivedTasks.length > 0 || canAct ? [["archive", "Archive"]] : [], ["activity", "Activity"], ...scope.kind === "room" && !retired ? [["project", "Project coordination"]] : []].map(([id, label]) => (0, import_react82.createElement)("button", { key: id, type: "button", className: "bt-board-view", "aria-pressed": view === id, onClick: () => chooseView(id) }, t(label)))
         ),
         view === "status" ? (0, import_react82.createElement)(
           "div",
@@ -75356,6 +75413,7 @@ function ScopedTaskBoard({ scope, title, close, request = call, goal, resolveRev
         view === "intake" ? (0, import_react82.createElement)(IntakeView, { items: data.intake ?? [], actors, disabled: !canAct, onCreate: createIntakeItem, onUpdate: updateIntakeItem, onAccept: acceptIntakeItem }) : null,
         view === "properties" ? (0, import_react82.createElement)(PropertiesView, { properties: data.properties ?? [], disabled: !canAct, onCreate: createProperty }) : null,
         view === "states" ? (0, import_react82.createElement)(StatesView, { states: data.states ?? [], disabled: !canAct, onUpdate: updateState }) : null,
+        view === "analytics" ? (0, import_react82.createElement)(AnalyticsView, { tasks: activeFiltered, states: data.states ?? [], cycles: data.cycles ?? [], actors }) : null,
         view === "release" && releaseSupported ? releaseSection() : null,
         view === "archive" ? archiveSection() : null,
         view === "activity" ? activitySection() : null,
@@ -76167,6 +76225,18 @@ var TASK_BOARD_CSS = `
 .bt-card-relation{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12px}
 .bt-card-custom-fields{display:grid;gap:6px}
 .bt-required{color:var(--bt-danger)}
+.bt-analytics-summary{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px;margin-bottom:12px}
+.bt-analytics-stat{display:flex;flex-direction:column;gap:2px;padding:10px;border:.5px solid var(--bt-line);border-radius:10px;background:var(--bt-card)}
+.bt-analytics-stat strong{font-size:20px;line-height:24px}
+.bt-analytics-stat span{font-size:11px;color:var(--bt-ink-2)}
+.bt-analytics-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:10px}
+.bt-analytics-card{padding:10px;border:.5px solid var(--bt-line);border-radius:10px;background:var(--bt-card)}
+.bt-analytics-card h4{margin:0 0 8px;font-size:12px}
+.bt-analytics-row{display:grid;grid-template-columns:minmax(70px,1fr) 2fr auto;align-items:center;gap:6px;margin:5px 0;font-size:11px}
+.bt-analytics-label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--bt-ink-2)}
+.bt-analytics-track{height:7px;border-radius:4px;background:var(--bt-hover);overflow:hidden}
+.bt-analytics-bar{display:block;height:100%;border-radius:4px;background:var(--bt-accent)}
+.bt-analytics-count{min-width:20px;text-align:right;color:var(--bt-ink-2)}
 .bt-planning-form{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;align-items:end;padding:10px;border:.5px solid var(--bt-line);border-radius:10px;background:var(--bt-card);margin-bottom:10px}
 .bt-planning-form .bt-card-editor-actions{grid-column:1/-1}
 .bt-planning-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,260px),1fr));gap:10px}

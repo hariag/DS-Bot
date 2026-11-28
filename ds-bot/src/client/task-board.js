@@ -2060,6 +2060,39 @@ function TaskItemLink({ item, actors, onOpen }) {
       item.progress.summary, !item.blocked && !item.stale ? ' · ' + t('Next action') + ' · ' + item.progress.next : '') : null)
 }
 
+function AnalyticsView({ tasks, states, cycles, actors }) {
+  const roots = tasks.filter(task => !task.archivedAt && !task.legacy && !task.parentTaskId)
+  const total = roots.length
+  const done = roots.filter(task => task.status === 'done').length
+  const cancelled = roots.filter(task => task.status === 'cancelled').length
+  const open = total - done - cancelled
+  const overdue = roots.filter(task => task.dueDate && task.dueComplete !== true && new Date(task.dueDate).getTime() < Date.now()).length
+  const blocked = roots.filter(task => task.blocked || task.stale).length
+  const percent = total ? Math.round(done / total * 100) : 0
+  const group = (label, values, colorOf) => {
+    const counts = new Map()
+    for (const value of values) counts.set(value, (counts.get(value) ?? 0) + 1)
+    const max = Math.max(1, ...counts.values())
+    return h('section', { className:'bt-analytics-card' }, h('h4', null, label),
+      counts.size ? [...counts].sort((left, right) => right[1] - left[1]).map(([key, count]) => h('div', { key, className:'bt-analytics-row' },
+        h('span', { className:'bt-analytics-label' }, key),
+        h('span', { className:'bt-analytics-track' }, h('span', { className:'bt-analytics-bar', style:{ width:(count / max * 100) + '%', ...(colorOf?.(key) ? { background:colorOf(key) } : {}) } })),
+        h('span', { className:'bt-analytics-count' }, count))) : h('p', { className:'bt-card-muted' }, t('No data.')))
+  }
+  const stateLabel = status => states.find(state => state.status === status)?.label || t(STATUS_LABELS[status] ?? status)
+  const stateColor = status => states.find(state => state.status === status)?.color
+  return h('section', { className:'bt-board-section', 'aria-label':t('Analytics') },
+    h('div', { className:'bt-board-section-heading' }, h('h3', null, t('Analytics')), h('p', null, t('A snapshot of the filtered board.'))),
+    h('div', { className:'bt-analytics-summary' },
+      [['Total', total], ['Open', open], ['Done', done], ['Overdue', overdue], ['Blocked', blocked], ['Completion', percent + '%']].map(([label, value]) => h('div', { key:label, className:'bt-analytics-stat' }, h('strong', null, value), h('span', null, t(label))))),
+    h('div', { className:'bt-analytics-grid' },
+      group(t('By status'), roots.map(task => stateLabel(task.status)), status => stateColor(status) ?? undefined),
+      group(t('By priority'), roots.map(task => t(TASK_PRIORITIES.find(([id]) => id === taskPriority(task))?.[1] ?? 'No priority'))),
+      group(t('By type'), roots.map(task => t(TASK_TYPE_LABELS[taskType(task)] ?? 'Other'))),
+      group(t('By assignee'), roots.map(task => actorName(task.owner, actors))),
+      cycles.length ? group(t('By cycle'), roots.map(task => textValue(cycles.find(cycle => cycle.id === task.cycleId)?.name) || t('No cycle'))) : null))
+}
+
 function StatesView({ states, disabled, onUpdate }) {
   const [draft, setDraft] = useState(() => Object.fromEntries(states.map(state => [state.status, { label:state.label, color:state.color }])))
   const [busy, setBusy] = useState('')
@@ -4469,7 +4502,7 @@ function ScopedTaskBoard({ scope, title, close, request = call, goal, resolveRev
         h('button', { type: 'button', className: 'bt-card-mini', disabled: cancelBusy, onClick: () => cancel(pending) }, t('Safely cancel pending request'))) : null,
       h('div', { className: 'bt-board-toolbar' },
         h('div', { className: 'bt-board-views', role: 'group', 'aria-label': t('Board view') },
-          [['status', 'Status'], ['type', 'Type'], ...(releaseSupported ? [['release', 'Release']] : []), ['cycles', 'Cycles'], ['modules', 'Modules'], ['intake', 'Intake'], ['properties', 'Properties'], ['states', 'States'], ...(archivedTasks.length > 0 || canAct ? [['archive', 'Archive']] : []), ['activity', 'Activity'], ...(scope.kind === 'room' && !retired ? [['project', 'Project coordination']] : [])].map(([id, label]) =>
+          [['status', 'Status'], ['type', 'Type'], ...(releaseSupported ? [['release', 'Release']] : []), ['cycles', 'Cycles'], ['modules', 'Modules'], ['intake', 'Intake'], ['properties', 'Properties'], ['states', 'States'], ['analytics', 'Analytics'], ...(archivedTasks.length > 0 || canAct ? [['archive', 'Archive']] : []), ['activity', 'Activity'], ...(scope.kind === 'room' && !retired ? [['project', 'Project coordination']] : [])].map(([id, label]) =>
             h('button', { key: id, type: 'button', className: 'bt-board-view', 'aria-pressed': view === id, onClick: () => chooseView(id) }, t(label)))),
         view === 'status' ? h('div', { className: 'bt-work-layout-switch', role: 'group', 'aria-label': t('Layout') },
           [['board', 'Board'], ['list', 'List'], ['table', 'Table'], ['calendar', 'Calendar'], ['timeline', 'Timeline']].map(([id, label]) =>
@@ -4596,6 +4629,7 @@ function ScopedTaskBoard({ scope, title, close, request = call, goal, resolveRev
           view === 'intake' ? h(IntakeView, { items:data.intake ?? [], actors, disabled:!canAct, onCreate:createIntakeItem, onUpdate:updateIntakeItem, onAccept:acceptIntakeItem }) : null,
           view === 'properties' ? h(PropertiesView, { properties:data.properties ?? [], disabled:!canAct, onCreate:createProperty }) : null,
           view === 'states' ? h(StatesView, { states:data.states ?? [], disabled:!canAct, onUpdate:updateState }) : null,
+          view === 'analytics' ? h(AnalyticsView, { tasks:activeFiltered, states:data.states ?? [], cycles:data.cycles ?? [], actors }) : null,
           view === 'release' && releaseSupported ? releaseSection() : null,
           view === 'archive' ? archiveSection() : null,
           view === 'activity' ? activitySection() : null,
@@ -5343,6 +5377,18 @@ export const TASK_BOARD_CSS = `
 .bt-card-relation{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12px}
 .bt-card-custom-fields{display:grid;gap:6px}
 .bt-required{color:var(--bt-danger)}
+.bt-analytics-summary{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px;margin-bottom:12px}
+.bt-analytics-stat{display:flex;flex-direction:column;gap:2px;padding:10px;border:.5px solid var(--bt-line);border-radius:10px;background:var(--bt-card)}
+.bt-analytics-stat strong{font-size:20px;line-height:24px}
+.bt-analytics-stat span{font-size:11px;color:var(--bt-ink-2)}
+.bt-analytics-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:10px}
+.bt-analytics-card{padding:10px;border:.5px solid var(--bt-line);border-radius:10px;background:var(--bt-card)}
+.bt-analytics-card h4{margin:0 0 8px;font-size:12px}
+.bt-analytics-row{display:grid;grid-template-columns:minmax(70px,1fr) 2fr auto;align-items:center;gap:6px;margin:5px 0;font-size:11px}
+.bt-analytics-label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--bt-ink-2)}
+.bt-analytics-track{height:7px;border-radius:4px;background:var(--bt-hover);overflow:hidden}
+.bt-analytics-bar{display:block;height:100%;border-radius:4px;background:var(--bt-accent)}
+.bt-analytics-count{min-width:20px;text-align:right;color:var(--bt-ink-2)}
 .bt-planning-form{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;align-items:end;padding:10px;border:.5px solid var(--bt-line);border-radius:10px;background:var(--bt-card);margin-bottom:10px}
 .bt-planning-form .bt-card-editor-actions{grid-column:1/-1}
 .bt-planning-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,260px),1fr));gap:10px}

@@ -2156,6 +2156,14 @@ async function runBrowserCases() {
   await page.locator('.bt-board-confirm').getByRole('button',{name:'Confirm',exact:true}).click()
   await page.waitForFunction(()=>globalThis.fixture.calls.some(call=>call.endpoint==='board-command'&&call.payload.type==='card-details'&&call.payload.value.dueDate==='2026-12-20'))
 
+  // Analytics summarizes the filtered board.
+  await page.evaluate(()=>{globalThis.initPhase2();globalThis.fixture.calls=[];globalThis.renderFixture({kind:'room',id:'g1'},'phase2',true)})
+  await page.locator('.bt-board-views').getByRole('button',{name:'Analytics',exact:true}).click()
+  const analyticsRegion=page.getByRole('region',{name:'Analytics',exact:true})
+  await analyticsRegion.getByText('Total',{exact:true}).waitFor()
+  assert.match(await analyticsRegion.innerText(),/Total\s*1/)
+  assert.match(await analyticsRegion.innerText(),/By status/)
+
   // State customization: rename a fixed workflow state and see it on the board.
   await page.evaluate(()=>{globalThis.initPhase2();globalThis.fixture.calls=[];globalThis.renderFixture({kind:'room',id:'g1'},'phase2',true)})
   await page.locator('.bt-board-views').getByRole('button',{name:'States',exact:true}).click()
