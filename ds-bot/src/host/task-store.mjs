@@ -137,6 +137,10 @@ const TASK_PRIORITIES = ['urgent', 'high', 'medium', 'low', 'none']
 const CYCLE_STATUSES = new Set(['draft', 'upcoming', 'active', 'completed'])
 const MODULE_STATUSES = new Set(['backlog', 'planned', 'in-progress', 'paused', 'completed', 'cancelled'])
 const BOARD_OBJECT_KINDS = new Set(['cycle', 'module'])
+const VIEW_LAYOUTS = new Set(['board', 'list', 'table', 'calendar', 'timeline'])
+const VIEW_GROUPS = new Set(['status', 'priority', 'assignee', 'type', 'none'])
+const VIEW_ORDERS = new Set(['manual', 'due', 'priority', 'title'])
+const VIEW_ACCESS = new Set(['public', 'private'])
 const TASK_PRIORITY_SET = new Set(TASK_PRIORITIES)
 const validPriority = value => typeof value === 'string' && TASK_PRIORITY_SET.has(value)
 const validEstimate = value => value === null || (typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1000)
@@ -220,6 +224,21 @@ const applyCardDetails = (target, value) => {
     if (value.coverImageId !== null && (typeof value.coverImageId !== 'string' || !(target.attachments ?? []).some(item => item.id === value.coverImageId))) throw new Error('invalid card details')
     target.coverImageId = value.coverImageId
   }
+}
+
+const VIEW_FILTER_KEYS = ['search', 'member', 'label', 'due', 'type', 'priority']
+const VIEW_DISPLAY_KEYS = ['type', 'priority', 'estimate', 'startDate', 'dueDate', 'assignee', 'labels', 'checklist', 'comments', 'attachments']
+const normalizeViewFilters = value => {
+  if (value === undefined) return undefined
+  keysOnly(value, VIEW_FILTER_KEYS)
+  for (const item of Object.values(value)) if (typeof item !== 'string' || Buffer.byteLength(item) > 512) throw new Error('invalid view filters')
+  return { ...value }
+}
+const normalizeViewDisplay = value => {
+  if (value === undefined) return undefined
+  keysOnly(value, VIEW_DISPLAY_KEYS)
+  for (const item of Object.values(value)) if (typeof item !== 'boolean') throw new Error('invalid view display')
+  return { ...value }
 }
 
 /** Open a private task journal. The containing directory must be private. */
@@ -311,6 +330,7 @@ export function openTaskStore(path, { conversationKind = () => 'group', onProjec
       if (db.prepare('UPDATE board_objects SET revision=?,body=? WHERE kind=? AND id=? AND revision=?').run(after.revision, JSON.stringify(after), after.kind, after.id, before.revision).changes !== 1) throw new Error('cycle or module revision conflict')
     } else db.prepare('INSERT INTO board_objects(kind,id,revision,body) VALUES(?,?,?,?)').run(after.kind, after.id, after.revision, JSON.stringify(after))
   }
+  const deleteBoardObject = before => db.prepare('DELETE FROM board_objects WHERE kind=? AND id=? AND revision=?').run(before.kind, before.id, before.revision).changes === 1
   const saveRelease = (before, after) => {
     if (before) {
       if (db.prepare('UPDATE releases SET revision=?,body=? WHERE id=? AND revision=?').run(after.revision, JSON.stringify(after), before.id, before.revision).changes !== 1) throw new Error('release revision conflict')
@@ -1136,6 +1156,65 @@ const releaseIsDone = release => {
           next.members = [...value.members]
         }
         saveBoardObject(old, next); return next
+      })
+    },
+    listViews(scope) {
+      if (!validId(scope)) throw new Error('invalid scope')
+      return getAllBoardObjects('view').filter(view => view.scope === scope)
+    },
+    createView({ operationId, actor, view }) {
+      requireId(actor, 'actor')
+      if (!view || typeof view !== 'object' || Array.isArray(view)) throw new Error('invalid view')
+      keysOnly(view, ['id','scope','name','description','layout','groupBy','order','access','filters','display'])
+      const id = requireId(view.id, 'view id'), scope = requireId(view.scope, 'scope')
+      if (typeof view.name !== 'string' || !view.name.trim() || Buffer.byteLength(view.name) > 200) throw new Error('invalid view name')
+      if (view.description !== undefined && (typeof view.description !== 'string' || Buffer.byteLength(view.description) > 4096)) throw new Error('invalid view description')
+      const layout = view.layout ?? 'board', groupBy = view.groupBy ?? 'status', order = view.order ?? 'manual', access = view.access ?? 'public'
+      if (!VIEW_LAYOUTS.has(layout) || !VIEW_GROUPS.has(groupBy) || !VIEW_ORDERS.has(order) || !VIEW_ACCESS.has(access)) throw new Error('invalid view configuration')
+      const filters = normalizeViewFilters(view.filters), display = normalizeViewDisplay(view.display)
+      const payload = { type:'view-create', actor, view }
+      return transactSubject(operationId, actor, payload, () => ({ type:'view', actor }), () => {
+        if (actor !== 'user') throw new Error('view creation is not authorized')
+        if (getBoardObject('view', id)) throw new Error('view id exists')
+        const now = Date.now()
+        const record = { kind:'view', id, scope, revision:1, name:view.name.trim(), layout, groupBy, order, access, status:'saved',
+          createdAt:now, updatedAt:now, createdBy:actor, ...(view.description ? { description:view.description } : {}),
+          ...(filters !== undefined ? { filters } : {}), ...(display !== undefined ? { display } : {}) }
+        saveBoardObject(null, record); return record
+      })
+    },
+    updateView({ operationId, actor, viewId, expectedRevision, value }) {
+      requireId(actor, 'actor'); requireId(viewId, 'view id')
+      if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 1 || !value || typeof value !== 'object' || Array.isArray(value)) throw new Error('invalid view update')
+      keysOnly(value, ['name','description','layout','groupBy','order','access','filters','display'])
+      if (!Object.keys(value).length) throw new Error('empty view update')
+      const payload = { type:'view-update', actor, viewId, expectedRevision, value }
+      return transactSubject(operationId, actor, payload, () => ({ type:'view', actor }), () => {
+        if (actor !== 'user') throw new Error('view update is not authorized')
+        const old = getBoardObject('view', viewId)
+        if (!old || old.revision !== expectedRevision) throw new Error('view revision conflict')
+        const next = { ...old, revision:old.revision + 1, updatedAt:Date.now() }
+        if (Object.hasOwn(value, 'name')) { if (typeof value.name !== 'string' || !value.name.trim() || Buffer.byteLength(value.name) > 200) throw new Error('invalid view name'); next.name = value.name.trim() }
+        if (Object.hasOwn(value, 'description')) { if (typeof value.description !== 'string' || Buffer.byteLength(value.description) > 4096) throw new Error('invalid view description'); next.description = value.description }
+        if (Object.hasOwn(value, 'layout')) { if (!VIEW_LAYOUTS.has(value.layout)) throw new Error('invalid view configuration'); next.layout = value.layout }
+        if (Object.hasOwn(value, 'groupBy')) { if (!VIEW_GROUPS.has(value.groupBy)) throw new Error('invalid view configuration'); next.groupBy = value.groupBy }
+        if (Object.hasOwn(value, 'order')) { if (!VIEW_ORDERS.has(value.order)) throw new Error('invalid view configuration'); next.order = value.order }
+        if (Object.hasOwn(value, 'access')) { if (!VIEW_ACCESS.has(value.access)) throw new Error('invalid view configuration'); next.access = value.access }
+        if (Object.hasOwn(value, 'filters')) next.filters = normalizeViewFilters(value.filters)
+        if (Object.hasOwn(value, 'display')) next.display = normalizeViewDisplay(value.display)
+        saveBoardObject(old, next); return next
+      })
+    },
+    deleteView({ operationId, actor, viewId, expectedRevision }) {
+      requireId(actor, 'actor'); requireId(viewId, 'view id')
+      if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 1) throw new Error('invalid view delete')
+      const payload = { type:'view-delete', actor, viewId, expectedRevision }
+      return transactSubject(operationId, actor, payload, () => ({ type:'view', actor }), () => {
+        if (actor !== 'user') throw new Error('view delete is not authorized')
+        const old = getBoardObject('view', viewId)
+        if (!old || old.revision !== expectedRevision) throw new Error('view revision conflict')
+        if (!deleteBoardObject(old)) throw new Error('view revision conflict')
+        return { id:old.id, deleted:true }
       })
     },
     createRelease({ operationId, actor, release }) {

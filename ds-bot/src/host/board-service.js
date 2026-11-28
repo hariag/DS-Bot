@@ -906,6 +906,22 @@ export function install(rt) {
         api.list(scope, principal)
         return store.updateBoardObject({ operationId:payload.operationId, actor:'user', kind:'module', id:payload.moduleId, expectedRevision:payload.expectedRevision, value:payload.value })
       }
+      case 'board-view-list':
+        api.list(scope, principal)
+        return store.listViews(`${scope.kind}:${scope.id}`)
+      case 'board-view-create': {
+        api.list(scope, principal)
+        if (!payload.operationId || !payload.view) throw new Error('Invalid view request')
+        return store.createView({ operationId:payload.operationId, actor:'user', view:{ ...payload.view, scope:`${scope.kind}:${scope.id}` } })
+      }
+      case 'board-view-update': {
+        api.list(scope, principal)
+        return store.updateView({ operationId:payload.operationId, actor:'user', viewId:payload.viewId, expectedRevision:payload.expectedRevision, value:payload.value })
+      }
+      case 'board-view-delete': {
+        api.list(scope, principal)
+        return store.deleteView({ operationId:payload.operationId, actor:'user', viewId:payload.viewId, expectedRevision:payload.expectedRevision })
+      }
       case 'board-release-create': {
         api.list(scope, principal)
         if (!payload.operationId || !payload.release) throw new Error('Invalid release request')
