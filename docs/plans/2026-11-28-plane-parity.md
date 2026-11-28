@@ -192,3 +192,11 @@ DS-Bot 的 `scope` 只有 `room` 与 `personal`，没有 Plane 的 workspace/pro
 - `card-details` / `edit` / `card-comment` 提交后，向卡片 subscribers 中的 Bot 投递 board-subscriber 消息（跳过 user、scheduler、owner 和私有 Bot）。
 - 消息带 card id、change type、revision、title，使用 operationId 派生 exchangeId 去重。
 - 投递失败只记录 warning，不影响卡片提交结果。
+
+### 2026-11-29：State 展示自定义
+
+- `board_objects(kind='state')` 覆盖固定 8 个 workflow 状态的 label/color/group；状态位置不变。
+- API：`board-state-list/update`，expectedRevision=0 创建覆盖，后续 revision 冲突保护。
+- States 视图可编辑名称/颜色；Status 看板分栏标题使用自定义 label。
+- 注意：这是固定状态的展示自定义，不是新增/删除状态；workflow 迁移规则仍未实现。
+- 验证：task-store 79 tests passed；浏览器 fixture 444 assertions，0 failed。

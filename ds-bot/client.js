@@ -18880,6 +18880,9 @@ var ZH = {
   "No custom properties yet.": "暂无自定义属性。",
   "The property could not be created.": "属性创建失败。",
   "The custom fields could not be saved.": "自定义字段保存失败。",
+  "States": "状态",
+  "Customize the labels and colors of the fixed workflow states.": "自定义固定工作流状态的名称和颜色。",
+  "The state could not be saved.": "状态保存失败。",
   "Labels": "标签",
   "Labels, one per line": "标签，每行一个",
   "Checklist": "清单",
@@ -71202,6 +71205,42 @@ function TaskItemLink({ item, actors, onOpen }) {
     ) : null
   );
 }
+function StatesView({ states, disabled, onUpdate }) {
+  const [draft, setDraft] = (0, import_react82.useState)(() => Object.fromEntries(states.map((state) => [state.status, { label: state.label, color: state.color }])));
+  const [busy, setBusy] = (0, import_react82.useState)("");
+  const [error, setError] = (0, import_react82.useState)("");
+  (0, import_react82.useEffect)(() => {
+    setDraft(Object.fromEntries(states.map((state) => [state.status, { label: state.label, color: state.color }])));
+  }, [states]);
+  const save = async (state) => {
+    if (busy || disabled) return;
+    setBusy(state.status);
+    setError("");
+    try {
+      const value = draft[state.status] ?? {};
+      const result = await onUpdate(state, { label: value.label, color: value.color });
+      if (result === false) setError(t("The state could not be saved."));
+    } catch {
+      setError(t("The state could not be saved."));
+    } finally {
+      setBusy("");
+    }
+  };
+  return (0, import_react82.createElement)(
+    "section",
+    { className: "bt-board-section", "aria-label": t("States") },
+    (0, import_react82.createElement)("div", { className: "bt-board-section-heading" }, (0, import_react82.createElement)("h3", null, t("States")), (0, import_react82.createElement)("p", null, t("Customize the labels and colors of the fixed workflow states."))),
+    (0, import_react82.createElement)("div", { className: "bt-planning-grid" }, states.map((state) => (0, import_react82.createElement)(
+      "article",
+      { key: state.status, className: "bt-planning-card" },
+      (0, import_react82.createElement)("header", null, (0, import_react82.createElement)("strong", null, t(STATUS_LABELS[state.status] ?? state.status)), (0, import_react82.createElement)("span", { className: "bt-work-status" }, state.group ?? "")),
+      (0, import_react82.createElement)("label", { className: "bt-field" }, (0, import_react82.createElement)("span", null, t("Label")), (0, import_react82.createElement)("input", { value: draft[state.status]?.label ?? "", disabled: disabled || busy === state.status, "aria-label": t("Label"), onChange: (event) => setDraft((current2) => ({ ...current2, [state.status]: { ...current2[state.status] ?? {}, label: event.target.value } })) })),
+      (0, import_react82.createElement)("label", { className: "bt-field" }, (0, import_react82.createElement)("span", null, t("Color")), (0, import_react82.createElement)("input", { type: "color", value: draft[state.status]?.color ?? "#94a3b8", disabled: disabled || busy === state.status, "aria-label": t("Color"), onChange: (event) => setDraft((current2) => ({ ...current2, [state.status]: { ...current2[state.status] ?? {}, color: event.target.value } })) })),
+      (0, import_react82.createElement)("button", { type: "button", className: "bt-card-mini", disabled: disabled || busy === state.status, onClick: () => void save(state) }, t("Save"))
+    ))),
+    error ? (0, import_react82.createElement)("p", { className: "bt-form-error", role: "alert" }, error) : null
+  );
+}
 function PropertiesView({ properties, disabled, onCreate }) {
   const [adding, setAdding] = (0, import_react82.useState)(false);
   const [name, setName] = (0, import_react82.useState)("");
@@ -73664,6 +73703,16 @@ function ScopedTaskBoard({ scope, title, close, request = call, goal, resolveRev
       return false;
     }
   };
+  const updateState = async (state, value) => {
+    if (!window.crypto?.randomUUID) return false;
+    try {
+      await request("board-state-update", { scope, operationId: window.crypto.randomUUID(), stateId: state.status, expectedRevision: state.revision ?? 0, value });
+      await load(generation.current, true);
+      return true;
+    } catch {
+      return false;
+    }
+  };
   const updateIntakeItem = async (item, status) => {
     if (!window.crypto?.randomUUID) return;
     try {
@@ -74448,6 +74497,8 @@ function ScopedTaskBoard({ scope, title, close, request = call, goal, resolveRev
   const legacyTasks = activeFiltered.filter((task) => task.legacy);
   const columns2 = boardColumns(activeFiltered.filter((task) => !task.legacy && !personalIds.has(task.id)));
   const listedBase = [...COLUMNS2, ...columns2.get("unknown").length ? [["unknown", "Status unknown"]] : []];
+  const stateById = new Map((data?.states ?? []).map((state) => [state.status, state]));
+  const stateLabel = (status) => stateById.get(status)?.label || t(STATUS_LABELS[status] ?? "Status unknown");
   const listed = lanePrefs.order.length ? [...listedBase].sort((left, right) => {
     const li = lanePrefs.order.indexOf(left[0]), ri = lanePrefs.order.indexOf(right[0]);
     return (li === -1 ? 999 : li) - (ri === -1 ? 999 : ri);
@@ -74937,7 +74988,7 @@ function ScopedTaskBoard({ scope, title, close, request = call, goal, resolveRev
         (0, import_react82.createElement)(
           "div",
           { className: "bt-board-views", role: "group", "aria-label": t("Board view") },
-          [["status", "Status"], ["type", "Type"], ...releaseSupported ? [["release", "Release"]] : [], ["cycles", "Cycles"], ["modules", "Modules"], ["intake", "Intake"], ["properties", "Properties"], ...archivedTasks.length > 0 || canAct ? [["archive", "Archive"]] : [], ["activity", "Activity"], ...scope.kind === "room" && !retired ? [["project", "Project coordination"]] : []].map(([id, label]) => (0, import_react82.createElement)("button", { key: id, type: "button", className: "bt-board-view", "aria-pressed": view === id, onClick: () => chooseView(id) }, t(label)))
+          [["status", "Status"], ["type", "Type"], ...releaseSupported ? [["release", "Release"]] : [], ["cycles", "Cycles"], ["modules", "Modules"], ["intake", "Intake"], ["properties", "Properties"], ["states", "States"], ...archivedTasks.length > 0 || canAct ? [["archive", "Archive"]] : [], ["activity", "Activity"], ...scope.kind === "room" && !retired ? [["project", "Project coordination"]] : []].map(([id, label]) => (0, import_react82.createElement)("button", { key: id, type: "button", className: "bt-board-view", "aria-pressed": view === id, onClick: () => chooseView(id) }, t(label)))
         ),
         view === "status" ? (0, import_react82.createElement)(
           "div",
@@ -75293,10 +75344,10 @@ function ScopedTaskBoard({ scope, title, close, request = call, goal, resolveRev
           "section",
           { className: "bt-board-section", "aria-label": t("Workflow") },
           personal ? (0, import_react82.createElement)("div", { className: "bt-board-section-heading" }, (0, import_react82.createElement)("h3", null, t("Shared workflow")), (0, import_react82.createElement)("p", null, t("These statuses reflect the shared task workflow."))) : null,
-          (0, import_react82.createElement)(ColumnRail, { label: t("Workflow") }, listed.map(([status, label]) => {
+          (0, import_react82.createElement)(ColumnRail, { label: t("Workflow") }, listed.map(([status]) => {
             const scheduleOnCreate = !personal && ["waiting", "ready", "working"].includes(status);
             const followup = personal || ["reported", "done", "unknown"].includes(status);
-            return renderLane("workflow", status, t(label), columns2.get(status), { laneLabel: t(label), scheduleOnCreate, followup, noCreate: status === "cancelled", defaultDraft: status === "draft", defaultOwner: personal ? "user" : scope.kind === "personal" ? scope.id : "", ownerOnly: scope.kind === "personal" });
+            return renderLane("workflow", status, stateLabel(status), columns2.get(status), { laneLabel: stateLabel(status), scheduleOnCreate, followup, noCreate: status === "cancelled", defaultDraft: status === "draft", defaultOwner: personal ? "user" : scope.kind === "personal" ? scope.id : "", ownerOnly: scope.kind === "personal" });
           }))
         ) : null,
         view === "type" ? typeSection() : null,
@@ -75304,6 +75355,7 @@ function ScopedTaskBoard({ scope, title, close, request = call, goal, resolveRev
         view === "modules" ? (0, import_react82.createElement)(PlanningView, { kind: "module", items: data.modules ?? [], tasks: data.tasks, disabled: !canAct, onCreate: (value) => createPlanning("module", value), onOpenTask: (id) => setSelectedCard({ key, id }) }) : null,
         view === "intake" ? (0, import_react82.createElement)(IntakeView, { items: data.intake ?? [], actors, disabled: !canAct, onCreate: createIntakeItem, onUpdate: updateIntakeItem, onAccept: acceptIntakeItem }) : null,
         view === "properties" ? (0, import_react82.createElement)(PropertiesView, { properties: data.properties ?? [], disabled: !canAct, onCreate: createProperty }) : null,
+        view === "states" ? (0, import_react82.createElement)(StatesView, { states: data.states ?? [], disabled: !canAct, onUpdate: updateState }) : null,
         view === "release" && releaseSupported ? releaseSection() : null,
         view === "archive" ? archiveSection() : null,
         view === "activity" ? activitySection() : null,

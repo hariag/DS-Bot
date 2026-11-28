@@ -1277,6 +1277,17 @@ test('typed relations validate and persist on a card', t => {
   assert.deepEqual(cleared.relations, [])
 })
 
+test('fixed workflow states can customize label and color', t => {
+  const { store } = fixture(t)
+  const states = store.listStates('personal:user')
+  assert.equal(states.length, 8); assert.equal(states.find(state => state.status === 'working').label, 'In progress'); assert.equal(states[0].revision, 0)
+  const updated = store.updateState({ operationId:'state-update', actor:'user', scope:'personal:user', stateId:'working', expectedRevision:0, value:{ label:'Building', color:'#123456' } })
+  assert.equal(updated.label, 'Building'); assert.equal(updated.color, '#123456'); assert.equal(updated.revision, 1)
+  assert.equal(store.listStates('personal:user').find(state => state.status === 'working').label, 'Building')
+  assert.throws(() => store.updateState({ operationId:'state-stale', actor:'user', scope:'personal:user', stateId:'working', expectedRevision:0, value:{ label:'Stale' } }), /revision conflict/)
+  assert.throws(() => store.updateState({ operationId:'state-bad', actor:'user', scope:'personal:user', stateId:'working', expectedRevision:1, value:{ color:'red' } }), /invalid state color/)
+})
+
 test('custom properties persist and cards carry typed custom values', t => {
   const { store } = fixture(t); create(store, 'card')
   const property = store.createProperty({ operationId:'prop-create', actor:'user', property:{ id:'property-1', scope:'personal:user', name:'Severity', type:'select', options:['Minor','Major'] } })

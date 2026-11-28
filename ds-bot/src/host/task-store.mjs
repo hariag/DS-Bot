@@ -138,6 +138,16 @@ const CYCLE_STATUSES = new Set(['draft', 'upcoming', 'active', 'completed'])
 const MODULE_STATUSES = new Set(['backlog', 'planned', 'in-progress', 'paused', 'completed', 'cancelled'])
 const BOARD_OBJECT_KINDS = new Set(['cycle', 'module', 'intake', 'property'])
 const PROPERTY_TYPES = new Set(['text', 'number', 'select', 'multiselect', 'date', 'boolean', 'url'])
+const STATE_DEFAULTS = {
+  draft: { label:'Draft', color:'#94a3b8', group:'backlog' },
+  proposed: { label:'Preparing', color:'#a78bfa', group:'unstarted' },
+  waiting: { label:'Waiting', color:'#60a5fa', group:'unstarted' },
+  ready: { label:'Ready', color:'#38bdf8', group:'started' },
+  working: { label:'In progress', color:'#22c55e', group:'started' },
+  reported: { label:'Awaiting review', color:'#f59e0b', group:'started' },
+  done: { label:'Done', color:'#16a34a', group:'completed' },
+  cancelled: { label:'Cancelled', color:'#ef4444', group:'cancelled' },
+}
 const CUSTOM_VALUE_LIMIT = 2000
 const INTAKE_STATUSES = new Set(['pending', 'accepted', 'declined', 'snoozed', 'duplicate'])
 const RELATION_TYPES = new Set(['relates_to', 'duplicate_of', 'blocks', 'blocked_by'])
@@ -1200,6 +1210,31 @@ const releaseIsDone = release => {
           if (!Array.isArray(value.members) || value.members.length > 50 || new Set(value.members).size !== value.members.length || value.members.some(member => !validId(member))) throw new Error('invalid module members')
           next.members = [...value.members]
         }
+        saveBoardObject(old, next); return next
+      })
+    },
+    listStates(scope) {
+      if (!validId(scope)) throw new Error('invalid scope')
+      const saved = new Map(getAllBoardObjects('state').filter(state => state.scope === scope).map(state => [state.status, state]))
+      return Object.entries(STATE_DEFAULTS).map(([status, fallback]) => ({ kind:'state', id:status, scope, status, revision:0, ...fallback, ...(saved.get(status) ?? {}) }))
+    },
+    updateState({ operationId, actor, scope, stateId, expectedRevision, value }) {
+      requireId(actor, 'actor')
+      if (!validId(scope)) throw new Error('invalid scope')
+      if (!Object.hasOwn(STATE_DEFAULTS, stateId)) throw new Error('unknown state')
+      if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0 || !value || typeof value !== 'object' || Array.isArray(value)) throw new Error('invalid state update')
+      keysOnly(value, ['label','color'])
+      if (!Object.keys(value).length) throw new Error('empty state update')
+      if (value.label !== undefined && (typeof value.label !== 'string' || !value.label.trim() || Buffer.byteLength(value.label) > 100)) throw new Error('invalid state label')
+      if (value.color !== undefined && (typeof value.color !== 'string' || !/^#[0-9a-fA-F]{6}$/.test(value.color))) throw new Error('invalid state color')
+      const payload = { type:'state-update', actor, stateId, expectedRevision, value }
+      return transactSubject(operationId, actor, payload, () => ({ type:'state', actor }), () => {
+        if (actor !== 'user') throw new Error('state update is not authorized')
+        const old = getBoardObject('state', stateId)
+        const current = old ?? { kind:'state', id:stateId, scope, status:stateId, revision:0, ...STATE_DEFAULTS[stateId] }
+        if (expectedRevision === 0 && old) throw new Error('state revision conflict')
+        if (expectedRevision !== 0 && (!old || old.revision !== expectedRevision)) throw new Error('state revision conflict')
+        const next = { ...current, scope, revision:(old?.revision ?? 0) + 1, updatedAt:Date.now(), ...(value.label !== undefined ? { label:value.label.trim() } : {}), ...(value.color !== undefined ? { color:value.color } : {}) }
         saveBoardObject(old, next); return next
       })
     },

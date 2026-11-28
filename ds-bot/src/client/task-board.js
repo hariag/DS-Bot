@@ -2060,6 +2060,31 @@ function TaskItemLink({ item, actors, onOpen }) {
       item.progress.summary, !item.blocked && !item.stale ? ' · ' + t('Next action') + ' · ' + item.progress.next : '') : null)
 }
 
+function StatesView({ states, disabled, onUpdate }) {
+  const [draft, setDraft] = useState(() => Object.fromEntries(states.map(state => [state.status, { label:state.label, color:state.color }])))
+  const [busy, setBusy] = useState('')
+  const [error, setError] = useState('')
+  useEffect(() => { setDraft(Object.fromEntries(states.map(state => [state.status, { label:state.label, color:state.color }]))) }, [states])
+  const save = async state => {
+    if (busy || disabled) return
+    setBusy(state.status); setError('')
+    try {
+      const value = draft[state.status] ?? {}
+      const result = await onUpdate(state, { label:value.label, color:value.color })
+      if (result === false) setError(t('The state could not be saved.'))
+    } catch { setError(t('The state could not be saved.')) }
+    finally { setBusy('') }
+  }
+  return h('section', { className:'bt-board-section', 'aria-label':t('States') },
+    h('div', { className:'bt-board-section-heading' }, h('h3', null, t('States')), h('p', null, t('Customize the labels and colors of the fixed workflow states.'))),
+    h('div', { className:'bt-planning-grid' }, states.map(state => h('article', { key:state.status, className:'bt-planning-card' },
+      h('header', null, h('strong', null, t(STATUS_LABELS[state.status] ?? state.status)), h('span', { className:'bt-work-status' }, state.group ?? '')),
+      h('label', { className:'bt-field' }, h('span', null, t('Label')), h('input', { value:draft[state.status]?.label ?? '', disabled:disabled || busy === state.status, 'aria-label':t('Label'), onChange:event => setDraft(current => ({ ...current, [state.status]:{ ...(current[state.status] ?? {}), label:event.target.value } })) })),
+      h('label', { className:'bt-field' }, h('span', null, t('Color')), h('input', { type:'color', value:draft[state.status]?.color ?? '#94a3b8', disabled:disabled || busy === state.status, 'aria-label':t('Color'), onChange:event => setDraft(current => ({ ...current, [state.status]:{ ...(current[state.status] ?? {}), color:event.target.value } })) })),
+      h('button', { type:'button', className:'bt-card-mini', disabled:disabled || busy === state.status, onClick:() => void save(state) }, t('Save'))))),
+    error ? h('p', { className:'bt-form-error', role:'alert' }, error) : null)
+}
+
 function PropertiesView({ properties, disabled, onCreate }) {
   const [adding, setAdding] = useState(false)
   const [name, setName] = useState('')
@@ -3524,6 +3549,13 @@ function ScopedTaskBoard({ scope, title, close, request = call, goal, resolveRev
       await load(generation.current, true); return true
     } catch { return false }
   }
+  const updateState = async (state, value) => {
+    if (!window.crypto?.randomUUID) return false
+    try {
+      await request('board-state-update', { scope, operationId:window.crypto.randomUUID(), stateId:state.status, expectedRevision:state.revision ?? 0, value })
+      await load(generation.current, true); return true
+    } catch { return false }
+  }
   const updateIntakeItem = async (item, status) => {
     if (!window.crypto?.randomUUID) return
     try {
@@ -4133,6 +4165,8 @@ function ScopedTaskBoard({ scope, title, close, request = call, goal, resolveRev
   const legacyTasks = activeFiltered.filter(task => task.legacy)
   const columns = boardColumns(activeFiltered.filter(task => !task.legacy && !personalIds.has(task.id)))
   const listedBase = [...COLUMNS, ...(columns.get('unknown').length ? [['unknown', 'Status unknown']] : [])]
+  const stateById = new Map((data?.states ?? []).map(state => [state.status, state]))
+  const stateLabel = status => stateById.get(status)?.label || t(STATUS_LABELS[status] ?? 'Status unknown')
   const listed = lanePrefs.order.length
     ? [...listedBase].sort((left, right) => {
         const li = lanePrefs.order.indexOf(left[0]), ri = lanePrefs.order.indexOf(right[0])
@@ -4435,7 +4469,7 @@ function ScopedTaskBoard({ scope, title, close, request = call, goal, resolveRev
         h('button', { type: 'button', className: 'bt-card-mini', disabled: cancelBusy, onClick: () => cancel(pending) }, t('Safely cancel pending request'))) : null,
       h('div', { className: 'bt-board-toolbar' },
         h('div', { className: 'bt-board-views', role: 'group', 'aria-label': t('Board view') },
-          [['status', 'Status'], ['type', 'Type'], ...(releaseSupported ? [['release', 'Release']] : []), ['cycles', 'Cycles'], ['modules', 'Modules'], ['intake', 'Intake'], ['properties', 'Properties'], ...(archivedTasks.length > 0 || canAct ? [['archive', 'Archive']] : []), ['activity', 'Activity'], ...(scope.kind === 'room' && !retired ? [['project', 'Project coordination']] : [])].map(([id, label]) =>
+          [['status', 'Status'], ['type', 'Type'], ...(releaseSupported ? [['release', 'Release']] : []), ['cycles', 'Cycles'], ['modules', 'Modules'], ['intake', 'Intake'], ['properties', 'Properties'], ['states', 'States'], ...(archivedTasks.length > 0 || canAct ? [['archive', 'Archive']] : []), ['activity', 'Activity'], ...(scope.kind === 'room' && !retired ? [['project', 'Project coordination']] : [])].map(([id, label]) =>
             h('button', { key: id, type: 'button', className: 'bt-board-view', 'aria-pressed': view === id, onClick: () => chooseView(id) }, t(label)))),
         view === 'status' ? h('div', { className: 'bt-work-layout-switch', role: 'group', 'aria-label': t('Layout') },
           [['board', 'Board'], ['list', 'List'], ['table', 'Table'], ['calendar', 'Calendar'], ['timeline', 'Timeline']].map(([id, label]) =>
@@ -4551,16 +4585,17 @@ function ScopedTaskBoard({ scope, title, close, request = call, goal, resolveRev
             h('div', { className: 'bt-board-goal-grid' }, legacyTasks.map((task, index) => card(task, index, legacyTasks, 'legacy', 'goal')))) : null,
           view === 'status' && layout === 'board' && (!personal || filtered.some(task => !personalIds.has(task.id) && !task.legacy)) ? h('section', { className: 'bt-board-section', 'aria-label': t('Workflow') },
             personal ? h('div', { className: 'bt-board-section-heading' }, h('h3', null, t('Shared workflow')), h('p', null, t('These statuses reflect the shared task workflow.'))) : null,
-            h(ColumnRail, { label: t('Workflow') }, listed.map(([status, label]) => {
+            h(ColumnRail, { label: t('Workflow') }, listed.map(([status]) => {
               const scheduleOnCreate = !personal && ['waiting', 'ready', 'working'].includes(status)
               const followup = personal || ['reported', 'done', 'unknown'].includes(status)
-              return renderLane('workflow', status, t(label), columns.get(status), { laneLabel: t(label), scheduleOnCreate, followup, noCreate: status === 'cancelled', defaultDraft: status === 'draft', defaultOwner: personal ? 'user' : scope.kind === 'personal' ? scope.id : '', ownerOnly: scope.kind === 'personal' })
+              return renderLane('workflow', status, stateLabel(status), columns.get(status), { laneLabel:stateLabel(status), scheduleOnCreate, followup, noCreate: status === 'cancelled', defaultDraft: status === 'draft', defaultOwner: personal ? 'user' : scope.kind === 'personal' ? scope.id : '', ownerOnly: scope.kind === 'personal' })
             }))) : null,
           view === 'type' ? typeSection() : null,
           view === 'cycles' ? h(PlanningView, { kind:'cycle', items:data.cycles ?? [], tasks:data.tasks, disabled:!canAct, onCreate:value => createPlanning('cycle', value), onOpenTask:id => setSelectedCard({ key, id }) }) : null,
           view === 'modules' ? h(PlanningView, { kind:'module', items:data.modules ?? [], tasks:data.tasks, disabled:!canAct, onCreate:value => createPlanning('module', value), onOpenTask:id => setSelectedCard({ key, id }) }) : null,
           view === 'intake' ? h(IntakeView, { items:data.intake ?? [], actors, disabled:!canAct, onCreate:createIntakeItem, onUpdate:updateIntakeItem, onAccept:acceptIntakeItem }) : null,
           view === 'properties' ? h(PropertiesView, { properties:data.properties ?? [], disabled:!canAct, onCreate:createProperty }) : null,
+          view === 'states' ? h(StatesView, { states:data.states ?? [], disabled:!canAct, onUpdate:updateState }) : null,
           view === 'release' && releaseSupported ? releaseSection() : null,
           view === 'archive' ? archiveSection() : null,
           view === 'activity' ? activitySection() : null,
