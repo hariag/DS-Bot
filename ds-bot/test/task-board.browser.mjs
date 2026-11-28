@@ -214,7 +214,7 @@ async function request(endpoint,payload){
     if(value.type)task.type=value.type;
     if('description' in value)task.description=value.description;
     if('stage' in value)task.stage=value.stage;
-    for(const key of ['priority','startDate','estimate','cycleId','moduleIds'])if(key in value)task[key]=value[key];
+    for(const key of ['priority','startDate','estimate','cycleId','moduleIds','relations'])if(key in value)task[key]=value[key];
    }
    if(type==='submit'||type==='restore')task.status='proposed';
    if(type==='cancel')task.status='cancelled';
@@ -2116,6 +2116,19 @@ async function runBrowserCases() {
   assert.equal(savedView.payload.view.display.estimate,false)
   await page.getByRole('button',{name:/^Views/}).click()
   await page.getByRole('button',{name:'High priority',exact:true}).click()
+
+  // Typed relations: add a Relates to link from the card sidebar.
+  await page.evaluate(()=>{const s=globalThis.fixture;globalThis.initPhase2();s.phase2Tasks.push({id:'T2',title:'Related task',type:'feature',owner:'a',reviewer:'b',acceptance:'Evidence',dependencies:[],revision:1,status:'proposed',comments:[]});s.calls=[];globalThis.renderFixture({kind:'room',id:'g1'},'phase2',true)})
+  await page.locator('article[data-task-id="T1"]').click()
+  const relationDialog=page.getByRole('dialog',{name:'Phase task',exact:true})
+  await relationDialog.getByLabel('Relation',{exact:true}).selectOption('relates_to')
+  await relationDialog.getByLabel('Related work item',{exact:true}).selectOption('T2')
+  await relationDialog.getByRole('button',{name:'Add relation',exact:true}).click()
+  await approveChange(page,relationDialog)
+  await page.waitForFunction(()=>globalThis.fixture.calls.some(call=>call.endpoint==='board-command'&&call.payload.type==='card-details'&&call.payload.value.relations?.[0]?.taskId==='T2'))
+  const relationCommand=await page.evaluate(()=>globalThis.fixture.calls.find(call=>call.endpoint==='board-command'&&call.payload.type==='card-details'&&call.payload.value.relations?.[0]?.taskId==='T2'))
+  assert.deepEqual(relationCommand.payload.value.relations,[{type:'relates_to',taskId:'T2'}])
+  await relationDialog.getByRole('button',{name:'Close card'}).click()
 
   // An unassigned group task item can set its owner and reviewer inline, then
   // submit it without hunting through More actions.

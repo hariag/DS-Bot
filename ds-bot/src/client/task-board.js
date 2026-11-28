@@ -73,6 +73,9 @@ const TASK_PRIORITY_KEYS = new Set(TASK_PRIORITIES.map(([id]) => id))
 const taskPriority = task => TASK_PRIORITY_KEYS.has(task?.priority) ? task.priority : 'none'
 const taskEstimate = task => typeof task?.estimate === 'number' && Number.isFinite(task.estimate) ? task.estimate : null
 const taskStartDate = task => textValue(task?.startDate)
+const RELATION_TYPES = [['relates_to','Relates to'], ['duplicate_of','Duplicate of'], ['blocks','Blocks'], ['blocked_by','Blocked by']]
+const RELATION_LABELS = Object.fromEntries(RELATION_TYPES)
+const relationsOf = task => Array.isArray(task?.relations) ? task.relations.filter(relation => relation && RELATION_LABELS[relation.type] && typeof relation.taskId === 'string') : []
 const taskType = task => TASK_TYPE_KEYS.has(task?.type) ? task.type : 'other'
 const releaseStatusLabel = value => t(RELEASE_STATUS_LABELS[value] ?? 'Unknown')
 const releasePosition = release => typeof release?.position === 'string' ? release.position : ''
@@ -1958,6 +1961,40 @@ function TaskItemLink({ item, actors, onOpen }) {
       item.progress.summary, !item.blocked && !item.stale ? ' · ' + t('Next action') + ' · ' + item.progress.next : '') : null)
 }
 
+function RelationsBlock({ task, tasks, editable, disabled, onSave, onOpen }) {
+  const current = relationsOf(task)
+  const [type, setType] = useState('relates_to')
+  const [target, setTarget] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const candidates = (Array.isArray(tasks) ? tasks : []).filter(item => item && item.id !== task.id && !item.legacy && !item.shared && typeof item.id === 'string')
+  const save = async next => {
+    if (busy || disabled) return
+    setBusy(true); setError('')
+    try {
+      const result = await onSave(task, { relations:next })
+      if (result !== 'committed' && result !== 'cancelled') setError(t('The relations could not be saved.'))
+    } catch { setError(t('The relations could not be saved.')) }
+    finally { setBusy(false) }
+  }
+  if (!current.length && !editable) return null
+  return h(SideSection, { title:t('Relations') },
+    current.length ? h('div', { className:'bt-card-relations' }, current.map(relation => {
+      const related = candidates.find(item => item.id === relation.taskId)
+      return h('div', { key:relation.type + ':' + relation.taskId, className:'bt-card-relation' },
+        h('span', { className:'bt-board-chip' }, t(RELATION_LABELS[relation.type])),
+        related ? h('button', { type:'button', className:'bt-work-link', onClick:() => onOpen?.(related.id) }, textValue(related.title) || related.id) : h('span', null, relation.taskId),
+        editable ? h('button', { type:'button', className:'bt-card-mini', disabled:disabled || busy, onClick:() => void save(current.filter(item => !(item.type === relation.type && item.taskId === relation.taskId))) }, t('Remove')) : null)
+    })) : h('p', { className:'bt-card-muted' }, t('No relations yet.')),
+    editable ? h('div', { className:'bt-card-form' },
+      h('label', { className:'bt-field' }, h('span', null, t('Relation')), h('select', { value:type, disabled:disabled || busy, 'aria-label':t('Relation'), onChange:event => setType(event.target.value) },
+        RELATION_TYPES.map(([id,label]) => h('option', { key:id, value:id }, t(label))))),
+      h('label', { className:'bt-field' }, h('span', null, t('Related work item')), h('select', { value:target, disabled:disabled || busy, 'aria-label':t('Related work item'), onChange:event => setTarget(event.target.value) },
+        h('option', { value:'' }, t('Choose a work item')), candidates.map(item => h('option', { key:item.id, value:item.id }, textValue(item.title) || item.id)))),
+      h('button', { type:'button', className:'bt-btn bt-btn-ghost', disabled:disabled || busy || !target, onClick:() => { const id = target; setTarget(''); void save([...current, { type, taskId:id }]) } }, t('Add relation'))) : null,
+    error ? h('p', { className:'bt-form-error', role:'alert' }, error) : null)
+}
+
 function RelatedTasks({ task, tasks, actors, onOpen, onCreateItem, onMove }) {
   const [destination, setDestination] = useState('')
   const parent = task.parentTaskId && tasks.find(item => item.id === task.parentTaskId)
@@ -2408,6 +2445,7 @@ function TaskCardDialog({ scope, task, tasks, cycles = [], modules = [], command
           h(DueEditor, { task, editable: canDetails, disabled: uncertain || busy, legacy, onSave: detailsSave }),
           h(LabelsEditor, { task, editable: canDetails, disabled: uncertain || busy, onSave: detailsSave }),
           h(DependenciesBlock, { task, tasks }),
+          h(RelationsBlock, { task, tasks, editable:canDetails, disabled:uncertain || busy, onSave:detailsSave, onOpen:onOpenRelated }),
           h(FactsBlock, { task }),
           h('div', { className: 'bt-card-side-block' }, h(ShareTask, { task, commands, targets, disabled: uncertain || busy, onCommand })),
           !canEdit && !canDetails && !canComment && !canUpload && !canShare && !canUnshare && !canMove && !canSchedule && !canGoalEdit && !canHistoryTitle && !canRecover
@@ -4942,6 +4980,8 @@ export const TASK_BOARD_CSS = `
 .bt-work-timeline-bar{position:absolute;top:2px;bottom:2px;border-radius:3px;background:var(--bt-accent);opacity:.75}
 .bt-card-modules{display:flex;flex-wrap:wrap;gap:4px 10px;max-height:120px;overflow:auto}
 .bt-card-modules label{display:inline-flex;align-items:center;gap:4px;font-size:12px}
+.bt-card-relations{display:flex;flex-direction:column;gap:4px;margin-bottom:6px}
+.bt-card-relation{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12px}
 .bt-planning-form{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;align-items:end;padding:10px;border:.5px solid var(--bt-line);border-radius:10px;background:var(--bt-card);margin-bottom:10px}
 .bt-planning-form .bt-card-editor-actions{grid-column:1/-1}
 .bt-planning-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,260px),1fr));gap:10px}

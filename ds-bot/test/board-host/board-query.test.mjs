@@ -20,6 +20,15 @@ test('a Bot sees its own personal items and both execution and review tasks from
   assert.deepEqual(view.capabilities.commands, {})
 })
 
+test('typed relations are filtered to visible work items', () => {
+  const scoped = [
+    { id:'a1', revision:1, title:'Group A', status:'working', owner:'one', reviewer:'two', scope:'room:a', dependencies:[], relations:[{type:'relates_to',taskId:'a2'},{type:'blocks',taskId:'private'}] },
+    { id:'a2', revision:1, title:'Review', status:'reported', owner:'two', reviewer:'one', scope:'room:a', dependencies:[], relations:[] },
+  ]
+  const view = boardList({ scope:{ kind:'room', id:'a' }, principal:{ kind:'user' }, rooms, bots, tasks:scoped })
+  assert.deepEqual(view.tasks[0].relations, [{type:'relates_to',taskId:'a2'}])
+})
+
 test('priority, start date and estimate project with defaults for old cards', () => {
   const scoped = [
     { id:'a1', revision:1, title:'Group A', status:'working', owner:'one', reviewer:'two', scope:'room:a', dependencies:[], priority:'high', startDate:'2028-02-01', estimate:5 },

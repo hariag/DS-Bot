@@ -1265,6 +1265,18 @@ test('cycles and modules are scoped, revision-bound objects assignable to cards'
   assert.throws(() => store.createBoardObject({ operationId:'cycle-bad', actor:'user', kind:'cycle', object:{ id:'cycle-2', scope:'personal:user', name:'Bad', startDate:'2028-02-02' } }), /invalid cycle dates/)
 })
 
+test('typed relations validate and persist on a card', t => {
+  const { store } = fixture(t); create(store, 'card'); create(store, 'other')
+  const linked = command(store, 'card', 'card-details', 'user', { relations:[{type:'relates_to',taskId:'other'},{type:'blocks',taskId:'other'}] })
+  assert.deepEqual(linked.relations, [{type:'relates_to',taskId:'other'},{type:'blocks',taskId:'other'}])
+  assert.equal(store.get('card').relations.length, 2)
+  for (const relations of [[{type:'unknown',taskId:'other'}],[{type:'relates_to',taskId:'card'}],[{type:'relates_to',taskId:'other'},{type:'relates_to',taskId:'other'}],[{type:'relates_to',taskId:''}]]) {
+    assert.throws(() => command(store, 'card', 'card-details', 'user', { relations }, 'bad-relation-' + Math.random()), /invalid card details/)
+  }
+  const cleared = command(store, 'card', 'card-details', 'user', { relations:[] }, 'clear-relations')
+  assert.deepEqual(cleared.relations, [])
+})
+
 test('saved views are scoped, revision-bound configuration objects', t => {
   const { store } = fixture(t)
   const view = store.createView({ operationId:'view-create', actor:'user', view:{ id:'view-1', scope:'personal:user', name:'Urgent', layout:'list', groupBy:'priority', order:'priority', filters:{ priority:'urgent' }, display:{ estimate:false } } })
