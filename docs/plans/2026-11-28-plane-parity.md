@@ -171,3 +171,10 @@ DS-Bot 的 `scope` 只有 `room` 与 `personal`，没有 Plane 的 workspace/pro
 - API：`board-intake-list/create/update`。
 - Intake 视图可新建请求；Pending 项选择 owner/reviewer 后 **Accept** 生成 draft 卡片并标记 accepted，也可 Decline/Snooze/Duplicate。
 - 验证：task-store 76 tests passed；浏览器 fixture 443 assertions，0 failed。
+
+### 2026-11-29：Phase 4 Subscribers + 批量日期/标签
+
+- task body 新增 `subscribers`：最多 50 个去重 actor id，card-details 校验，board-list 投影。
+- 卡片侧栏 Subscribers 区可订阅/取消订阅。
+- 批量选择新增 Label 追加与 Due date 设置；日期设置走确认层和逐卡 revision。
+- 验证：task-store 77 tests passed；浏览器 fixture 443 assertions，0 failed。

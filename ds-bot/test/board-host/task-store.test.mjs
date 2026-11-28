@@ -1277,6 +1277,14 @@ test('typed relations validate and persist on a card', t => {
   assert.deepEqual(cleared.relations, [])
 })
 
+test('card subscribers are unique, bounded actor ids', t => {
+  const { store } = fixture(t); create(store, 'card')
+  const subscribed = command(store, 'card', 'card-details', 'user', { subscribers:['owner','reviewer'] })
+  assert.deepEqual(subscribed.subscribers, ['owner','reviewer'])
+  assert.throws(() => command(store, 'card', 'card-details', 'user', { subscribers:['same','same'] }, 'bad-subs'), /invalid card details/)
+  assert.throws(() => command(store, 'card', 'card-details', 'user', { subscribers:[''] }, 'empty-sub'), /invalid card details/)
+})
+
 test('intake items are scoped, revision-bound triage records', t => {
   const { store } = fixture(t)
   const item = store.createIntake({ operationId:'intake-create', actor:'user', item:{ id:'intake-1', scope:'personal:user', title:'Customer request', description:'SSO', source:'Email' } })

@@ -293,6 +293,7 @@ export function createBoardApi({ store, roster, assertWritable, images, goalImag
       if (request.cycleId !== undefined && request.cycleId !== null && !board.cycles.some(cycle => cycle.id === request.cycleId)) throw fail('Cycle is unavailable')
       if (request.moduleIds !== undefined && (!Array.isArray(request.moduleIds) || request.moduleIds.some(id => !board.modules.some(module => module.id === id)))) throw fail('Module is unavailable')
       if (request.relations !== undefined && (!Array.isArray(request.relations) || request.relations.some(relation => relation?.taskId === request.taskId || !board.tasks.some(item => item.id === relation?.taskId)))) throw fail('Related task is unavailable')
+      if (request.subscribers !== undefined && (!Array.isArray(request.subscribers) || request.subscribers.some(id => !board.capabilities.actors.some(actor => actor.id === id)))) throw fail('Subscriber is unavailable')
       const candidate = { scope:`${scope.kind}:${scope.id}`, owner:request.owner, reviewer:request.reviewer }
       const dependencyGrants = bindingsFor(scope, principal, candidate, request.dependencies)
       return store.create({ operationId: request.operationId, actor: 'user', task: {
@@ -309,6 +310,7 @@ export function createBoardApi({ store, roster, assertWritable, images, goalImag
         ...(request.cycleId !== undefined ? {cycleId:request.cycleId} : {}),
         ...(request.moduleIds !== undefined ? {moduleIds:request.moduleIds} : {}),
         ...(request.relations !== undefined ? {relations:request.relations} : {}),
+        ...(request.subscribers !== undefined ? {subscribers:request.subscribers} : {}),
         ...(request.labels !== undefined ? {labels:request.labels} : {}),
         ...(request.checklist !== undefined ? {checklist:request.checklist} : {}),
         ...(request.type !== undefined ? {type:request.type} : {}),
@@ -356,6 +358,7 @@ export function createBoardApi({ store, roster, assertWritable, images, goalImag
           if (Object.hasOwn(value, 'cycleId') && value.cycleId !== null && !board.cycles.some(cycle => cycle.id === value.cycleId)) throw fail('Cycle is unavailable')
           if (Object.hasOwn(value, 'moduleIds') && (!Array.isArray(value.moduleIds) || value.moduleIds.some(id => !board.modules.some(module => module.id === id)))) throw fail('Module is unavailable')
           if (Object.hasOwn(value, 'relations') && (!Array.isArray(value.relations) || value.relations.some(relation => relation?.taskId === task.id || !board.tasks.some(item => item.id === relation?.taskId)))) throw fail('Related task is unavailable')
+          if (Object.hasOwn(value, 'subscribers') && (!Array.isArray(value.subscribers) || value.subscribers.some(id => !board.capabilities.actors.some(actor => actor.id === id)))) throw fail('Subscriber is unavailable')
           assertTaskDefinitionEdit(task, value)
         }
         if (input.type === 'card-details' && (
