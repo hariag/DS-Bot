@@ -2,6 +2,7 @@
 
 - 日期：2026-11-28
 - 状态：调研完成，Phase 1 开始
+- 发布说明：[2026-11-29-plane-parity.md](../releases/2026-11-29-plane-parity.md)
 - 目标：DS-Bot 任务面板在“工作项管理 + 规划 + 视图”层面完整对标 Plane；不把 Plane 的 Wiki/Pages、AI、计费、集成市场等平台能力混入本次范围。
 - 依据：
   - [Plane Core concepts](https://docs.plane.so/introduction/core-concepts)

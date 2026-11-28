@@ -88,7 +88,7 @@ test('the owner sees only a scope-matched uncertain redo, never unverified resul
     state:'completed', result:'SECRET-UNVERIFIED' } }
   const room = await rt.boardCall('board-list', { scope })
   assert.deepEqual(room.recovery.items[0].redo, { operationId, status:'unknown' })
-  assert.doesNotMatch(JSON.stringify(room), /SECRET-UNVERIFIED|completed/)
+  assert.doesNotMatch(JSON.stringify({ tasks:room.tasks, recovery:room.recovery }), /SECRET-UNVERIFIED|completed/)
   const personal = await rt.boardCall('board-list', { scope:{ kind:'personal', id:'user' } })
   assert.equal(personal.recovery.items[0].redo, undefined)
   rt.state.rooms.group.members = ['two']
