@@ -18789,6 +18789,23 @@ var ZH = {
   "Fri": "周五",
   "Sat": "周六",
   "Sun": "周日",
+  "Cycles": "周期",
+  "Modules": "模块",
+  "New cycle": "新建周期",
+  "New module": "新建模块",
+  "Time-boxed work periods.": "按时间盒组织的工作周期。",
+  "Group work by feature or area.": "按功能或领域分组工作。",
+  "Planning": "规划",
+  "Cycle": "周期",
+  "No cycle": "不放入周期",
+  "Dates not set": "未设置日期",
+  "No cycles yet.": "暂无周期。",
+  "No modules yet.": "暂无模块。",
+  "End date": "结束日期",
+  "Target date": "目标日期",
+  "work items": "个工作项",
+  "The {kind} could not be created.": "{kind}创建失败。",
+  "The planning fields could not be saved.": "规划字段保存失败。",
   "Labels": "标签",
   "Labels, one per line": "标签，每行一个",
   "Checklist": "清单",
@@ -70653,6 +70670,76 @@ function PriorityBlock({ task, editable, disabled, onSave }) {
     error ? (0, import_react82.createElement)("p", { className: "bt-form-error", role: "alert" }, error) : null
   );
 }
+function PlanningBlock({ task, cycles = [], modules = [], editable, disabled, onSave }) {
+  const [cycleId, setCycleId] = (0, import_react82.useState)(() => textValue(task.cycleId));
+  const [moduleIds, setModuleIds] = (0, import_react82.useState)(() => Array.isArray(task.moduleIds) ? task.moduleIds : []);
+  const [busy, setBusy] = (0, import_react82.useState)(false);
+  const [error, setError] = (0, import_react82.useState)("");
+  (0, import_react82.useEffect)(() => {
+    setCycleId(textValue(task.cycleId));
+    setModuleIds(Array.isArray(task.moduleIds) ? task.moduleIds : []);
+    setError("");
+  }, [task.cycleId, task.moduleIds]);
+  if (!cycles.length && !modules.length) return null;
+  if (!editable) return (0, import_react82.createElement)(
+    SideSection,
+    { title: t("Planning") },
+    (0, import_react82.createElement)(
+      "div",
+      { className: "bt-card-facts" },
+      (0, import_react82.createElement)(Fact, { label: t("Cycle"), value: textValue(cycles.find((cycle) => cycle.id === task.cycleId)?.name) || t("None") }),
+      (0, import_react82.createElement)(Fact, { label: t("Modules"), value: modules.filter((module2) => (task.moduleIds ?? []).includes(module2.id)).map((module2) => textValue(module2.name) || module2.id).join(", ") || t("None") })
+    )
+  );
+  const save = async (patch) => {
+    if (busy || disabled) return;
+    setBusy(true);
+    setError("");
+    try {
+      const result = await onSave(task, patch);
+      if (result !== "committed" && result !== "cancelled") setError(t("The planning fields could not be saved."));
+    } catch {
+      setError(t("The planning fields could not be saved."));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (0, import_react82.createElement)(
+    SideSection,
+    { title: t("Planning") },
+    cycles.length ? (0, import_react82.createElement)(
+      "label",
+      { className: "bt-field" },
+      (0, import_react82.createElement)("span", null, t("Cycle")),
+      (0, import_react82.createElement)(
+        "select",
+        { value: cycleId, disabled: disabled || busy, "aria-label": t("Cycle"), onChange: (event) => {
+          const next = event.target.value;
+          setCycleId(next);
+          void save({ cycleId: next || null });
+        } },
+        (0, import_react82.createElement)("option", { value: "" }, t("No cycle")),
+        cycles.map((cycle) => (0, import_react82.createElement)("option", { key: cycle.id, value: cycle.id }, textValue(cycle.name) || cycle.id))
+      )
+    ) : null,
+    modules.length ? (0, import_react82.createElement)(
+      "div",
+      { className: "bt-field" },
+      (0, import_react82.createElement)("span", null, t("Modules")),
+      (0, import_react82.createElement)("div", { className: "bt-card-modules" }, modules.map((module2) => (0, import_react82.createElement)(
+        "label",
+        { key: module2.id },
+        (0, import_react82.createElement)("input", { type: "checkbox", checked: moduleIds.includes(module2.id), disabled: disabled || busy, onChange: (event) => {
+          const next = event.target.checked ? [...moduleIds, module2.id] : moduleIds.filter((id) => id !== module2.id);
+          setModuleIds(next);
+          void save({ moduleIds: next });
+        } }),
+        (0, import_react82.createElement)("span", null, textValue(module2.name) || module2.id)
+      )))
+    ) : null,
+    error ? (0, import_react82.createElement)("p", { className: "bt-form-error", role: "alert" }, error) : null
+  );
+}
 function EstimateBlock({ task, editable, disabled, onSave }) {
   const [value, setValue] = (0, import_react82.useState)(() => taskEstimate(task) === null ? "" : String(taskEstimate(task)));
   const [busy, setBusy] = (0, import_react82.useState)(false);
@@ -71273,7 +71360,76 @@ function RecoverTask({ task, targets, disabled, onCommand }) {
     )
   );
 }
-function TaskCardDialog({ scope, task, tasks, commands, actors, targets, retired, recoveryTargets, uploadEnabled, uncertain, onCommand, onUpload, request, onClose, onOpenRelated, onCreateItem, focusReturn, boardRef, pending, busy, error, onCheck, onCancel, cancelBusy, onDuplicate }) {
+function PlanningView({ kind, items, tasks, disabled, onCreate, onOpenTask }) {
+  const cycles = kind === "cycle";
+  const [adding, setAdding] = (0, import_react82.useState)(false);
+  const [name, setName] = (0, import_react82.useState)("");
+  const [status, setStatus] = (0, import_react82.useState)(cycles ? "draft" : "backlog");
+  const [startDate, setStartDate] = (0, import_react82.useState)("");
+  const [endDate, setEndDate] = (0, import_react82.useState)("");
+  const [busy, setBusy] = (0, import_react82.useState)(false);
+  const [error, setError] = (0, import_react82.useState)("");
+  const statuses = cycles ? [["draft", "Draft"], ["upcoming", "Upcoming"], ["active", "Active"], ["completed", "Completed"]] : [["backlog", "Backlog"], ["planned", "Planned"], ["in-progress", "In progress"], ["paused", "Paused"], ["completed", "Completed"], ["cancelled", "Cancelled"]];
+  const submit = async (event) => {
+    event.preventDefault();
+    if (busy || !name.trim()) return;
+    setBusy(true);
+    setError("");
+    try {
+      const result = await onCreate({ name: name.trim(), status, ...startDate && endDate ? { startDate, endDate } : {} });
+      if (result === false) setError(t("The {kind} could not be created.", { kind: t(cycles ? "cycle" : "module") }));
+      else {
+        setName("");
+        setStartDate("");
+        setEndDate("");
+        setAdding(false);
+      }
+    } catch {
+      setError(t("The {kind} could not be created.", { kind: t(cycles ? "cycle" : "module") }));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (0, import_react82.createElement)(
+    "section",
+    { className: "bt-board-section", "aria-label": t(cycles ? "Cycles" : "Modules") },
+    (0, import_react82.createElement)(
+      "div",
+      { className: "bt-board-section-heading bt-board-section-heading-row" },
+      (0, import_react82.createElement)("div", null, (0, import_react82.createElement)("h3", null, t(cycles ? "Cycles" : "Modules")), (0, import_react82.createElement)("p", null, t(cycles ? "Time-boxed work periods." : "Group work by feature or area."))),
+      (0, import_react82.createElement)("button", { type: "button", className: "bt-btn bt-btn-ghost", disabled, onClick: () => setAdding((value) => !value) }, (0, import_react82.createElement)(PlusIcon), t(cycles ? "New cycle" : "New module"))
+    ),
+    adding ? (0, import_react82.createElement)(
+      "form",
+      { className: "bt-planning-form", onSubmit: submit },
+      (0, import_react82.createElement)("label", { className: "bt-field" }, (0, import_react82.createElement)("span", null, t("Title")), (0, import_react82.createElement)("input", { value: name, disabled: busy, maxLength: 200, "aria-label": t("Title"), onChange: (event) => setName(event.target.value) })),
+      (0, import_react82.createElement)("label", { className: "bt-field" }, (0, import_react82.createElement)("span", null, t("Status")), (0, import_react82.createElement)(
+        "select",
+        { value: status, disabled: busy, "aria-label": t("Status"), onChange: (event) => setStatus(event.target.value) },
+        statuses.map(([id, label]) => (0, import_react82.createElement)("option", { key: id, value: id }, t(label)))
+      )),
+      (0, import_react82.createElement)("label", { className: "bt-field" }, (0, import_react82.createElement)("span", null, t("Start date")), (0, import_react82.createElement)("input", { type: "date", value: startDate, disabled: busy, "aria-label": t("Start date"), onChange: (event) => setStartDate(event.target.value) })),
+      (0, import_react82.createElement)("label", { className: "bt-field" }, (0, import_react82.createElement)("span", null, t(cycles ? "End date" : "Target date")), (0, import_react82.createElement)("input", { type: "date", value: endDate, disabled: busy, "aria-label": t(cycles ? "End date" : "Target date"), onChange: (event) => setEndDate(event.target.value) })),
+      (0, import_react82.createElement)(
+        "div",
+        { className: "bt-card-editor-actions" },
+        (0, import_react82.createElement)("button", { type: "button", className: "bt-btn bt-btn-ghost", disabled: busy, onClick: () => setAdding(false) }, t("Cancel")),
+        (0, import_react82.createElement)("button", { type: "submit", className: "bt-btn bt-btn-primary", disabled: busy || !name.trim() }, t("Create"))
+      ),
+      error ? (0, import_react82.createElement)("p", { className: "bt-form-error", role: "alert" }, error) : null
+    ) : null,
+    items.length ? (0, import_react82.createElement)("div", { className: "bt-planning-grid" }, items.map((item) => (0, import_react82.createElement)(
+      "article",
+      { key: item.id, className: "bt-planning-card" },
+      (0, import_react82.createElement)("header", null, (0, import_react82.createElement)("strong", null, textValue(item.name) || item.id), (0, import_react82.createElement)("span", { className: "bt-work-status" }, t((cycles ? { draft: "Draft", upcoming: "Upcoming", active: "Active", completed: "Completed" } : { backlog: "Backlog", planned: "Planned", "in-progress": "In progress", paused: "Paused", completed: "Completed", cancelled: "Cancelled" })[item.status] ?? item.status))),
+      item.description ? (0, import_react82.createElement)("p", null, item.description) : null,
+      (0, import_react82.createElement)("p", { className: "bt-card-muted" }, item.startDate && item.endDate ? `${item.startDate} → ${item.endDate}` : t("Dates not set")),
+      (0, import_react82.createElement)("div", { className: "bt-planning-progress" }, (0, import_react82.createElement)("span", null, `${item.doneCount ?? 0}/${item.itemCount ?? 0}`), (0, import_react82.createElement)("span", null, t("work items"))),
+      item.itemCount ? (0, import_react82.createElement)("div", { className: "bt-planning-tasks" }, tasks.filter((task) => cycles ? task.cycleId === item.id : (task.moduleIds ?? []).includes(item.id)).slice(0, 6).map((task) => (0, import_react82.createElement)("button", { key: task.id, type: "button", onClick: () => onOpenTask?.(task.id) }, textValue(task.title) || task.id))) : null
+    ))) : (0, import_react82.createElement)("p", { className: "bt-card-muted" }, t(cycles ? "No cycles yet." : "No modules yet."))
+  );
+}
+function TaskCardDialog({ scope, task, tasks, cycles = [], modules = [], commands, actors, targets, retired, recoveryTargets, uploadEnabled, uncertain, onCommand, onUpload, request, onClose, onOpenRelated, onCreateItem, focusReturn, boardRef, pending, busy, error, onCheck, onCancel, cancelBusy, onDuplicate }) {
   const modal = (0, import_react82.useRef)(null);
   const lightboxRef = (0, import_react82.useRef)(null);
   const confirmationRef = (0, import_react82.useRef)(null);
@@ -71587,6 +71743,7 @@ function TaskCardDialog({ scope, task, tasks, commands, actors, targets, retired
           !legacy ? (0, import_react82.createElement)(PriorityBlock, { task, editable: canDetails, disabled: uncertain || busy, onSave: detailsSave }) : null,
           !legacy ? (0, import_react82.createElement)(EstimateBlock, { task, editable: canDetails, disabled: uncertain || busy, onSave: detailsSave }) : null,
           !legacy ? (0, import_react82.createElement)(StartDateEditor, { task, editable: canDetails, disabled: uncertain || busy, onSave: detailsSave }) : null,
+          !legacy ? (0, import_react82.createElement)(PlanningBlock, { task, cycles, modules, editable: canDetails, disabled: uncertain || busy, onSave: detailsSave }) : null,
           (0, import_react82.createElement)(DueEditor, { task, editable: canDetails, disabled: uncertain || busy, legacy, onSave: detailsSave }),
           (0, import_react82.createElement)(LabelsEditor, { task, editable: canDetails, disabled: uncertain || busy, onSave: detailsSave }),
           (0, import_react82.createElement)(DependenciesBlock, { task, tasks }),
@@ -72988,6 +73145,13 @@ function ScopedTaskBoard({ scope, title, close, request = call, goal, resolveRev
     if (!window.crypto?.randomUUID) return Promise.resolve(void 0);
     return run2({ id: window.crypto.randomUUID() }, { type: "create" }, createFor?.parentTaskId ? { ...value, parentTaskId: createFor.parentTaskId } : value);
   };
+  const createPlanning = (kind, value) => {
+    if (!window.crypto?.randomUUID) return Promise.resolve(false);
+    return request(`board-${kind}-create`, { scope, operationId: window.crypto.randomUUID(), [kind]: { id: `${kind}-${window.crypto.randomUUID()}`, ...value } }).then(async () => {
+      await load(generation.current, true);
+      return true;
+    }).catch(() => false);
+  };
   const bulkArchive = async () => {
     const ids = [...selectedIds];
     if (!ids.length || bulkBusy || !window.crypto?.randomUUID) return;
@@ -74138,7 +74302,7 @@ function ScopedTaskBoard({ scope, title, close, request = call, goal, resolveRev
         (0, import_react82.createElement)(
           "div",
           { className: "bt-board-views", role: "group", "aria-label": t("Board view") },
-          [["status", "Status"], ["type", "Type"], ...releaseSupported ? [["release", "Release"]] : [], ...archivedTasks.length > 0 || canAct ? [["archive", "Archive"]] : [], ["activity", "Activity"], ...scope.kind === "room" && !retired ? [["project", "Project coordination"]] : []].map(([id, label]) => (0, import_react82.createElement)("button", { key: id, type: "button", className: "bt-board-view", "aria-pressed": view === id, onClick: () => chooseView(id) }, t(label)))
+          [["status", "Status"], ["type", "Type"], ...releaseSupported ? [["release", "Release"]] : [], ["cycles", "Cycles"], ["modules", "Modules"], ...archivedTasks.length > 0 || canAct ? [["archive", "Archive"]] : [], ["activity", "Activity"], ...scope.kind === "room" && !retired ? [["project", "Project coordination"]] : []].map(([id, label]) => (0, import_react82.createElement)("button", { key: id, type: "button", className: "bt-board-view", "aria-pressed": view === id, onClick: () => chooseView(id) }, t(label)))
         ),
         view === "status" ? (0, import_react82.createElement)(
           "div",
@@ -74388,6 +74552,8 @@ function ScopedTaskBoard({ scope, title, close, request = call, goal, resolveRev
           }))
         ) : null,
         view === "type" ? typeSection() : null,
+        view === "cycles" ? (0, import_react82.createElement)(PlanningView, { kind: "cycle", items: data.cycles ?? [], tasks: data.tasks, disabled: !canAct, onCreate: (value) => createPlanning("cycle", value), onOpenTask: (id) => setSelectedCard({ key, id }) }) : null,
+        view === "modules" ? (0, import_react82.createElement)(PlanningView, { kind: "module", items: data.modules ?? [], tasks: data.tasks, disabled: !canAct, onCreate: (value) => createPlanning("module", value), onOpenTask: (id) => setSelectedCard({ key, id }) }) : null,
         view === "release" && releaseSupported ? releaseSection() : null,
         view === "archive" ? archiveSection() : null,
         view === "activity" ? activitySection() : null,
@@ -74406,6 +74572,8 @@ function ScopedTaskBoard({ scope, title, close, request = call, goal, resolveRev
           scope,
           task: selected,
           tasks: data.tasks,
+          cycles: data.cycles ?? [],
+          modules: data.modules ?? [],
           commands: commandsFor(selected),
           actors: data.capabilities?.actors,
           targets: data.capabilities?.shareTargets?.[selected.id],
@@ -75184,6 +75352,17 @@ var TASK_BOARD_CSS = `
 .bt-work-timeline-row{display:grid;grid-template-columns:minmax(120px,26%) 1fr;align-items:center;gap:8px;padding:4px 0;border-top:.5px solid var(--bt-line)}
 .bt-work-timeline-track{position:relative;height:16px;border-radius:4px;background:var(--bt-hover)}
 .bt-work-timeline-bar{position:absolute;top:2px;bottom:2px;border-radius:3px;background:var(--bt-accent);opacity:.75}
+.bt-card-modules{display:flex;flex-wrap:wrap;gap:4px 10px;max-height:120px;overflow:auto}
+.bt-card-modules label{display:inline-flex;align-items:center;gap:4px;font-size:12px}
+.bt-planning-form{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;align-items:end;padding:10px;border:.5px solid var(--bt-line);border-radius:10px;background:var(--bt-card);margin-bottom:10px}
+.bt-planning-form .bt-card-editor-actions{grid-column:1/-1}
+.bt-planning-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,260px),1fr));gap:10px}
+.bt-planning-card{display:flex;flex-direction:column;gap:5px;padding:10px;border:.5px solid var(--bt-line);border-radius:10px;background:var(--bt-card)}
+.bt-planning-card header{display:flex;align-items:center;justify-content:space-between;gap:6px}
+.bt-planning-card p{margin:0;font-size:12px;line-height:17px;color:var(--bt-ink-2)}
+.bt-planning-progress{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--bt-ink-2)}
+.bt-planning-tasks{display:flex;flex-wrap:wrap;gap:4px}
+.bt-planning-tasks button{padding:2px 6px;border:1px solid var(--bt-line);border-radius:5px;background:var(--bt-sidebar);color:var(--bt-ink-2);font:inherit;font-size:11px;cursor:pointer}
 
 `;
 

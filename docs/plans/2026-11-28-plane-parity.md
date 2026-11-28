@@ -128,3 +128,11 @@ DS-Bot 的 `scope` 只有 `room` 与 `personal`，没有 Plane 的 workspace/pro
 - List 支持 Group by（status/priority/assignee/type/none）与 Order by（manual/due/priority/title）；Table 显示 Title/Status/Priority/Owner/Start/Due/Estimate；Calendar 按 due date 月视图；Timeline 按 start/due 日期绘制条带。
 - 布局均为只读展示，点击行/卡片继续打开原卡片编辑器；不改变看板命令、权限和拖拽语义。
 - 验证：浏览器 fixture 436 assertions，0 failed。
+
+### 2026-11-29：Phase 2 Cycles / Modules 基础
+
+- SQLite schema v7 新增 `board_objects(kind,id,revision,body)`；v5/v6 数据库原地迁移，旧任务不变。
+- 新增 Cycles：名称、描述、起止日期、状态（draft/upcoming/active/completed）；Modules：名称、描述、状态、lead、members、起止/目标日期。
+- `board-cycle-list/create/update`、`board-module-list/create/update`；创建/更新走 operationId + revision。
+- 卡片新增 `cycleId`、`moduleIds`；卡片侧栏 Planning 区可设置 Cycle/Modules；Cycles/Modules 视图可创建并查看进度。
+- 验证：task-store/board-query/board-api host tests 106 passed；浏览器 fixture 438 assertions，0 failed。

@@ -84,6 +84,7 @@ const schema = [
   { type:'table', name:'actions', tbl_name:'actions', sql:'CREATE TABLE actions (id TEXT PRIMARY KEY, task_id TEXT NOT NULL, revision INTEGER NOT NULL, kind TEXT NOT NULL, actor TEXT NOT NULL, state TEXT NOT NULL, receipt TEXT, FOREIGN KEY(task_id) REFERENCES tasks(id))' },
   { type:'table', name:'admission_decisions', tbl_name:'admission_decisions', sql:'CREATE TABLE admission_decisions (operation_id TEXT PRIMARY KEY, action_id TEXT NOT NULL, admission_id TEXT, actor TEXT NOT NULL, task_revision INTEGER NOT NULL, previous_state TEXT NOT NULL, outcome TEXT NOT NULL, reason TEXT NOT NULL, created_at TEXT NOT NULL, FOREIGN KEY(action_id) REFERENCES actions(id))' },
   { type:'table', name:'admission_intents', tbl_name:'admission_intents', sql:'CREATE TABLE admission_intents (action_id TEXT PRIMARY KEY, admission_id TEXT NOT NULL UNIQUE, message_id TEXT NOT NULL UNIQUE, target_bot_id TEXT NOT NULL, target_session_id TEXT NOT NULL, task_revision INTEGER NOT NULL, action_revision INTEGER NOT NULL, payload_hash TEXT NOT NULL, payload TEXT NOT NULL, FOREIGN KEY(action_id) REFERENCES actions(id))' },
+  { type:'table', name:'board_objects', tbl_name:'board_objects', sql:'CREATE TABLE board_objects (kind TEXT NOT NULL, id TEXT NOT NULL, revision INTEGER NOT NULL, body TEXT NOT NULL, PRIMARY KEY(kind,id))' },
   { type:'table', name:'board_requests', tbl_name:'board_requests', sql:'CREATE TABLE board_requests (operation_id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, task_id TEXT NOT NULL, status TEXT NOT NULL, result TEXT, message TEXT)' },
   { type:'table', name:'events', tbl_name:'events', sql:'CREATE TABLE events (operation_id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, task_id TEXT NOT NULL, result TEXT NOT NULL, FOREIGN KEY(task_id) REFERENCES tasks(id))' },
   { type:'table', name:'history', tbl_name:'history', sql:'CREATE TABLE history (sequence INTEGER PRIMARY KEY, operation_id TEXT NOT NULL, actor TEXT NOT NULL, task_id TEXT NOT NULL, before TEXT, after TEXT NOT NULL)' },
@@ -133,6 +134,9 @@ const sameCardLane = (left, right) => left.scope === right.scope && cardLane(lef
 const TASK_TYPE_SET = new Set(TASK_TYPES)
 const validTaskType = value => typeof value === 'string' && TASK_TYPE_SET.has(value)
 const TASK_PRIORITIES = ['urgent', 'high', 'medium', 'low', 'none']
+const CYCLE_STATUSES = new Set(['draft', 'upcoming', 'active', 'completed'])
+const MODULE_STATUSES = new Set(['backlog', 'planned', 'in-progress', 'paused', 'completed', 'cancelled'])
+const BOARD_OBJECT_KINDS = new Set(['cycle', 'module'])
 const TASK_PRIORITY_SET = new Set(TASK_PRIORITIES)
 const validPriority = value => typeof value === 'string' && TASK_PRIORITY_SET.has(value)
 const validEstimate = value => value === null || (typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1000)
@@ -149,7 +153,7 @@ const dueDateIsValid = value => {
   return match[4] === undefined || (Number(match[4]) <= 23 && Number(match[5]) <= 59)
 }
 const applyCardDetails = (target, value) => {
-  keysOnly(value, ['description', 'stage', 'dueDate', 'dueComplete', 'labels', 'checklist', 'coverImageId', 'type', 'priority', 'startDate', 'estimate', ...taskDefinitionFields])
+  keysOnly(value, ['description', 'stage', 'dueDate', 'dueComplete', 'labels', 'checklist', 'coverImageId', 'type', 'priority', 'startDate', 'estimate', 'cycleId', 'moduleIds', ...taskDefinitionFields])
   for (const field of taskDefinitionFields) if (Object.hasOwn(value, field)) target[field] = value[field].trim()
   if (Object.hasOwn(value, 'type')) {
     if (!validTaskType(value.type)) throw new Error('invalid card details')
@@ -181,6 +185,14 @@ const applyCardDetails = (target, value) => {
   if (Object.hasOwn(value, 'estimate')) {
     if (!validEstimate(value.estimate)) throw new Error('invalid card details')
     target.estimate = value.estimate
+  }
+  if (Object.hasOwn(value, 'cycleId')) {
+    if (value.cycleId !== null && !validId(value.cycleId)) throw new Error('invalid card details')
+    target.cycleId = value.cycleId
+  }
+  if (Object.hasOwn(value, 'moduleIds')) {
+    if (!Array.isArray(value.moduleIds) || value.moduleIds.length > 20 || new Set(value.moduleIds).size !== value.moduleIds.length || value.moduleIds.some(id => !validId(id))) throw new Error('invalid card details')
+    target.moduleIds = [...value.moduleIds]
   }
   if (Object.hasOwn(value, 'dueComplete')) {
     if (typeof value.dueComplete !== 'boolean') throw new Error('invalid card details')
@@ -240,17 +252,18 @@ export function openTaskStore(path, { conversationKind = () => 'group', onProjec
   if (created) db.exec('PRAGMA journal_mode=DELETE')
   if (db.prepare('PRAGMA journal_mode').get().journal_mode !== 'delete') { db.close(); throw new Error('invalid task journal mode') }
   const version = db.prepare('PRAGMA user_version').get().user_version
-  if (!created && (db.prepare('PRAGMA application_id').get().application_id !== 0x44534254 || ![5, 6].includes(version) || db.prepare('PRAGMA quick_check').get().quick_check !== 'ok')) { db.close(); throw new Error('unknown or damaged task database') }
+  if (!created && (db.prepare('PRAGMA application_id').get().application_id !== 0x44534254 || ![5, 6, 7].includes(version) || db.prepare('PRAGMA quick_check').get().quick_check !== 'ok')) { db.close(); throw new Error('unknown or damaged task database') }
   if (created) {
     db.exec('BEGIN IMMEDIATE')
     for (const item of schema.filter(item => item.type === 'table')) db.exec(item.sql)
     for (const item of schema.filter(item => item.type === 'index')) db.exec(item.sql)
-    db.exec('PRAGMA application_id=1146307156; PRAGMA user_version=6')
+    db.exec('PRAGMA application_id=1146307156; PRAGMA user_version=7')
     try { assertWriteLock(); db.exec('COMMIT') } catch (e) { try { db.exec('ROLLBACK') } finally { db.close() }; throw e }
     syncDirectorySync(dirname(path))
-  } else if (version === 5) {
-    // Schema v5 lacks releases and proposals. Create only the missing objects
-    // after proving every existing object still matches its declared SQL.
+  } else if (version < 7) {
+    // Older schemas lack the objects added since their version. Create only the
+    // missing objects after proving every existing object still matches its
+    // declared SQL.
     const existing = db.prepare("SELECT type,name,tbl_name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name").all()
     const expected = new Map(schema.map(item => [`${item.type}:${item.name}`, item]))
     if (existing.some(item => expected.get(`${item.type}:${item.name}`)?.sql !== item.sql)) { db.close(); throw new Error('unknown or damaged task database schema') }
@@ -259,7 +272,7 @@ export function openTaskStore(path, { conversationKind = () => 'group', onProjec
     db.exec('BEGIN IMMEDIATE')
     try {
       for (const item of missing) db.exec(item.sql)
-      db.exec('PRAGMA user_version=6')
+      db.exec('PRAGMA user_version=7')
       db.exec('COMMIT')
     } catch (error) { try { db.exec('ROLLBACK') } finally { db.close() }; throw error }
     syncDirectorySync(dirname(path))
@@ -289,6 +302,15 @@ export function openTaskStore(path, { conversationKind = () => 'group', onProjec
   const getRelease = id => read(getReleaseRow.get(id))
   const releaseRows = db.prepare('SELECT body FROM releases ORDER BY id')
   const getAllReleases = () => releaseRows.all().map(read)
+  const getBoardObjectRow = db.prepare('SELECT body FROM board_objects WHERE kind=? AND id=?')
+  const getBoardObject = (kind, id) => { const row = getBoardObjectRow.get(kind, id); return row ? read(row) : undefined }
+  const boardObjectRows = db.prepare('SELECT body FROM board_objects WHERE kind=? ORDER BY id')
+  const getAllBoardObjects = kind => boardObjectRows.all(kind).map(read)
+  const saveBoardObject = (before, after) => {
+    if (before) {
+      if (db.prepare('UPDATE board_objects SET revision=?,body=? WHERE kind=? AND id=? AND revision=?').run(after.revision, JSON.stringify(after), after.kind, after.id, before.revision).changes !== 1) throw new Error('cycle or module revision conflict')
+    } else db.prepare('INSERT INTO board_objects(kind,id,revision,body) VALUES(?,?,?,?)').run(after.kind, after.id, after.revision, JSON.stringify(after))
+  }
   const saveRelease = (before, after) => {
     if (before) {
       if (db.prepare('UPDATE releases SET revision=?,body=? WHERE id=? AND revision=?').run(after.revision, JSON.stringify(after), before.id, before.revision).changes !== 1) throw new Error('release revision conflict')
@@ -1036,6 +1058,86 @@ const releaseIsDone = release => {
         .map(({id, title, status, owner, revision}) => ({id, title, status, owner, revision})) }))
     },
     getRelease(id) { return getRelease(requireId(id, 'release id')) },
+    listBoardObjects(kind, scope) {
+      if (!BOARD_OBJECT_KINDS.has(kind)) throw new Error('invalid board object kind')
+      if (!validId(scope)) throw new Error('invalid scope')
+      return getAllBoardObjects(kind).filter(object => object.scope === scope)
+    },
+    getBoardObject(kind, id) {
+      if (!BOARD_OBJECT_KINDS.has(kind)) throw new Error('invalid board object kind')
+      return getBoardObject(requireId(id, 'object id'))
+    },
+    createBoardObject({ operationId, actor, kind, object }) {
+      if (!BOARD_OBJECT_KINDS.has(kind)) throw new Error('invalid board object kind')
+      requireId(actor, 'actor')
+      if (!object || typeof object !== 'object' || Array.isArray(object)) throw new Error(`invalid ${kind}`)
+      const id = requireId(object.id, 'object id'), scope = requireId(object.scope, 'scope')
+      const allowed = kind === 'cycle' ? ['id','scope','name','description','startDate','endDate','status']
+        : ['id','scope','name','description','status','lead','members','startDate','targetDate']
+      keysOnly(object, allowed)
+      if (typeof object.name !== 'string' || !object.name.trim() || Buffer.byteLength(object.name) > 200) throw new Error(`invalid ${kind} name`)
+      if (object.description !== undefined && (typeof object.description !== 'string' || Buffer.byteLength(object.description) > 4096)) throw new Error(`invalid ${kind} description`)
+      const startKey = kind === 'cycle' ? 'startDate' : 'startDate'
+      const endKey = kind === 'cycle' ? 'endDate' : 'targetDate'
+      const start = object[startKey], end = object[endKey]
+      if ((start === undefined) !== (end === undefined)) throw new Error(`invalid ${kind} dates`)
+      if (start !== undefined && (!dueDateIsValid(start) || !dueDateIsValid(end) || start > end)) throw new Error(`invalid ${kind} dates`)
+      const statuses = kind === 'cycle' ? CYCLE_STATUSES : MODULE_STATUSES
+      const status = object.status ?? (kind === 'cycle' ? 'draft' : 'backlog')
+      if (!statuses.has(status)) throw new Error(`invalid ${kind} status`)
+      let lead, members
+      if (kind === 'module') {
+        if (object.lead !== undefined) { lead = requireId(object.lead, 'module lead') }
+        if (object.members !== undefined) {
+          if (!Array.isArray(object.members) || object.members.length > 50 || new Set(object.members).size !== object.members.length || object.members.some(member => !validId(member))) throw new Error('invalid module members')
+          members = [...object.members]
+        }
+      }
+      const payload = { type:`${kind}-create`, actor, kind, object }
+      return transactSubject(operationId, actor, payload, () => ({ type:kind, actor }), () => {
+        if (actor !== 'user') throw new Error(`${kind} creation is not authorized`)
+        if (getBoardObject(kind, id)) throw new Error(`${kind} id exists`)
+        const now = Date.now()
+        const record = { kind, id, scope, revision:1, name:object.name.trim(), status, createdAt:now, updatedAt:now, createdBy:actor,
+          ...(object.description ? { description:object.description } : {}),
+          ...(start !== undefined ? { [startKey]:start, [endKey]:end } : {}),
+          ...(lead ? { lead } : {}), ...(members ? { members } : {}) }
+        saveBoardObject(null, record); return record
+      })
+    },
+    updateBoardObject({ operationId, actor, kind, id, expectedRevision, value }) {
+      if (!BOARD_OBJECT_KINDS.has(kind)) throw new Error('invalid board object kind')
+      requireId(actor, 'actor'); requireId(id, 'object id')
+      if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 1 || !value || typeof value !== 'object' || Array.isArray(value)) throw new Error(`invalid ${kind} update`)
+      const allowed = kind === 'cycle' ? ['name','description','startDate','endDate','status']
+        : ['name','description','status','lead','members','startDate','targetDate']
+      keysOnly(value, allowed)
+      if (!Object.keys(value).length) throw new Error(`empty ${kind} update`)
+      const payload = { type:`${kind}-update`, actor, kind, id, expectedRevision, value }
+      return transactSubject(operationId, actor, payload, () => ({ type:kind, actor }), () => {
+        if (actor !== 'user') throw new Error(`${kind} update is not authorized`)
+        const old = getBoardObject(kind, id)
+        if (!old || old.revision !== expectedRevision) throw new Error(`${kind} revision conflict`)
+        const next = { ...old, revision:old.revision + 1, updatedAt:Date.now() }
+        if (Object.hasOwn(value, 'name')) { if (typeof value.name !== 'string' || !value.name.trim() || Buffer.byteLength(value.name) > 200) throw new Error(`invalid ${kind} name`); next.name = value.name.trim() }
+        if (Object.hasOwn(value, 'description')) { if (typeof value.description !== 'string' || Buffer.byteLength(value.description) > 4096) throw new Error(`invalid ${kind} description`); next.description = value.description }
+        const startKey = 'startDate', endKey = kind === 'cycle' ? 'endDate' : 'targetDate'
+        if (Object.hasOwn(value, startKey) || Object.hasOwn(value, endKey)) {
+          const start = Object.hasOwn(value, startKey) ? value[startKey] : old[startKey]
+          const end = Object.hasOwn(value, endKey) ? value[endKey] : old[endKey]
+          if ((start === undefined) !== (end === undefined)) throw new Error(`invalid ${kind} dates`)
+          if (start !== undefined && (!dueDateIsValid(start) || !dueDateIsValid(end) || start > end)) throw new Error(`invalid ${kind} dates`)
+          if (start === undefined) { delete next[startKey]; delete next[endKey] } else { next[startKey] = start; next[endKey] = end }
+        }
+        if (Object.hasOwn(value, 'status')) { const statuses = kind === 'cycle' ? CYCLE_STATUSES : MODULE_STATUSES; if (!statuses.has(value.status)) throw new Error(`invalid ${kind} status`); next.status = value.status }
+        if (kind === 'module' && Object.hasOwn(value, 'lead')) { if (value.lead === null) delete next.lead; else next.lead = requireId(value.lead, 'module lead') }
+        if (kind === 'module' && Object.hasOwn(value, 'members')) {
+          if (!Array.isArray(value.members) || value.members.length > 50 || new Set(value.members).size !== value.members.length || value.members.some(member => !validId(member))) throw new Error('invalid module members')
+          next.members = [...value.members]
+        }
+        saveBoardObject(old, next); return next
+      })
+    },
     createRelease({ operationId, actor, release }) {
       requireId(actor, 'actor')
       if (!release || typeof release !== 'object' || Array.isArray(release)) throw new Error('invalid release')
@@ -1482,7 +1584,7 @@ const releaseIsDone = release => {
         const dependencies = task.dependencies ?? [], dependencyGrants = task.dependencyGrants ?? []; checkGraph(id, dependencies)
         checkBindings({ scope:task.scope, owner, reviewer }, dependencies, dependencyGrants)
         const card = {}
-        applyCardDetails(card, Object.fromEntries(['description','stage','dueDate','dueComplete','labels','checklist','coverImageId','type','priority','startDate','estimate']
+        applyCardDetails(card, Object.fromEntries(['description','stage','dueDate','dueComplete','labels','checklist','coverImageId','type','priority','startDate','estimate','cycleId','moduleIds']
           .filter(key => Object.hasOwn(task, key)).map(key => [key, task[key]])))
         if (task.draft !== undefined && typeof task.draft !== 'boolean') throw new Error('invalid draft state')
         const record = { id, title: task.title, owner, reviewer, scope: task.scope, acceptance: task.acceptance, dependencies, dependencyGrants, attachments: [], shares: [], revision: 1, actionRevision: null, status: task.draft === true ? 'draft' : 'proposed', type: 'other', authority: null, evidence: null, blocked: null, stale: false, position: appendPosition(task.scope),
