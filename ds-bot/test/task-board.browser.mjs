@@ -2048,7 +2048,7 @@ async function runBrowserCases() {
 
   // Plane-style properties: priority, estimate and start date render on the
   // card, and the priority filter narrows the board.
-  await page.evaluate(()=>{const s=globalThis.fixture;globalThis.initPhase2();const task=s.phase2Tasks[0];task.priority='high';task.startDate='2026-12-01';task.estimate=5;s.calls=[];globalThis.renderFixture({kind:'room',id:'g1'},'phase2',true)})
+  await page.evaluate(()=>{const s=globalThis.fixture;globalThis.initPhase2();const task=s.phase2Tasks[0];task.priority='high';task.startDate='2026-12-01';task.estimate=5;task.dueDate='2026-12-10';s.calls=[];globalThis.renderFixture({kind:'room',id:'g1'},'phase2',true)})
   const propertyCard=page.locator('article[data-task-id="T1"]')
   await propertyCard.waitFor()
   assert.equal(await propertyCard.locator('.bt-board-priority-high').innerText(),'High')
@@ -2059,6 +2059,23 @@ async function runBrowserCases() {
   await page.getByLabel('Filter by priority').selectOption('low')
   await page.waitForFunction(()=>document.querySelectorAll('article.bt-board-card').length===0)
   await page.getByLabel('Filter by priority').selectOption('')
+
+  // Plane layouts: List, Table, Calendar and Timeline all render the same
+  // work-item set; Board remains the existing Status view.
+  const layoutSwitch=page.locator('.bt-work-layout-switch')
+  await layoutSwitch.getByRole('button',{name:'List',exact:true}).click()
+  await page.locator('.bt-work-row').getByText('Phase task',{exact:true}).waitFor()
+  assert.match(await page.locator('.bt-work-row').first().innerText(),/High/)
+  await layoutSwitch.getByRole('button',{name:'Table',exact:true}).click()
+  await page.locator('.bt-work-table').waitFor()
+  assert.equal(await page.locator('.bt-work-table th').count(),7)
+  await page.locator('.bt-work-table').getByText('Phase task',{exact:true}).waitFor()
+  await layoutSwitch.getByRole('button',{name:'Calendar',exact:true}).click()
+  await page.locator('.bt-work-calendar-task').getByText('Phase task',{exact:true}).waitFor()
+  await layoutSwitch.getByRole('button',{name:'Timeline',exact:true}).click()
+  await page.locator('.bt-work-timeline-bar').waitFor()
+  await layoutSwitch.getByRole('button',{name:'Board',exact:true}).click()
+  await page.locator('article[data-task-id="T1"]').waitFor()
 
   // An unassigned group task item can set its owner and reviewer inline, then
   // submit it without hunting through More actions.

@@ -18768,6 +18768,27 @@ var ZH = {
   "The priority could not be saved.": "优先级保存失败。",
   "The estimate could not be saved.": "估算保存失败。",
   "The start date could not be saved.": "开始日期保存失败。",
+  "Layout": "布局",
+  "List": "列表",
+  "Table": "表格",
+  "Calendar": "日历",
+  "Timeline": "时间线",
+  "Work items": "工作项",
+  "{count} items": "{count} 个工作项",
+  "Group by": "分组",
+  "Order by": "排序",
+  "Manual": "手动",
+  "Assignee": "负责人",
+  "Due {date}": "截止 {date}",
+  "No work items.": "暂无工作项。",
+  "Add start or due dates to see the timeline.": "为工作项添加开始或截止日期后即可查看时间线。",
+  "Mon": "周一",
+  "Tue": "周二",
+  "Wed": "周三",
+  "Thu": "周四",
+  "Fri": "周五",
+  "Sat": "周六",
+  "Sun": "周日",
   "Labels": "标签",
   "Labels, one per line": "标签，每行一个",
   "Checklist": "清单",
@@ -70434,6 +70455,155 @@ function TypeBlock({ task, editable, disabled, onSave }) {
     error ? (0, import_react82.createElement)("p", { className: "bt-form-error", role: "alert" }, error) : null
   );
 }
+function WorkItemsLayout({ layout, groupBy, order, tasks, items, actors, onOpenTask, onOpenTaskItem }) {
+  const sorted = (list) => {
+    const copy2 = [...list];
+    if (order === "title") return copy2.sort((a, b2) => textValue(a.title).localeCompare(textValue(b2.title)));
+    if (order === "due") return copy2.sort((a, b2) => (textValue(a.dueDate) || "9999").localeCompare(textValue(b2.dueDate) || "9999"));
+    if (order === "priority") return copy2.sort((a, b2) => TASK_PRIORITIES.findIndex(([id]) => id === taskPriority(a)) - TASK_PRIORITIES.findIndex(([id]) => id === taskPriority(b2)));
+    return copy2;
+  };
+  const grow = (task) => items?.get(task.id) ?? [];
+  const row = (task) => (0, import_react82.createElement)(
+    "article",
+    { key: task.id, className: "bt-work-row", "data-task-id": task.id },
+    (0, import_react82.createElement)(
+      "button",
+      { type: "button", className: "bt-work-row-main", onClick: () => onOpenTask?.(task.id) },
+      (0, import_react82.createElement)("span", { className: "bt-work-row-title" }, textValue(task.title) || task.id),
+      (0, import_react82.createElement)(PriorityChip, { task }),
+      (0, import_react82.createElement)(TypeChip, { type: taskType(task) })
+    ),
+    (0, import_react82.createElement)(
+      "span",
+      { className: "bt-work-row-meta" },
+      (0, import_react82.createElement)("span", { className: "bt-work-status" }, t(STATUS_LABELS[task.status] ?? "Status unknown")),
+      (0, import_react82.createElement)("span", null, actorName(task.owner, actors)),
+      task.dueDate ? (0, import_react82.createElement)("span", null, t("Due {date}", { date: textValue(task.dueDate).slice(0, 10) })) : null,
+      taskEstimate(task) !== null ? (0, import_react82.createElement)("span", null, t("Estimate") + " " + String(taskEstimate(task))) : null
+    ),
+    grow(task).length ? (0, import_react82.createElement)("div", { className: "bt-work-items" }, grow(task).map((item) => (0, import_react82.createElement)(
+      "button",
+      { key: item.id, type: "button", onClick: () => onOpenTaskItem?.(item.id) },
+      (0, import_react82.createElement)("span", null, textValue(item.title) || item.id),
+      (0, import_react82.createElement)("small", null, t(STATUS_LABELS[item.status] ?? "Status unknown"))
+    ))) : null
+  );
+  const grouped3 = () => {
+    if (groupBy === "none") return [{ id: "all", label: t("All work items"), tasks: sorted(tasks) }];
+    const groups = /* @__PURE__ */ new Map();
+    for (const task of sorted(tasks)) {
+      const id = groupBy === "priority" ? taskPriority(task) : groupBy === "assignee" ? task.owner || "unassigned" : groupBy === "type" ? taskType(task) : task.status || "unknown";
+      if (!groups.has(id)) groups.set(id, []);
+      groups.get(id).push(task);
+    }
+    return [...groups].map(([id, list]) => ({
+      id,
+      label: groupBy === "priority" ? t(TASK_PRIORITIES.find(([key]) => key === id)?.[1] ?? "No priority") : groupBy === "assignee" ? id === "unassigned" ? t("Unassigned") : actorName(id, actors) : groupBy === "type" ? t(TASK_TYPE_LABELS[id] ?? "Other") : t(STATUS_LABELS[id] ?? "Status unknown"),
+      tasks: list
+    }));
+  };
+  if (layout === "table") return (0, import_react82.createElement)(
+    "div",
+    { className: "bt-work-table-wrap" },
+    (0, import_react82.createElement)(
+      "table",
+      { className: "bt-work-table" },
+      (0, import_react82.createElement)("thead", null, (0, import_react82.createElement)("tr", null, ["Title", "Status", "Priority", "Owner", "Start", "Due", "Estimate"].map((label) => (0, import_react82.createElement)("th", { key: label }, t(label))))),
+      (0, import_react82.createElement)("tbody", null, sorted(tasks).map((task) => (0, import_react82.createElement)(
+        "tr",
+        { key: task.id, "data-task-id": task.id },
+        (0, import_react82.createElement)("td", null, (0, import_react82.createElement)("button", { type: "button", className: "bt-work-link", onClick: () => onOpenTask?.(task.id) }, textValue(task.title) || task.id)),
+        (0, import_react82.createElement)("td", null, t(STATUS_LABELS[task.status] ?? "Status unknown")),
+        (0, import_react82.createElement)("td", null, (0, import_react82.createElement)(PriorityChip, { task })),
+        (0, import_react82.createElement)("td", null, actorName(task.owner, actors)),
+        (0, import_react82.createElement)("td", null, taskStartDate(task) || "—"),
+        (0, import_react82.createElement)("td", null, textValue(task.dueDate).slice(0, 10) || "—"),
+        (0, import_react82.createElement)("td", null, taskEstimate(task) === null ? "—" : String(taskEstimate(task)))
+      )))
+    )
+  );
+  if (layout === "calendar") return (0, import_react82.createElement)(WorkCalendar, { tasks: sorted(tasks), onOpenTask });
+  if (layout === "timeline") return (0, import_react82.createElement)(WorkTimeline, { tasks: sorted(tasks), onOpenTask });
+  return (0, import_react82.createElement)("div", { className: "bt-work-list" }, grouped3().map((group) => (0, import_react82.createElement)(
+    "section",
+    { key: group.id, className: "bt-work-group" },
+    (0, import_react82.createElement)("h4", { className: "bt-work-group-title" }, group.label, (0, import_react82.createElement)("span", { className: "bt-board-count" }, group.tasks.length)),
+    group.tasks.length ? group.tasks.map(row) : (0, import_react82.createElement)("p", { className: "bt-card-muted" }, t("No work items."))
+  )));
+}
+function WorkCalendar({ tasks, onOpenTask }) {
+  const dated = tasks.filter((task) => textValue(task.dueDate).slice(0, 10));
+  const initial = dated[0]?.dueDate?.slice(0, 7) ?? (/* @__PURE__ */ new Date()).toISOString().slice(0, 7);
+  const [month, setMonth] = (0, import_react82.useState)(initial);
+  const [year, monthNumber] = month.split("-").map(Number);
+  const first = new Date(Date.UTC(year, monthNumber - 1, 1));
+  const startDay = (first.getUTCDay() + 6) % 7;
+  const days = Array.from({ length: 42 }, (_, index) => {
+    const date = new Date(Date.UTC(year, monthNumber - 1, 1 - startDay + index));
+    return date.toISOString().slice(0, 10);
+  });
+  const byDay = /* @__PURE__ */ new Map();
+  for (const task of dated) {
+    const day = task.dueDate.slice(0, 10);
+    if (!byDay.has(day)) byDay.set(day, []);
+    byDay.get(day).push(task);
+  }
+  const shift = (delta) => {
+    const date = new Date(Date.UTC(year, monthNumber - 1 + delta, 1));
+    setMonth(date.toISOString().slice(0, 7));
+  };
+  const today = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
+  return (0, import_react82.createElement)(
+    "div",
+    { className: "bt-work-calendar" },
+    (0, import_react82.createElement)(
+      "div",
+      { className: "bt-work-calendar-head" },
+      (0, import_react82.createElement)("button", { type: "button", className: "bt-card-mini", onClick: () => shift(-1), "aria-label": t("Previous month") }, "‹"),
+      (0, import_react82.createElement)("strong", null, new Date(Date.UTC(year, monthNumber - 1, 1)).toLocaleDateString(void 0, { year: "numeric", month: "long" })),
+      (0, import_react82.createElement)("button", { type: "button", className: "bt-card-mini", onClick: () => shift(1), "aria-label": t("Next month") }, "›")
+    ),
+    (0, import_react82.createElement)(
+      "div",
+      { className: "bt-work-calendar-grid" },
+      ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((day) => (0, import_react82.createElement)("span", { key: day, className: "bt-work-calendar-weekday" }, t(day))),
+      days.map((day) => (0, import_react82.createElement)(
+        "div",
+        { key: day, className: "bt-work-calendar-day" + (day === today ? " bt-work-calendar-today" : "") + (day.slice(0, 7) !== month ? " bt-work-calendar-other" : "") },
+        (0, import_react82.createElement)("span", { className: "bt-work-calendar-date" }, day.slice(8)),
+        (byDay.get(day) ?? []).slice(0, 3).map((task) => (0, import_react82.createElement)("button", { key: task.id, type: "button", className: "bt-work-calendar-task", onClick: () => onOpenTask?.(task.id) }, textValue(task.title) || task.id)),
+        (byDay.get(day) ?? []).length > 3 ? (0, import_react82.createElement)("small", null, "+" + ((byDay.get(day) ?? []).length - 3)) : null
+      ))
+    )
+  );
+}
+function WorkTimeline({ tasks, onOpenTask }) {
+  const dated = tasks.filter((task) => taskStartDate(task) || textValue(task.dueDate));
+  if (!dated.length) return (0, import_react82.createElement)("p", { className: "bt-card-muted" }, t("Add start or due dates to see the timeline."));
+  const spans = dated.map((task) => {
+    const start = taskStartDate(task) || textValue(task.dueDate).slice(0, 10);
+    const end = textValue(task.dueDate).slice(0, 10) || start;
+    return { task, start, end, a: Date.parse(start), b: Date.parse(end) };
+  }).filter((row) => Number.isFinite(row.a) && Number.isFinite(row.b));
+  const min = Math.min(...spans.map((row) => row.a)), max = Math.max(...spans.map((row) => row.b));
+  const range = Math.max(max - min, 864e5);
+  return (0, import_react82.createElement)(
+    "div",
+    { className: "bt-work-timeline" },
+    (0, import_react82.createElement)("div", { className: "bt-work-timeline-head" }, (0, import_react82.createElement)("span", null, t("Work item")), (0, import_react82.createElement)("span", null, new Date(min).toLocaleDateString(), " — ", new Date(max).toLocaleDateString())),
+    spans.map(({ task, start, end, a, b: b2 }) => (0, import_react82.createElement)(
+      "div",
+      { key: task.id, className: "bt-work-timeline-row" },
+      (0, import_react82.createElement)("button", { type: "button", className: "bt-work-link", onClick: () => onOpenTask?.(task.id) }, textValue(task.title) || task.id),
+      (0, import_react82.createElement)(
+        "div",
+        { className: "bt-work-timeline-track" },
+        (0, import_react82.createElement)("span", { className: "bt-work-timeline-bar", style: { left: (a - min) / range * 100 + "%", width: Math.max(2, (b2 - a) / range * 100) + "%" }, title: start + " → " + end })
+      )
+    ))
+  );
+}
 function PriorityBlock({ task, editable, disabled, onSave }) {
   const [value, setValue] = (0, import_react82.useState)(() => taskPriority(task));
   const [busy, setBusy] = (0, import_react82.useState)(false);
@@ -72382,6 +72552,9 @@ function ScopedTaskBoard({ scope, title, close, request = call, goal, resolveRev
     }
   }, [preferenceKey, lanePrefs]);
   const [view, setView] = (0, import_react82.useState)("status");
+  const [layout, setLayout] = (0, import_react82.useState)("board");
+  const [workGroup, setWorkGroup] = (0, import_react82.useState)("status");
+  const [workOrder, setWorkOrder] = (0, import_react82.useState)("manual");
   const [releaseFocus, setReleaseFocus] = (0, import_react82.useState)("");
   const [changesOpen, setChangesOpen] = (0, import_react82.useState)(false);
   const [proposalUnread, setProposalUnread] = (0, import_react82.useState)(0);
@@ -73967,6 +74140,25 @@ function ScopedTaskBoard({ scope, title, close, request = call, goal, resolveRev
           { className: "bt-board-views", role: "group", "aria-label": t("Board view") },
           [["status", "Status"], ["type", "Type"], ...releaseSupported ? [["release", "Release"]] : [], ...archivedTasks.length > 0 || canAct ? [["archive", "Archive"]] : [], ["activity", "Activity"], ...scope.kind === "room" && !retired ? [["project", "Project coordination"]] : []].map(([id, label]) => (0, import_react82.createElement)("button", { key: id, type: "button", className: "bt-board-view", "aria-pressed": view === id, onClick: () => chooseView(id) }, t(label)))
         ),
+        view === "status" ? (0, import_react82.createElement)(
+          "div",
+          { className: "bt-work-layout-switch", role: "group", "aria-label": t("Layout") },
+          [["board", "Board"], ["list", "List"], ["table", "Table"], ["calendar", "Calendar"], ["timeline", "Timeline"]].map(([id, label]) => (0, import_react82.createElement)("button", { key: id, type: "button", className: "bt-board-view", "aria-pressed": layout === id, onClick: () => setLayout(id) }, t(label)))
+        ) : null,
+        view === "status" && layout !== "board" ? (0, import_react82.createElement)(
+          "div",
+          { className: "bt-work-display-switch" },
+          layout === "list" ? (0, import_react82.createElement)("label", null, (0, import_react82.createElement)("span", null, t("Group by")), (0, import_react82.createElement)(
+            "select",
+            { value: workGroup, "aria-label": t("Group by"), onChange: (event) => setWorkGroup(event.target.value) },
+            [["status", "Status"], ["priority", "Priority"], ["assignee", "Assignee"], ["type", "Type"], ["none", "None"]].map(([id, label]) => (0, import_react82.createElement)("option", { key: id, value: id }, t(label)))
+          )) : null,
+          (0, import_react82.createElement)("label", null, (0, import_react82.createElement)("span", null, t("Order by")), (0, import_react82.createElement)(
+            "select",
+            { value: workOrder, "aria-label": t("Order by"), onChange: (event) => setWorkOrder(event.target.value) },
+            [["manual", "Manual"], ["due", "Due date"], ["priority", "Priority"], ["title", "Title"]].map(([id, label]) => (0, import_react82.createElement)("option", { key: id, value: id }, t(label)))
+          ))
+        ) : null,
         (0, import_react82.createElement)("label", { className: "bt-board-search" }, (0, import_react82.createElement)(SearchIcon), (0, import_react82.createElement)("input", { ref: searchRef, type: "search", "aria-label": t("Search tasks"), placeholder: t("Search tasks"), value: search, onChange: (event) => setSearch(event.target.value) })),
         (0, import_react82.createElement)("button", { type: "button", className: "bt-board-filter-toggle", "aria-expanded": filtersOpen, onClick: () => setFiltersOpen((value) => !value) }, t("Filters"), hasFilters ? (0, import_react82.createElement)("span", { className: "bt-board-count" }, "•") : null),
         filtersOpen ? (0, import_react82.createElement)("div", { className: "bt-board-filter-scrim", "aria-hidden": true, onClick: () => setFiltersOpen(false) }) : null,
@@ -74152,7 +74344,22 @@ function ScopedTaskBoard({ scope, title, close, request = call, goal, resolveRev
         }) : null,
         releaseError ? (0, import_react82.createElement)("div", { className: "bt-board-release-error", role: "alert" }, releaseError) : null,
         releaseBar,
-        view === "status" && personal ? (0, import_react82.createElement)(
+        view === "status" && layout !== "board" ? (0, import_react82.createElement)(
+          "section",
+          { className: "bt-board-section", "aria-label": t("Work items") },
+          (0, import_react82.createElement)("div", { className: "bt-board-section-heading" }, (0, import_react82.createElement)("h3", null, t("Work items")), (0, import_react82.createElement)("p", null, t("{count} items", { count: activeFiltered.length }))),
+          (0, import_react82.createElement)(WorkItemsLayout, {
+            layout,
+            groupBy: workGroup,
+            order: workOrder,
+            tasks: activeFiltered,
+            items: activeItems,
+            actors,
+            onOpenTask: (id) => setSelectedCard({ key, id }),
+            onOpenTaskItem: (id) => setSelectedCard({ key, id })
+          })
+        ) : null,
+        view === "status" && layout === "board" && personal ? (0, import_react82.createElement)(
           "section",
           { className: "bt-board-section", "aria-label": t("Personal progress") },
           (0, import_react82.createElement)("div", { className: "bt-board-section-heading" }, (0, import_react82.createElement)("h3", null, t("Personal progress")), (0, import_react82.createElement)("p", null, t("Drag a card or use its progress menu."), " ", t("Your own progress markers do not complete shared work or unblock dependencies."))),
@@ -74164,13 +74371,13 @@ function ScopedTaskBoard({ scope, title, close, request = call, goal, resolveRev
             { laneLabel: t(label), personalProgress: progress, defaultOwner: "user", ownerOnly: true, scheduleOnCreate: false, followup: false }
           )))
         ) : null,
-        view === "status" && legacyTasks.length ? (0, import_react82.createElement)(
+        view === "status" && layout === "board" && legacyTasks.length ? (0, import_react82.createElement)(
           "section",
           { className: "bt-board-section bt-board-goal-cards", "aria-label": t("Goal cards") },
           (0, import_react82.createElement)("div", { className: "bt-board-section-heading" }, (0, import_react82.createElement)("h3", null, t("Goal cards")), (0, import_react82.createElement)("p", null, t("Group goal cards are not workflow tasks and do not count as acceptance."))),
           (0, import_react82.createElement)("div", { className: "bt-board-goal-grid" }, legacyTasks.map((task, index) => card(task, index, legacyTasks, "legacy", "goal")))
         ) : null,
-        view === "status" && (!personal || filtered.some((task) => !personalIds.has(task.id) && !task.legacy)) ? (0, import_react82.createElement)(
+        view === "status" && layout === "board" && (!personal || filtered.some((task) => !personalIds.has(task.id) && !task.legacy)) ? (0, import_react82.createElement)(
           "section",
           { className: "bt-board-section", "aria-label": t("Workflow") },
           personal ? (0, import_react82.createElement)("div", { className: "bt-board-section-heading" }, (0, import_react82.createElement)("h3", null, t("Shared workflow")), (0, import_react82.createElement)("p", null, t("These statuses reflect the shared task workflow."))) : null,
@@ -74940,6 +75147,43 @@ var TASK_BOARD_CSS = `
   .bt-board-release-chips{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;mask-image:linear-gradient(to right,#000 0,#000 calc(100% - 18px),transparent 100%)}
   .bt-board-release-chips::-webkit-scrollbar{display:none}
 }
+.bt-work-layout-switch{display:inline-flex;align-items:center;gap:1px;flex:none;padding:2px;border-radius:8px;background:var(--bt-hover)}
+.bt-work-display-switch{display:inline-flex;align-items:center;gap:8px;flex:none;font-size:11px;color:var(--bt-ink-2)}
+.bt-work-display-switch label{display:inline-flex;align-items:center;gap:4px}
+.bt-work-display-switch select{padding:3px 5px;border:1px solid var(--bt-line);border-radius:6px;background:var(--bt-main);color:var(--bt-ink);font:inherit}
+.bt-work-list{display:flex;flex-direction:column;gap:14px}
+.bt-work-group{display:flex;flex-direction:column;gap:4px}
+.bt-work-group-title{display:flex;align-items:center;gap:6px;margin:0 0 2px;font-size:12px;line-height:18px;color:var(--bt-ink-2);text-transform:uppercase;letter-spacing:.04em}
+.bt-work-row{display:flex;align-items:center;gap:10px;padding:7px 10px;border:.5px solid var(--bt-line);border-radius:8px;background:var(--bt-card)}
+.bt-work-row-main{display:flex;align-items:center;gap:6px;min-width:0;flex:1;padding:0;border:0;background:transparent;color:var(--bt-ink);font:inherit;text-align:left;cursor:pointer}
+.bt-work-row-title{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500}
+.bt-work-row-meta{display:flex;align-items:center;gap:8px;flex:none;font-size:11px;color:var(--bt-ink-2)}
+.bt-work-status{padding:1px 5px;border-radius:4px;background:var(--bt-tag-bg)}
+.bt-work-items{display:flex;flex-wrap:wrap;gap:4px;padding:0 10px 4px 28px}
+.bt-work-items button{display:inline-flex;align-items:center;gap:4px;padding:2px 6px;border:1px solid var(--bt-line);border-radius:5px;background:var(--bt-sidebar);color:var(--bt-ink-2);font:inherit;font-size:11px;cursor:pointer}
+.bt-work-items small{color:var(--bt-ink-3)}
+.bt-work-table-wrap{overflow:auto;border:.5px solid var(--bt-line);border-radius:10px;background:var(--bt-card)}
+.bt-work-table{width:100%;border-collapse:collapse;font-size:12px}
+.bt-work-table th,.bt-work-table td{padding:7px 9px;border-bottom:.5px solid var(--bt-line);text-align:left;white-space:nowrap}
+.bt-work-table th{font-size:11px;color:var(--bt-ink-2);font-weight:600;background:var(--bt-sidebar)}
+.bt-work-table tr:last-child td{border-bottom:0}
+.bt-work-link{padding:0;border:0;background:transparent;color:var(--bt-ink);font:inherit;text-align:left;cursor:pointer}
+.bt-work-link:hover{text-decoration:underline}
+.bt-work-calendar{display:flex;flex-direction:column;gap:8px}
+.bt-work-calendar-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.bt-work-calendar-grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));border:.5px solid var(--bt-line);border-radius:10px;overflow:hidden;background:var(--bt-card)}
+.bt-work-calendar-weekday{padding:4px 6px;font-size:11px;color:var(--bt-ink-2);background:var(--bt-sidebar);text-align:center}
+.bt-work-calendar-day{min-height:74px;padding:4px;border-top:.5px solid var(--bt-line);border-right:.5px solid var(--bt-line);display:flex;flex-direction:column;gap:2px;overflow:hidden}
+.bt-work-calendar-day:nth-child(7n){border-right:0}
+.bt-work-calendar-other{opacity:.45}
+.bt-work-calendar-today{background:color-mix(in srgb,var(--bt-accent) 8%,transparent)}
+.bt-work-calendar-date{font-size:11px;color:var(--bt-ink-2)}
+.bt-work-calendar-task{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:2px 4px;border:0;border-radius:4px;background:var(--bt-tag-bg);color:var(--bt-ink);font:inherit;font-size:10px;text-align:left;cursor:pointer}
+.bt-work-timeline{display:flex;flex-direction:column;gap:4px}
+.bt-work-timeline-head{display:flex;justify-content:space-between;gap:8px;font-size:11px;color:var(--bt-ink-2);padding-bottom:4px}
+.bt-work-timeline-row{display:grid;grid-template-columns:minmax(120px,26%) 1fr;align-items:center;gap:8px;padding:4px 0;border-top:.5px solid var(--bt-line)}
+.bt-work-timeline-track{position:relative;height:16px;border-radius:4px;background:var(--bt-hover)}
+.bt-work-timeline-bar{position:absolute;top:2px;bottom:2px;border-radius:3px;background:var(--bt-accent);opacity:.75}
 
 `;
 
