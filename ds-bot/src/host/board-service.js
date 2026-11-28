@@ -934,6 +934,18 @@ export function install(rt) {
         api.list(scope, principal)
         return store.updateIntake({ operationId:payload.operationId, actor:'user', intakeId:payload.intakeId, expectedRevision:payload.expectedRevision, value:payload.value })
       }
+      case 'board-property-list':
+        api.list(scope, principal)
+        return store.listProperties(`${scope.kind}:${scope.id}`)
+      case 'board-property-create': {
+        api.list(scope, principal)
+        if (!payload.operationId || !payload.property) throw new Error('Invalid property request')
+        return store.createProperty({ operationId:payload.operationId, actor:'user', property:{ ...payload.property, scope:`${scope.kind}:${scope.id}` } })
+      }
+      case 'board-property-update': {
+        api.list(scope, principal)
+        return store.updateProperty({ operationId:payload.operationId, actor:'user', propertyId:payload.propertyId, expectedRevision:payload.expectedRevision, value:payload.value })
+      }
       case 'board-release-create': {
         api.list(scope, principal)
         if (!payload.operationId || !payload.release) throw new Error('Invalid release request')

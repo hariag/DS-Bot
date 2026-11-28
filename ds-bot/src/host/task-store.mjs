@@ -136,7 +136,9 @@ const validTaskType = value => typeof value === 'string' && TASK_TYPE_SET.has(va
 const TASK_PRIORITIES = ['urgent', 'high', 'medium', 'low', 'none']
 const CYCLE_STATUSES = new Set(['draft', 'upcoming', 'active', 'completed'])
 const MODULE_STATUSES = new Set(['backlog', 'planned', 'in-progress', 'paused', 'completed', 'cancelled'])
-const BOARD_OBJECT_KINDS = new Set(['cycle', 'module', 'intake'])
+const BOARD_OBJECT_KINDS = new Set(['cycle', 'module', 'intake', 'property'])
+const PROPERTY_TYPES = new Set(['text', 'number', 'select', 'multiselect', 'date', 'boolean', 'url'])
+const CUSTOM_VALUE_LIMIT = 2000
 const INTAKE_STATUSES = new Set(['pending', 'accepted', 'declined', 'snoozed', 'duplicate'])
 const RELATION_TYPES = new Set(['relates_to', 'duplicate_of', 'blocks', 'blocked_by'])
 const VIEW_LAYOUTS = new Set(['board', 'list', 'table', 'calendar', 'timeline'])
@@ -159,7 +161,7 @@ const dueDateIsValid = value => {
   return match[4] === undefined || (Number(match[4]) <= 23 && Number(match[5]) <= 59)
 }
 const applyCardDetails = (target, value) => {
-  keysOnly(value, ['description', 'stage', 'dueDate', 'dueComplete', 'labels', 'checklist', 'coverImageId', 'type', 'priority', 'startDate', 'estimate', 'cycleId', 'moduleIds', 'relations', 'subscribers', ...taskDefinitionFields])
+  keysOnly(value, ['description', 'stage', 'dueDate', 'dueComplete', 'labels', 'checklist', 'coverImageId', 'type', 'priority', 'startDate', 'estimate', 'cycleId', 'moduleIds', 'relations', 'subscribers', 'custom', ...taskDefinitionFields])
   for (const field of taskDefinitionFields) if (Object.hasOwn(value, field)) target[field] = value[field].trim()
   if (Object.hasOwn(value, 'type')) {
     if (!validTaskType(value.type)) throw new Error('invalid card details')
@@ -215,6 +217,20 @@ const applyCardDetails = (target, value) => {
   if (Object.hasOwn(value, 'subscribers')) {
     if (!Array.isArray(value.subscribers) || value.subscribers.length > 50 || new Set(value.subscribers).size !== value.subscribers.length || value.subscribers.some(id => !validId(id))) throw new Error('invalid card details')
     target.subscribers = [...value.subscribers]
+  }
+  if (Object.hasOwn(value, 'custom')) {
+    if (!value.custom || typeof value.custom !== 'object' || Array.isArray(value.custom) || Object.keys(value.custom).length > 50) throw new Error('invalid card details')
+    const custom = {}
+    for (const [key, item] of Object.entries(value.custom)) {
+      if (!validId(key)) throw new Error('invalid card details')
+      if (item === null) { custom[key] = null; continue }
+      if (typeof item === 'string') { if (Buffer.byteLength(item) > CUSTOM_VALUE_LIMIT) throw new Error('invalid card details'); custom[key] = item; continue }
+      if (typeof item === 'number') { if (!Number.isFinite(item)) throw new Error('invalid card details'); custom[key] = item; continue }
+      if (typeof item === 'boolean') { custom[key] = item; continue }
+      if (Array.isArray(item) && item.length <= 50 && item.every(entry => typeof entry === 'string' && Buffer.byteLength(entry) <= 200)) { custom[key] = [...item]; continue }
+      throw new Error('invalid card details')
+    }
+    target.custom = custom
   }
   if (Object.hasOwn(value, 'dueComplete')) {
     if (typeof value.dueComplete !== 'boolean') throw new Error('invalid card details')
@@ -1191,6 +1207,54 @@ const releaseIsDone = release => {
       if (!validId(scope)) throw new Error('invalid scope')
       return getAllBoardObjects('view').filter(view => view.scope === scope)
     },
+    listProperties(scope) {
+      if (!validId(scope)) throw new Error('invalid scope')
+      return getAllBoardObjects('property').filter(property => property.scope === scope)
+    },
+    createProperty({ operationId, actor, property }) {
+      requireId(actor, 'actor')
+      if (!property || typeof property !== 'object' || Array.isArray(property)) throw new Error('invalid property')
+      keysOnly(property, ['id','scope','name','type','options','required'])
+      const id = requireId(property.id, 'property id'), scope = requireId(property.scope, 'scope')
+      if (typeof property.name !== 'string' || !property.name.trim() || Buffer.byteLength(property.name) > 200) throw new Error('invalid property name')
+      if (!PROPERTY_TYPES.has(property.type)) throw new Error('invalid property type')
+      let options
+      if (property.type === 'select' || property.type === 'multiselect') {
+        if (!Array.isArray(property.options) || !property.options.length || property.options.length > 50) throw new Error('invalid property options')
+        if (new Set(property.options).size !== property.options.length || property.options.some(option => typeof option !== 'string' || !option.trim() || Buffer.byteLength(option) > 100)) throw new Error('invalid property options')
+        options = property.options.map(option => option.trim())
+      }
+      if (property.required !== undefined && typeof property.required !== 'boolean') throw new Error('invalid property required')
+      const payload = { type:'property-create', actor, property }
+      return transactSubject(operationId, actor, payload, () => ({ type:'property', actor }), () => {
+        if (actor !== 'user') throw new Error('property creation is not authorized')
+        if (getBoardObject('property', id)) throw new Error('property id exists')
+        const now = Date.now()
+        const record = { kind:'property', id, scope, revision:1, name:property.name.trim(), type:property.type, required:property.required === true, createdAt:now, updatedAt:now, createdBy:actor,
+          ...(options ? { options } : {}) }
+        saveBoardObject(null, record); return record
+      })
+    },
+    updateProperty({ operationId, actor, propertyId, expectedRevision, value }) {
+      requireId(actor, 'actor'); requireId(propertyId, 'property id')
+      if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 1 || !value || typeof value !== 'object' || Array.isArray(value)) throw new Error('invalid property update')
+      keysOnly(value, ['name','options','required'])
+      if (!Object.keys(value).length) throw new Error('empty property update')
+      const payload = { type:'property-update', actor, propertyId, expectedRevision, value }
+      return transactSubject(operationId, actor, payload, () => ({ type:'property', actor }), () => {
+        if (actor !== 'user') throw new Error('property update is not authorized')
+        const old = getBoardObject('property', propertyId)
+        if (!old || old.revision !== expectedRevision) throw new Error('property revision conflict')
+        const next = { ...old, revision:old.revision + 1, updatedAt:Date.now() }
+        if (Object.hasOwn(value, 'name')) { if (typeof value.name !== 'string' || !value.name.trim() || Buffer.byteLength(value.name) > 200) throw new Error('invalid property name'); next.name = value.name.trim() }
+        if (Object.hasOwn(value, 'required')) { if (typeof value.required !== 'boolean') throw new Error('invalid property required'); next.required = value.required }
+        if (Object.hasOwn(value, 'options')) {
+          if (!Array.isArray(value.options) || !value.options.length || value.options.length > 50 || new Set(value.options).size !== value.options.length || value.options.some(option => typeof option !== 'string' || !option.trim() || Buffer.byteLength(option) > 100)) throw new Error('invalid property options')
+          next.options = value.options.map(option => option.trim())
+        }
+        saveBoardObject(old, next); return next
+      })
+    },
     listIntake(scope) {
       if (!validId(scope)) throw new Error('invalid scope')
       return getAllBoardObjects('intake').filter(item => item.scope === scope).sort((left, right) => (right.createdAt ?? 0) - (left.createdAt ?? 0))
@@ -1734,7 +1798,7 @@ const releaseIsDone = release => {
         const dependencies = task.dependencies ?? [], dependencyGrants = task.dependencyGrants ?? []; checkGraph(id, dependencies)
         checkBindings({ scope:task.scope, owner, reviewer }, dependencies, dependencyGrants)
         const card = {}
-        applyCardDetails(card, Object.fromEntries(['description','stage','dueDate','dueComplete','labels','checklist','coverImageId','type','priority','startDate','estimate','cycleId','moduleIds','relations','subscribers']
+        applyCardDetails(card, Object.fromEntries(['description','stage','dueDate','dueComplete','labels','checklist','coverImageId','type','priority','startDate','estimate','cycleId','moduleIds','relations','subscribers','custom']
           .filter(key => Object.hasOwn(task, key)).map(key => [key, task[key]])))
         if (task.draft !== undefined && typeof task.draft !== 'boolean') throw new Error('invalid draft state')
         const record = { id, title: task.title, owner, reviewer, scope: task.scope, acceptance: task.acceptance, dependencies, dependencyGrants, attachments: [], shares: [], revision: 1, actionRevision: null, status: task.draft === true ? 'draft' : 'proposed', type: 'other', authority: null, evidence: null, blocked: null, stale: false, position: appendPosition(task.scope),

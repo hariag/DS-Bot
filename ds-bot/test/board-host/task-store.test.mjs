@@ -1277,6 +1277,19 @@ test('typed relations validate and persist on a card', t => {
   assert.deepEqual(cleared.relations, [])
 })
 
+test('custom properties persist and cards carry typed custom values', t => {
+  const { store } = fixture(t); create(store, 'card')
+  const property = store.createProperty({ operationId:'prop-create', actor:'user', property:{ id:'property-1', scope:'personal:user', name:'Severity', type:'select', options:['Minor','Major'] } })
+  assert.equal(property.type, 'select'); assert.deepEqual(property.options, ['Minor','Major'])
+  assert.deepEqual(store.listProperties('personal:user').map(item => item.id), ['property-1'])
+  const updated = store.updateProperty({ operationId:'prop-update', actor:'user', propertyId:'property-1', expectedRevision:1, value:{ name:'Impact' } })
+  assert.equal(updated.name, 'Impact')
+  const card = command(store, 'card', 'card-details', 'user', { custom:{ 'property-1':'Major' } })
+  assert.deepEqual(card.custom, { 'property-1':'Major' })
+  assert.throws(() => command(store, 'card', 'card-details', 'user', { custom:{ 'property-1':{} } }, 'bad-custom'), /invalid card details/)
+  assert.throws(() => store.createProperty({ operationId:'prop-bad', actor:'user', property:{ id:'property-2', scope:'personal:user', name:'Bad', type:'select', options:[] } }), /invalid property options/)
+})
+
 test('card subscribers are unique, bounded actor ids', t => {
   const { store } = fixture(t); create(store, 'card')
   const subscribed = command(store, 'card', 'card-details', 'user', { subscribers:['owner','reviewer'] })

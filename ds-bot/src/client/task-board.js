@@ -77,6 +77,9 @@ const RELATION_TYPES = [['relates_to','Relates to'], ['duplicate_of','Duplicate 
 const RELATION_LABELS = Object.fromEntries(RELATION_TYPES)
 const relationsOf = task => Array.isArray(task?.relations) ? task.relations.filter(relation => relation && RELATION_LABELS[relation.type] && typeof relation.taskId === 'string') : []
 const subscribersOf = task => Array.isArray(task?.subscribers) ? task.subscribers.filter(id => typeof id === 'string') : []
+const PROPERTY_TYPES = [['text','Text'],['number','Number'],['select','Select'],['multiselect','Multi-select'],['date','Date'],['boolean','Boolean'],['url','URL']]
+const PROPERTY_TYPE_LABELS = Object.fromEntries(PROPERTY_TYPES)
+const customOf = task => task?.custom && typeof task.custom === 'object' && !Array.isArray(task.custom) ? task.custom : {}
 const FILTER_FIELDS = [['title','Title'],['status','Status'],['priority','Priority'],['type','Type'],['assignee','Assignee'],['label','Label'],['dueDate','Due date'],['startDate','Start date'],['estimate','Estimate']]
 const FILTER_OPERATORS = [['is','is'],['is_not','is not'],['any_of','is any of'],['contains','contains'],['is_empty','is empty'],['is_not_empty','is not empty'],['before','before'],['after','after'],['between','between']]
 const filterFieldValue = (task, field, actors) => {
@@ -1979,6 +1982,40 @@ function PeopleBlock({ task, actors, canEdit = false, disabled = false, onAssign
       h(MemberAvatar, { name: actorName(id, actors), size: 28 }), h('span', null, h('strong', null, actorName(id, actors)), h('small', null, t(role)))))))
 }
 
+function CustomFieldsBlock({ task, properties, editable, disabled, onSave }) {
+  const list = Array.isArray(properties) ? properties : []
+  const [draft, setDraft] = useState(() => customOf(task))
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  useEffect(() => { setDraft(customOf(task)); setError('') }, [task.custom])
+  if (!list.length) return null
+  const save = async next => {
+    if (busy || disabled) return
+    setBusy(true); setError('')
+    try {
+      const result = await onSave(task, { custom:next })
+      if (result !== 'committed' && result !== 'cancelled') setError(t('The custom fields could not be saved.'))
+    } catch { setError(t('The custom fields could not be saved.')) }
+    finally { setBusy(false) }
+  }
+  const change = (id, value) => { const next = { ...draft, [id]:value }; setDraft(next); if (value !== '') void save(next) }
+  const field = property => {
+    const value = draft[property.id]
+    if (property.type === 'boolean') return h('input', { type:'checkbox', checked:value === true, disabled:disabled || busy || !editable, 'aria-label':property.name, onChange:event => change(property.id, event.target.checked) })
+    if (property.type === 'select' || property.type === 'multiselect') return h('select', { multiple:property.type === 'multiselect', value:property.type === 'multiselect' ? (Array.isArray(value) ? value : []) : (value ?? ''), disabled:disabled || busy || !editable, 'aria-label':property.name,
+      onChange:event => change(property.id, property.type === 'multiselect' ? [...event.target.selectedOptions].map(option => option.value) : event.target.value) },
+      property.type === 'multiselect' ? null : h('option', { value:'' }, t('None')),
+      (property.options ?? []).map(option => h('option', { key:option, value:option }, option)))
+    return h('input', { type:property.type === 'number' ? 'number' : property.type === 'date' ? 'date' : property.type === 'url' ? 'url' : 'text', value:value ?? '', disabled:disabled || busy || !editable, 'aria-label':property.name,
+      onChange:event => setDraft(current => ({ ...current, [property.id]:event.target.value })), onBlur:() => { const nextValue = draft[property.id]; if (nextValue !== undefined) void save(draft) } })
+  }
+  if (!editable && !Object.keys(customOf(task)).length) return null
+  return h(SideSection, { title:t('Custom fields') },
+    h('div', { className:'bt-card-custom-fields' }, list.map(property => h('label', { key:property.id, className:'bt-field' },
+      h('span', null, property.name, property.required ? h('span', { className:'bt-required' }, ' *') : null), field(property)))),
+    error ? h('p', { className:'bt-form-error', role:'alert' }, error) : null)
+}
+
 function SubscribersBlock({ task, actors, editable, disabled, onSave }) {
   const current = subscribersOf(task)
   const [pick, setPick] = useState('')
@@ -2021,6 +2058,41 @@ function TaskItemLink({ item, actors, onOpen }) {
     h('small', null, [actorLabel(item.owner, actors), item.legacy ? t(stageLabelOf(item)) : stageLabelOf(item), item.legacy?.originalStatus ? t(STATUS_LABELS[item.legacy.originalStatus] ?? item.legacy.originalStatus) : '', item.stage, item.blocked ? t('Blocked') : ''].filter(Boolean).join(' · ')),
     item.status === 'working' && item.progress ? h('span', { className:'bt-board-item-progress' },
       item.progress.summary, !item.blocked && !item.stale ? ' · ' + t('Next action') + ' · ' + item.progress.next : '') : null)
+}
+
+function PropertiesView({ properties, disabled, onCreate }) {
+  const [adding, setAdding] = useState(false)
+  const [name, setName] = useState('')
+  const [type, setType] = useState('text')
+  const [options, setOptions] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const submit = async event => {
+    event.preventDefault()
+    if (busy || !name.trim()) return
+    setBusy(true); setError('')
+    try {
+      const result = await onCreate({ name:name.trim(), type, ...(type === 'select' || type === 'multiselect' ? { options:options.split(',').map(value => value.trim()).filter(Boolean) } : {}) })
+      if (result === false) setError(t('The property could not be created.'))
+      else { setName(''); setOptions(''); setAdding(false) }
+    } catch { setError(t('The property could not be created.')) }
+    finally { setBusy(false) }
+  }
+  return h('section', { className:'bt-board-section', 'aria-label':t('Custom properties') },
+    h('div', { className:'bt-board-section-heading bt-board-section-heading-row' },
+      h('div', null, h('h3', null, t('Custom properties')), h('p', null, t('Fields available on every card in this board.'))),
+      h('button', { type:'button', className:'bt-btn bt-btn-ghost', disabled, onClick:() => setAdding(value => !value) }, h(PlusIcon), t('New property'))),
+    adding ? h('form', { className:'bt-planning-form', onSubmit:submit },
+      h('label', { className:'bt-field' }, h('span', null, t('Name')), h('input', { value:name, disabled:busy, maxLength:200, 'aria-label':t('Name'), onChange:event => setName(event.target.value) })),
+      h('label', { className:'bt-field' }, h('span', null, t('Type')), h('select', { value:type, disabled:busy, 'aria-label':t('Property type'), onChange:event => setType(event.target.value) }, PROPERTY_TYPES.map(([id,label]) => h('option', { key:id, value:id }, t(label))))),
+      type === 'select' || type === 'multiselect' ? h('label', { className:'bt-field' }, h('span', null, t('Options')), h('input', { value:options, disabled:busy, placeholder:t('One per comma'), 'aria-label':t('Options'), onChange:event => setOptions(event.target.value) })) : null,
+      h('div', { className:'bt-card-editor-actions' },
+        h('button', { type:'button', className:'bt-btn bt-btn-ghost', disabled:busy, onClick:() => setAdding(false) }, t('Cancel')),
+        h('button', { type:'submit', className:'bt-btn bt-btn-primary', disabled:busy || !name.trim() }, t('Create'))),
+      error ? h('p', { className:'bt-form-error', role:'alert' }, error) : null) : null,
+    properties.length ? h('div', { className:'bt-planning-grid' }, properties.map(property => h('article', { key:property.id, className:'bt-planning-card' },
+      h('header', null, h('strong', null, property.name), h('span', { className:'bt-work-status' }, t(PROPERTY_TYPE_LABELS[property.type] ?? property.type))),
+      (property.options ?? []).length ? h('p', { className:'bt-card-muted' }, (property.options ?? []).join(' · ')) : null))) : h('p', { className:'bt-card-muted' }, t('No custom properties yet.')))
 }
 
 function IntakeView({ items, actors, disabled, onCreate, onUpdate, onAccept }) {
@@ -2372,7 +2444,7 @@ function PlanningView({ kind, items, tasks, disabled, onCreate, onOpenTask }) {
         h('button', { key:task.id, type:'button', onClick:() => onOpenTask?.(task.id) }, textValue(task.title) || task.id))) : null))) : h('p', { className:'bt-card-muted' }, t(cycles ? 'No cycles yet.' : 'No modules yet.')))
 }
 
-function TaskCardDialog({ scope, task, tasks, cycles = [], modules = [], commands, actors, targets, retired, recoveryTargets, uploadEnabled, uncertain, onCommand, onUpload, request, onClose, onOpenRelated, onCreateItem, focusReturn, boardRef, pending, busy, error, onCheck, onCancel, cancelBusy, onDuplicate }) {
+function TaskCardDialog({ scope, task, tasks, cycles = [], modules = [], properties = [], commands, actors, targets, retired, recoveryTargets, uploadEnabled, uncertain, onCommand, onUpload, request, onClose, onOpenRelated, onCreateItem, focusReturn, boardRef, pending, busy, error, onCheck, onCancel, cancelBusy, onDuplicate }) {
   const modal = useRef(null)
   const lightboxRef = useRef(null)
   const confirmationRef = useRef(null)
@@ -2555,6 +2627,7 @@ function TaskCardDialog({ scope, task, tasks, cycles = [], modules = [], command
           !legacy ? h(EstimateBlock, { task, editable: canDetails, disabled: uncertain || busy, onSave: detailsSave }) : null,
           !legacy ? h(StartDateEditor, { task, editable: canDetails, disabled: uncertain || busy, onSave: detailsSave }) : null,
           !legacy ? h(PlanningBlock, { task, cycles, modules, editable:canDetails, disabled:uncertain || busy, onSave:detailsSave }) : null,
+          h(CustomFieldsBlock, { task, properties, editable:canDetails, disabled:uncertain || busy, onSave:detailsSave }),
           h(DueEditor, { task, editable: canDetails, disabled: uncertain || busy, legacy, onSave: detailsSave }),
           h(LabelsEditor, { task, editable: canDetails, disabled: uncertain || busy, onSave: detailsSave }),
           h(DependenciesBlock, { task, tasks }),
@@ -3441,6 +3514,13 @@ function ScopedTaskBoard({ scope, title, close, request = call, goal, resolveRev
     if (!window.crypto?.randomUUID) return false
     try {
       await request('board-intake-create', { scope, operationId:window.crypto.randomUUID(), item:{ id:`intake-${window.crypto.randomUUID()}`, ...item } })
+      await load(generation.current, true); return true
+    } catch { return false }
+  }
+  const createProperty = async property => {
+    if (!window.crypto?.randomUUID) return false
+    try {
+      await request('board-property-create', { scope, operationId:window.crypto.randomUUID(), property:{ id:`property-${window.crypto.randomUUID()}`, ...property } })
       await load(generation.current, true); return true
     } catch { return false }
   }
@@ -4355,7 +4435,7 @@ function ScopedTaskBoard({ scope, title, close, request = call, goal, resolveRev
         h('button', { type: 'button', className: 'bt-card-mini', disabled: cancelBusy, onClick: () => cancel(pending) }, t('Safely cancel pending request'))) : null,
       h('div', { className: 'bt-board-toolbar' },
         h('div', { className: 'bt-board-views', role: 'group', 'aria-label': t('Board view') },
-          [['status', 'Status'], ['type', 'Type'], ...(releaseSupported ? [['release', 'Release']] : []), ['cycles', 'Cycles'], ['modules', 'Modules'], ['intake', 'Intake'], ...(archivedTasks.length > 0 || canAct ? [['archive', 'Archive']] : []), ['activity', 'Activity'], ...(scope.kind === 'room' && !retired ? [['project', 'Project coordination']] : [])].map(([id, label]) =>
+          [['status', 'Status'], ['type', 'Type'], ...(releaseSupported ? [['release', 'Release']] : []), ['cycles', 'Cycles'], ['modules', 'Modules'], ['intake', 'Intake'], ['properties', 'Properties'], ...(archivedTasks.length > 0 || canAct ? [['archive', 'Archive']] : []), ['activity', 'Activity'], ...(scope.kind === 'room' && !retired ? [['project', 'Project coordination']] : [])].map(([id, label]) =>
             h('button', { key: id, type: 'button', className: 'bt-board-view', 'aria-pressed': view === id, onClick: () => chooseView(id) }, t(label)))),
         view === 'status' ? h('div', { className: 'bt-work-layout-switch', role: 'group', 'aria-label': t('Layout') },
           [['board', 'Board'], ['list', 'List'], ['table', 'Table'], ['calendar', 'Calendar'], ['timeline', 'Timeline']].map(([id, label]) =>
@@ -4480,13 +4560,14 @@ function ScopedTaskBoard({ scope, title, close, request = call, goal, resolveRev
           view === 'cycles' ? h(PlanningView, { kind:'cycle', items:data.cycles ?? [], tasks:data.tasks, disabled:!canAct, onCreate:value => createPlanning('cycle', value), onOpenTask:id => setSelectedCard({ key, id }) }) : null,
           view === 'modules' ? h(PlanningView, { kind:'module', items:data.modules ?? [], tasks:data.tasks, disabled:!canAct, onCreate:value => createPlanning('module', value), onOpenTask:id => setSelectedCard({ key, id }) }) : null,
           view === 'intake' ? h(IntakeView, { items:data.intake ?? [], actors, disabled:!canAct, onCreate:createIntakeItem, onUpdate:updateIntakeItem, onAccept:acceptIntakeItem }) : null,
+          view === 'properties' ? h(PropertiesView, { properties:data.properties ?? [], disabled:!canAct, onCreate:createProperty }) : null,
           view === 'release' && releaseSupported ? releaseSection() : null,
           view === 'archive' ? archiveSection() : null,
           view === 'activity' ? activitySection() : null,
           view === 'project' && scope.kind === 'room' && !retired ? h(ProjectCoordinationPanel, {
             key, scope, request, tasks:data.tasks, releases, actorName:id => actorName(id, actors), openCard, visitSource,
           }) : null,
-          selected && !createFor ? h(TaskCardDialog, { key: selected.id, scope, task: selected, tasks: data.tasks, cycles:data.cycles ?? [], modules:data.modules ?? [], commands: commandsFor(selected), actors: data.capabilities?.actors,
+          selected && !createFor ? h(TaskCardDialog, { key: selected.id, scope, task: selected, tasks: data.tasks, cycles:data.cycles ?? [], modules:data.modules ?? [], properties:data.properties ?? [], commands: commandsFor(selected), actors: data.capabilities?.actors,
             targets: data.capabilities?.shareTargets?.[selected.id], retired, recoveryTargets:data.capabilities?.recoveryTargets?.[selected.id], uploadEnabled: data.capabilities?.upload === true, uncertain: !canAct, onCommand: run, onUpload: upload, request,
             onCreateItem: createEnabled && scope.kind === 'room' && !selected.shared && !selected.legacy && !selected.parentTaskId && !selected.archivedAt && !selected.blocked && !selected.stale
               && ['feature','bugfix'].includes(selected.type) && !['cancelled','done','reported'].includes(selected.status)
@@ -5225,6 +5306,8 @@ export const TASK_BOARD_CSS = `
 .bt-card-modules label{display:inline-flex;align-items:center;gap:4px;font-size:12px}
 .bt-card-relations{display:flex;flex-direction:column;gap:4px;margin-bottom:6px}
 .bt-card-relation{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12px}
+.bt-card-custom-fields{display:grid;gap:6px}
+.bt-required{color:var(--bt-danger)}
 .bt-planning-form{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;align-items:end;padding:10px;border:.5px solid var(--bt-line);border-radius:10px;background:var(--bt-card);margin-bottom:10px}
 .bt-planning-form .bt-card-editor-actions{grid-column:1/-1}
 .bt-planning-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,260px),1fr));gap:10px}
