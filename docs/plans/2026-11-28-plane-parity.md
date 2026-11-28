@@ -151,3 +151,10 @@ DS-Bot 的 `scope` 只有 `room` 与 `personal`，没有 Plane 的 workspace/pro
 - `board-list` 只投影可见目标的 relations，避免跨 board 泄漏。
 - 卡片侧栏 Relations 区可查看/添加/移除关联，走 `card-details` revision/确认流程。
 - 验证：task-store 75 tests passed；浏览器 fixture 441 assertions，0 failed。
+
+### 2026-11-29：Phase 3 富过滤器
+
+- Filters 面板新增条件构建器：字段（Title/Status/Priority/Type/Assignee/Label/Start/Due/Estimate）+ 运算符（is/is not/is any of/contains/is empty/is not empty/before/after/between）+ 多条件 AND。
+- `conditions` 可随 Saved View 保存/应用；服务端校验字段、运算符、数量和值长度。
+- 仍保留原有单值筛选；两者同时生效。
+- 验证：task-store 75 tests passed；浏览器 fixture 441 assertions，0 failed。

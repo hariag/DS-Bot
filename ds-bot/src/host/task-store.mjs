@@ -239,13 +239,24 @@ const applyCardDetails = (target, value) => {
   }
 }
 
-const VIEW_FILTER_KEYS = ['search', 'member', 'label', 'due', 'type', 'priority']
+const VIEW_FILTER_KEYS = ['search', 'member', 'label', 'due', 'type', 'priority', 'conditions']
+const VIEW_FILTER_FIELDS = new Set(['title', 'status', 'priority', 'type', 'assignee', 'label', 'dueDate', 'startDate', 'estimate'])
+const VIEW_FILTER_OPERATORS = new Set(['is', 'is_not', 'any_of', 'contains', 'is_empty', 'is_not_empty', 'before', 'after', 'between'])
 const VIEW_DISPLAY_KEYS = ['type', 'priority', 'estimate', 'startDate', 'dueDate', 'assignee', 'labels', 'checklist', 'comments', 'attachments']
 const normalizeViewFilters = value => {
   if (value === undefined) return undefined
   keysOnly(value, VIEW_FILTER_KEYS)
-  for (const item of Object.values(value)) if (typeof item !== 'string' || Buffer.byteLength(item) > 512) throw new Error('invalid view filters')
-  return { ...value }
+  for (const [key, item] of Object.entries(value)) {
+    if (key === 'conditions') {
+      if (!Array.isArray(item) || item.length > 20) throw new Error('invalid view filters')
+      for (const condition of item) {
+        keysOnly(condition, ['field', 'operator', 'value'])
+        if (!VIEW_FILTER_FIELDS.has(condition.field) || !VIEW_FILTER_OPERATORS.has(condition.operator)) throw new Error('invalid view filters')
+        if (condition.value !== undefined && (typeof condition.value !== 'string' || Buffer.byteLength(condition.value) > 512)) throw new Error('invalid view filters')
+      }
+    } else if (typeof item !== 'string' || Buffer.byteLength(item) > 512) throw new Error('invalid view filters')
+  }
+  return { ...value, ...(Array.isArray(value.conditions) ? { conditions:value.conditions.map(condition => ({ ...condition })) } : {}) }
 }
 const normalizeViewDisplay = value => {
   if (value === undefined) return undefined

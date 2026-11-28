@@ -76,6 +76,40 @@ const taskStartDate = task => textValue(task?.startDate)
 const RELATION_TYPES = [['relates_to','Relates to'], ['duplicate_of','Duplicate of'], ['blocks','Blocks'], ['blocked_by','Blocked by']]
 const RELATION_LABELS = Object.fromEntries(RELATION_TYPES)
 const relationsOf = task => Array.isArray(task?.relations) ? task.relations.filter(relation => relation && RELATION_LABELS[relation.type] && typeof relation.taskId === 'string') : []
+const FILTER_FIELDS = [['title','Title'],['status','Status'],['priority','Priority'],['type','Type'],['assignee','Assignee'],['label','Label'],['dueDate','Due date'],['startDate','Start date'],['estimate','Estimate']]
+const FILTER_OPERATORS = [['is','is'],['is_not','is not'],['any_of','is any of'],['contains','contains'],['is_empty','is empty'],['is_not_empty','is not empty'],['before','before'],['after','after'],['between','between']]
+const filterFieldValue = (task, field, actors) => {
+  if (field === 'title') return textValue(task.title)
+  if (field === 'status') return task.status ?? ''
+  if (field === 'priority') return taskPriority(task)
+  if (field === 'type') return taskType(task)
+  if (field === 'assignee') return [task.owner ?? '', actorLabel(task.owner, actors)]
+  if (field === 'label') return labelsOf(task)
+  if (field === 'dueDate') return textValue(task.dueDate).slice(0, 10)
+  if (field === 'startDate') return taskStartDate(task).slice(0, 10)
+  if (field === 'estimate') return taskEstimate(task) === null ? '' : String(taskEstimate(task))
+  return ''
+}
+function matchesFilterCondition(task, condition, actors) {
+  if (!condition || !FILTER_FIELDS.some(([id]) => id === condition.field)) return true
+  const actual = filterFieldValue(task, condition.field, actors)
+  const empty = Array.isArray(actual) ? actual.length === 0 : textValue(actual) === ''
+  if (condition.operator === 'is_empty') return empty
+  if (condition.operator === 'is_not_empty') return !empty
+  const raw = textValue(condition.value).trim()
+  const values = raw.split(',').map(value => value.trim()).filter(Boolean)
+  const has = value => Array.isArray(actual) ? actual.some(item => textValue(item).toLocaleLowerCase() === value.toLocaleLowerCase()) : textValue(actual).toLocaleLowerCase() === value.toLocaleLowerCase()
+  if (condition.operator === 'any_of') return values.some(has)
+  if (condition.operator === 'is_not') return !values.some(has)
+  if (condition.operator === 'contains') return Array.isArray(actual) ? actual.some(item => textValue(item).toLocaleLowerCase().includes(raw.toLocaleLowerCase())) : textValue(actual).toLocaleLowerCase().includes(raw.toLocaleLowerCase())
+  if (condition.operator === 'between') {
+    const [from, to] = raw.split('..')
+    return !!from && !!to && textValue(actual) >= from && textValue(actual) <= to
+  }
+  if (condition.operator === 'before') return !!raw && textValue(actual) < raw
+  if (condition.operator === 'after') return !!raw && textValue(actual) > raw
+  return values.some(has)
+}
 const taskType = task => TASK_TYPE_KEYS.has(task?.type) ? task.type : 'other'
 const releaseStatusLabel = value => t(RELEASE_STATUS_LABELS[value] ?? 'Unknown')
 const releasePosition = release => typeof release?.position === 'string' ? release.position : ''
@@ -2985,6 +3019,7 @@ function ScopedTaskBoard({ scope, title, close, request = call, goal, resolveRev
   const [dueFilter, setDueFilter] = useState('')
   const [typeFilter, setTypeFilter] = useState('')
   const [priorityFilter, setPriorityFilter] = useState('')
+  const [conditions, setConditions] = useState([])
   const [sortMode, setSortMode] = useState('')
   const preferenceKey = `ds-bot:board-prefs:${scope.kind}:${scope.id}`
   const [lanePrefs, setLanePrefs] = useState(() => {
@@ -3308,6 +3343,7 @@ function ScopedTaskBoard({ scope, title, close, request = call, goal, resolveRev
     setLayout(view.layout ?? 'board'); setWorkGroup(view.groupBy ?? 'status'); setWorkOrder(view.order ?? 'manual')
     setSearch(view.filters?.search ?? ''); setMemberFilter(view.filters?.member ?? ''); setLabelFilter(view.filters?.label ?? '')
     setDueFilter(view.filters?.due ?? ''); setTypeFilter(view.filters?.type ?? ''); setPriorityFilter(view.filters?.priority ?? '')
+    setConditions(Array.isArray(view.filters?.conditions) ? view.filters.conditions : [])
     setDisplay(view.display ?? {}); setView('status'); setViewsOpen(false)
   }
   const saveView = async () => {
@@ -3316,7 +3352,7 @@ function ScopedTaskBoard({ scope, title, close, request = call, goal, resolveRev
     try {
       await request('board-view-create', { scope, operationId:window.crypto.randomUUID(), view:{
         id:`view-${window.crypto.randomUUID()}`, name, layout, groupBy:workGroup, order:workOrder, access:'public',
-        filters:{ search, member:memberFilter, label:labelFilter, due:dueFilter, type:typeFilter, priority:priorityFilter }, display,
+        filters:{ search, member:memberFilter, label:labelFilter, due:dueFilter, type:typeFilter, priority:priorityFilter, conditions }, display,
       } })
       setViewName(''); setViewsOpen(false); await load(generation.current, true)
     } catch { setError(t('The view could not be saved.')) }
@@ -3809,7 +3845,8 @@ function ScopedTaskBoard({ scope, title, close, request = call, goal, resolveRev
     const dueOk = dueFilterMatch(task, dueFilter)
     const typeOk = !typeFilter || type === typeFilter
     const priorityOk = !priorityFilter || taskPriority(task) === priorityFilter
-    return matched && memberOk && labelOk && dueOk && typeOk && priorityOk
+    const conditionsOk = conditions.every(condition => matchesFilterCondition(task, condition, actors))
+    return matched && memberOk && labelOk && dueOk && typeOk && priorityOk && conditionsOk
   })
   const personal = scope.kind === 'personal' && scope.id === 'user'
   const retiredBoards = personal && Array.isArray(data?.retiredBoards) ? data.retiredBoards.filter(board => textValue(board?.id)) : []
@@ -3866,7 +3903,7 @@ function ScopedTaskBoard({ scope, title, close, request = call, goal, resolveRev
   const cancellableIds = selectedIds.size ? allTasks.filter(task => selectedIds.has(task.id) && canCancelTask(task, commandsFor(task))).map(task => task.id) : []
   const memberOptions = [...new Set((Array.isArray(actors) ? actors : []).map(actor => actor.id).filter(Boolean))]
   const labelOptions = [...new Set(allTasks.flatMap(labelsOf))].sort((a, b) => a.localeCompare(b))
-  const hasFilters = !!(search || memberFilter || labelFilter || dueFilter || typeFilter)
+  const hasFilters = !!(search || memberFilter || labelFilter || dueFilter || typeFilter || priorityFilter || conditions.length)
   const laneOf = task => personal && PERSONAL_COLUMNS.some(([id]) => id === task.personalProgress) ? task.personalProgress : task.status
   const canDropOn = (task, kind, stage) => {
     if (retired && kind === 'release') return false
@@ -4179,7 +4216,17 @@ function ScopedTaskBoard({ scope, title, close, request = call, goal, resolveRev
             h('option', { value: '' }, t('Any due date')), h('option', { value: 'overdue' }, t('Overdue')), h('option', { value: 'soon' }, t('Due soon')), h('option', { value: 'complete' }, t('Due complete')), h('option', { value: 'none' }, t('No due date'))),
           h('select', { value: sortMode, 'aria-label': t('Sort cards'), onChange: event => setSortMode(event.target.value) },
             h('option', { value: '' }, t('Manual order')), h('option', { value: 'due' }, t('Due date')), h('option', { value: 'priority' }, t('Priority')), h('option', { value: 'start' }, t('Start date')), h('option', { value: 'title' }, t('Title')), h('option', { value: 'type' }, t('Type'))),
-          hasFilters ? h('button', { type: 'button', className: 'bt-card-mini', onClick: () => { setSearch(''); setMemberFilter(''); setLabelFilter(''); setDueFilter(''); setTypeFilter(''); setPriorityFilter('') } }, t('Clear filters')) : null),
+          h('div', { className:'bt-filter-conditions' },
+            h('div', { className:'bt-filter-conditions-head' }, h('strong', null, t('Filter conditions')), h('button', { type:'button', className:'bt-card-mini', onClick:() => setConditions(current => [...current, { field:'status', operator:'is', value:'' }]) }, t('Add condition'))),
+            conditions.map((condition, index) => h('div', { key:index, className:'bt-filter-condition' },
+              h('select', { value:condition.field, 'aria-label':t('Filter field'), onChange:event => setConditions(current => current.map((item, at) => at === index ? { ...item, field:event.target.value } : item)) },
+                FILTER_FIELDS.map(([id,label]) => h('option', { key:id, value:id }, t(label)))),
+              h('select', { value:condition.operator, 'aria-label':t('Filter operator'), onChange:event => setConditions(current => current.map((item, at) => at === index ? { ...item, operator:event.target.value } : item)) },
+                FILTER_OPERATORS.map(([id,label]) => h('option', { key:id, value:id }, t(label)))),
+              ['is_empty','is_not_empty'].includes(condition.operator) ? null : h('input', { value:condition.value, placeholder:condition.operator === 'between' ? '2026-01-01..2026-12-31' : t('Value'), 'aria-label':t('Filter value'), onChange:event => setConditions(current => current.map((item, at) => at === index ? { ...item, value:event.target.value } : item)) }),
+              h('button', { type:'button', className:'bt-card-mini', 'aria-label':t('Remove condition'), onClick:() => setConditions(current => current.filter((_, at) => at !== index)) }, '×'))),
+            conditions.length ? h('p', { className:'bt-card-muted' }, t('All conditions must match.')) : null),
+          hasFilters ? h('button', { type: 'button', className: 'bt-card-mini', onClick: () => { setSearch(''); setMemberFilter(''); setLabelFilter(''); setDueFilter(''); setTypeFilter(''); setPriorityFilter(''); setConditions([]) } }, t('Clear filters')) : null),
         proposalSupported ? h('button', { type: 'button', className: 'bt-board-changes' + (changesOpen ? ' bt-board-changes-open' : '') + (proposalUnread > 0 && !changesOpen ? ' bt-board-changes-new' : ''), 'aria-pressed': changesOpen,
           onClick: () => { setChangesOpen(value => !value); if (!changesOpen) { setProposalUnread(0); void load() } } },
         t('Changes'), proposals.length ? h('span', { className: 'bt-board-count' }, proposals.length) : null) : null,
@@ -4344,6 +4391,12 @@ export const TASK_BOARD_CSS = `
 .bt-board-filters{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .bt-board-dialog .bt-board-filters select{height:32px;padding:0 26px 0 12px;border:0;border-radius:999px;background:var(--bt-hover);color:var(--bt-ink-2);font-size:12px;line-height:16px;appearance:none;background-image:linear-gradient(45deg,transparent 50%,currentColor 50%),linear-gradient(135deg,currentColor 50%,transparent 50%);background-position:calc(100% - 14px) 14px,calc(100% - 10px) 14px;background-size:4px 4px,4px 4px;background-repeat:no-repeat}
 .bt-board-dialog .bt-board-filters select:hover{background-color:var(--bt-active);color:var(--bt-ink)}
+.bt-filter-conditions{display:flex;flex-direction:column;gap:5px;flex:1 0 100%;padding-top:6px;border-top:.5px solid var(--bt-line)}
+.bt-filter-conditions-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.bt-filter-conditions-head strong{font-size:11px;color:var(--bt-ink-2)}
+.bt-filter-condition{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
+.bt-filter-condition select,.bt-filter-condition input{height:28px;padding:0 8px;border:1px solid var(--bt-line);border-radius:6px;background:var(--bt-main);color:var(--bt-ink);font:inherit;font-size:11px}
+.bt-filter-condition input{min-width:140px;flex:1}
 .bt-board-review-tools{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr));align-items:start;gap:10px;padding:10px 24px;border-bottom:1px solid var(--bt-line);flex:none;max-height:min(42vh,420px);overflow:auto}
 .bt-board-review-tools:has(.bt-recovery-panel[open]){max-height:min(68vh,680px)}
 .bt-board-error,.bt-board-pending{padding:9px 24px;background:color-mix(in srgb,var(--bt-danger) 8%,var(--bt-card));color:var(--bt-ink);font-size:12px;line-height:18px;border-bottom:1px solid var(--bt-line)}
