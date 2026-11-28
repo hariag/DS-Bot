@@ -23,6 +23,9 @@ const validCustomValue = (property, value) => {
   if (property.type === 'multiselect') return Array.isArray(value) && value.every(entry => typeof entry === 'string' && (property.options ?? []).includes(entry))
   return typeof value === 'string' && value.length <= 2000
 }
+const missingRequiredCustom = (properties, custom = {}) => (properties ?? []).filter(property => property.required
+  && (custom[property.id] === undefined || custom[property.id] === null || custom[property.id] === ''
+    || (Array.isArray(custom[property.id]) && custom[property.id].length === 0))).map(property => property.name)
 const retiredCommands = new Set(['card-comment', 'card-comment-edit', 'card-comment-delete', 'card-details', 'cancel', 'close-held-delivery', 'archive', 'unarchive', 'restore', 'recover-to-room', 'release-assign'])
 const canDetachRetiredRelease = (task, release) => !task.parentTaskId && task.releaseId && release?.scope === task.scope
   && ['draft','queued'].includes(release.status)
@@ -402,6 +405,10 @@ export function createBoardApi({ store, roster, assertWritable, images, goalImag
         }
       } else if (input.type === 'submit' || input.type === 'restore') {
         if (input.type === 'submit' ? task.status !== 'draft' : task.status !== 'cancelled') throw fail('Task status does not allow this action')
+        if (input.type === 'submit') {
+          const missing = missingRequiredCustom(board.properties, task.custom)
+          if (missing.length) throw fail(`Complete required custom properties: ${missing.join(', ')}`)
+        }
       } else if (input.type === 'cancel') {
         if (task.status === 'done' || task.status === 'cancelled') throw fail('Task status does not allow this action')
         if (value !== undefined && value !== null && (typeof value !== 'object' || Array.isArray(value) || (value.reason !== undefined && (typeof value.reason !== 'string' || value.reason.length > 500)))) throw fail('Invalid cancellation reason')

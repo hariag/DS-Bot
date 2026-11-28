@@ -3,11 +3,12 @@ import assert from 'node:assert/strict'
 import { createBoardApi } from '../../src/host/board-api.js'
 
 function fixture() {
-  const rows = []; const operations = new Map()
+  const rows = []; const operations = new Map(); const properties = []
   const state = { revision: 2, rooms: { room: { members: ['one', 'two'] } }, bots: { one: { name: 'One' }, two: { name: 'Two' }, private: { private: true, name: 'Secret' } } }
   let writable = true, limit = 1000
   const store = {
     limits: () => ({ tasks:limit, dependencies:100 }),
+    listProperties: () => properties,
     list: () => rows,
     get: id => rows.find(row => row.id === id),
     operation: id => operations.get(id),
@@ -44,7 +45,7 @@ function fixture() {
     },
   }
   const api = createBoardApi({ store, roster: () => state, assertWritable: () => { if (!writable) throw new Error('locked') } })
-  return { api, state, store, rows, setWritable: v => { writable = v }, setLimit: v => { limit = v } }
+  return { api, state, store, rows, properties, setWritable: v => { writable = v }, setLimit: v => { limit = v } }
 }
 const room = { kind: 'room', id: 'room' }
 const user = { kind: 'user' }
@@ -254,6 +255,16 @@ test('card details are scoped, explicit capabilities and do not leak into shared
   f.setWritable(false)
   assert.equal(f.api.list(room,user).capabilities.commands.task1.length,0)
   assert.throws(()=>f.api.command(room,user,{...request,operationId:'locked',expectedRevision:2}),/locked/)
+})
+
+test('required custom properties gate draft submission', () => {
+  const f = fixture()
+  f.properties.push({ id:'severity', name:'Severity', type:'text', required:true, revision:1 })
+  const card = f.api.create(room, user, { ...proposal, draft:true })
+  assert.throws(() => f.api.command(room, user, { operationId:'submit-empty', taskId:card.id, expectedRevision:card.revision, type:'submit' }), /Complete required custom properties: Severity/)
+  const filled = f.api.command(room, user, { operationId:'fill-severity', taskId:card.id, expectedRevision:card.revision, type:'card-details', value:{ custom:{ severity:'Major' } } })
+  assert.equal(filled.custom.severity, 'Major')
+  assert.equal(f.api.command(room, user, { operationId:'submit-filled', taskId:card.id, expectedRevision:filled.revision, type:'submit' }).status, 'proposed')
 })
 
 test('card fields, ordering and comment commands cross the API while a Bot stays unauthorized', () => {

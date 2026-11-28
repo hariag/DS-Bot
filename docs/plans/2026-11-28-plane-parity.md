@@ -206,3 +206,9 @@ DS-Bot 的 `scope` 只有 `room` 与 `personal`，没有 Plane 的 workspace/pro
 - 新增 Analytics 视图：Total/Open/Done/Overdue/Blocked/Completion 汇总，以及 By status/priority/type/assignee/cycle 条形分布。
 - 只读取当前筛选后的 `activeFiltered`，不改变任务数据；无新 API/权限路径。
 - 验证：浏览器 fixture 446 assertions，0 failed。
+
+### 2026-11-29：Workflow 必填属性门禁
+
+- `required` 自定义属性在 **submit**（draft → proposed）时校验；缺失返回可读错误，列出属性名。
+- 这是首个 workflow gate；状态迁移图/条件脚本仍未实现。
+- 验证：board-api 23 tests passed。
