@@ -2059,6 +2059,15 @@ async function runBrowserCases() {
   await page.getByLabel('Filter by priority').selectOption('low')
   await page.waitForFunction(()=>document.querySelectorAll('article.bt-board-card').length===0)
   await page.getByLabel('Filter by priority').selectOption('')
+  await page.getByRole('button',{name:'Add condition',exact:true}).click()
+  await page.getByLabel('Filter field').selectOption('priority')
+  await page.getByLabel('Filter operator').selectOption('is')
+  await page.getByLabel('Filter value').fill('high')
+  await page.waitForFunction(()=>document.querySelectorAll('article.bt-board-card').length===1)
+  await page.getByLabel('Filter value').fill('low')
+  await page.waitForFunction(()=>document.querySelectorAll('article.bt-board-card').length===0)
+  await page.getByRole('button',{name:'Remove condition',exact:true}).click()
+  await page.waitForFunction(()=>document.querySelectorAll('article.bt-board-card').length===1)
 
   // Plane layouts: List, Table, Calendar and Timeline all render the same
   // work-item set; Board remains the existing Status view.

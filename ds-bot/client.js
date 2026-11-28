@@ -18825,6 +18825,22 @@ var ZH = {
   "Add relation": "添加关联",
   "No relations yet.": "暂无关联。",
   "The relations could not be saved.": "关联保存失败。",
+  "Filter conditions": "筛选条件",
+  "Add condition": "添加条件",
+  "Filter field": "筛选字段",
+  "Filter operator": "筛选运算符",
+  "Filter value": "筛选值",
+  "Remove condition": "移除条件",
+  "All conditions must match.": "所有条件都必须满足。",
+  "is": "等于",
+  "is not": "不等于",
+  "is any of": "是以下任意值",
+  "contains": "包含",
+  "is empty": "为空",
+  "is not empty": "不为空",
+  "before": "早于",
+  "after": "晚于",
+  "between": "介于",
   "Labels": "标签",
   "Labels, one per line": "标签，每行一个",
   "Checklist": "清单",
@@ -68207,6 +68223,40 @@ var taskStartDate = (task) => textValue(task?.startDate);
 var RELATION_TYPES = [["relates_to", "Relates to"], ["duplicate_of", "Duplicate of"], ["blocks", "Blocks"], ["blocked_by", "Blocked by"]];
 var RELATION_LABELS = Object.fromEntries(RELATION_TYPES);
 var relationsOf = (task) => Array.isArray(task?.relations) ? task.relations.filter((relation) => relation && RELATION_LABELS[relation.type] && typeof relation.taskId === "string") : [];
+var FILTER_FIELDS = [["title", "Title"], ["status", "Status"], ["priority", "Priority"], ["type", "Type"], ["assignee", "Assignee"], ["label", "Label"], ["dueDate", "Due date"], ["startDate", "Start date"], ["estimate", "Estimate"]];
+var FILTER_OPERATORS = [["is", "is"], ["is_not", "is not"], ["any_of", "is any of"], ["contains", "contains"], ["is_empty", "is empty"], ["is_not_empty", "is not empty"], ["before", "before"], ["after", "after"], ["between", "between"]];
+var filterFieldValue = (task, field3, actors) => {
+  if (field3 === "title") return textValue(task.title);
+  if (field3 === "status") return task.status ?? "";
+  if (field3 === "priority") return taskPriority(task);
+  if (field3 === "type") return taskType(task);
+  if (field3 === "assignee") return [task.owner ?? "", actorLabel(task.owner, actors)];
+  if (field3 === "label") return labelsOf(task);
+  if (field3 === "dueDate") return textValue(task.dueDate).slice(0, 10);
+  if (field3 === "startDate") return taskStartDate(task).slice(0, 10);
+  if (field3 === "estimate") return taskEstimate(task) === null ? "" : String(taskEstimate(task));
+  return "";
+};
+function matchesFilterCondition(task, condition, actors) {
+  if (!condition || !FILTER_FIELDS.some(([id]) => id === condition.field)) return true;
+  const actual = filterFieldValue(task, condition.field, actors);
+  const empty = Array.isArray(actual) ? actual.length === 0 : textValue(actual) === "";
+  if (condition.operator === "is_empty") return empty;
+  if (condition.operator === "is_not_empty") return !empty;
+  const raw = textValue(condition.value).trim();
+  const values = raw.split(",").map((value) => value.trim()).filter(Boolean);
+  const has = (value) => Array.isArray(actual) ? actual.some((item) => textValue(item).toLocaleLowerCase() === value.toLocaleLowerCase()) : textValue(actual).toLocaleLowerCase() === value.toLocaleLowerCase();
+  if (condition.operator === "any_of") return values.some(has);
+  if (condition.operator === "is_not") return !values.some(has);
+  if (condition.operator === "contains") return Array.isArray(actual) ? actual.some((item) => textValue(item).toLocaleLowerCase().includes(raw.toLocaleLowerCase())) : textValue(actual).toLocaleLowerCase().includes(raw.toLocaleLowerCase());
+  if (condition.operator === "between") {
+    const [from, to] = raw.split("..");
+    return !!from && !!to && textValue(actual) >= from && textValue(actual) <= to;
+  }
+  if (condition.operator === "before") return !!raw && textValue(actual) < raw;
+  if (condition.operator === "after") return !!raw && textValue(actual) > raw;
+  return values.some(has);
+}
 var taskType = (task) => TASK_TYPE_KEYS.has(task?.type) ? task.type : "other";
 var releaseStatusLabel = (value) => t(RELEASE_STATUS_LABELS[value] ?? "Unknown");
 var releasePosition = (release) => typeof release?.position === "string" ? release.position : "";
@@ -72772,6 +72822,7 @@ function ScopedTaskBoard({ scope, title, close, request = call, goal, resolveRev
   const [dueFilter, setDueFilter] = (0, import_react82.useState)("");
   const [typeFilter, setTypeFilter] = (0, import_react82.useState)("");
   const [priorityFilter, setPriorityFilter] = (0, import_react82.useState)("");
+  const [conditions, setConditions] = (0, import_react82.useState)([]);
   const [sortMode, setSortMode] = (0, import_react82.useState)("");
   const preferenceKey = `ds-bot:board-prefs:${scope.kind}:${scope.id}`;
   const [lanePrefs, setLanePrefs] = (0, import_react82.useState)(() => {
@@ -73260,6 +73311,7 @@ function ScopedTaskBoard({ scope, title, close, request = call, goal, resolveRev
     setDueFilter(view2.filters?.due ?? "");
     setTypeFilter(view2.filters?.type ?? "");
     setPriorityFilter(view2.filters?.priority ?? "");
+    setConditions(Array.isArray(view2.filters?.conditions) ? view2.filters.conditions : []);
     setDisplay(view2.display ?? {});
     setView("status");
     setViewsOpen(false);
@@ -73275,7 +73327,7 @@ function ScopedTaskBoard({ scope, title, close, request = call, goal, resolveRev
         groupBy: workGroup,
         order: workOrder,
         access: "public",
-        filters: { search, member: memberFilter, label: labelFilter, due: dueFilter, type: typeFilter, priority: priorityFilter },
+        filters: { search, member: memberFilter, label: labelFilter, due: dueFilter, type: typeFilter, priority: priorityFilter, conditions },
         display
       } });
       setViewName("");
@@ -73920,7 +73972,8 @@ function ScopedTaskBoard({ scope, title, close, request = call, goal, resolveRev
     const dueOk = dueFilterMatch(task, dueFilter);
     const typeOk = !typeFilter || type === typeFilter;
     const priorityOk = !priorityFilter || taskPriority(task) === priorityFilter;
-    return matched && memberOk && labelOk && dueOk && typeOk && priorityOk;
+    const conditionsOk = conditions.every((condition) => matchesFilterCondition(task, condition, actors));
+    return matched && memberOk && labelOk && dueOk && typeOk && priorityOk && conditionsOk;
   });
   const personal = scope.kind === "personal" && scope.id === "user";
   const retiredBoards = personal && Array.isArray(data?.retiredBoards) ? data.retiredBoards.filter((board) => textValue(board?.id)) : [];
@@ -73969,7 +74022,7 @@ function ScopedTaskBoard({ scope, title, close, request = call, goal, resolveRev
   const cancellableIds = selectedIds.size ? allTasks.filter((task) => selectedIds.has(task.id) && canCancelTask(task, commandsFor(task))).map((task) => task.id) : [];
   const memberOptions = [...new Set((Array.isArray(actors) ? actors : []).map((actor) => actor.id).filter(Boolean))];
   const labelOptions = [...new Set(allTasks.flatMap(labelsOf))].sort((a, b2) => a.localeCompare(b2));
-  const hasFilters = !!(search || memberFilter || labelFilter || dueFilter || typeFilter);
+  const hasFilters = !!(search || memberFilter || labelFilter || dueFilter || typeFilter || priorityFilter || conditions.length);
   const laneOf = (task) => personal && PERSONAL_COLUMNS.some(([id]) => id === task.personalProgress) ? task.personalProgress : task.status;
   const canDropOn = (task, kind, stage) => {
     if (retired && kind === "release") return false;
@@ -74537,6 +74590,28 @@ function ScopedTaskBoard({ scope, title, close, request = call, goal, resolveRev
             (0, import_react82.createElement)("option", { value: "title" }, t("Title")),
             (0, import_react82.createElement)("option", { value: "type" }, t("Type"))
           ),
+          (0, import_react82.createElement)(
+            "div",
+            { className: "bt-filter-conditions" },
+            (0, import_react82.createElement)("div", { className: "bt-filter-conditions-head" }, (0, import_react82.createElement)("strong", null, t("Filter conditions")), (0, import_react82.createElement)("button", { type: "button", className: "bt-card-mini", onClick: () => setConditions((current3) => [...current3, { field: "status", operator: "is", value: "" }]) }, t("Add condition"))),
+            conditions.map((condition, index) => (0, import_react82.createElement)(
+              "div",
+              { key: index, className: "bt-filter-condition" },
+              (0, import_react82.createElement)(
+                "select",
+                { value: condition.field, "aria-label": t("Filter field"), onChange: (event) => setConditions((current3) => current3.map((item, at2) => at2 === index ? { ...item, field: event.target.value } : item)) },
+                FILTER_FIELDS.map(([id, label]) => (0, import_react82.createElement)("option", { key: id, value: id }, t(label)))
+              ),
+              (0, import_react82.createElement)(
+                "select",
+                { value: condition.operator, "aria-label": t("Filter operator"), onChange: (event) => setConditions((current3) => current3.map((item, at2) => at2 === index ? { ...item, operator: event.target.value } : item)) },
+                FILTER_OPERATORS.map(([id, label]) => (0, import_react82.createElement)("option", { key: id, value: id }, t(label)))
+              ),
+              ["is_empty", "is_not_empty"].includes(condition.operator) ? null : (0, import_react82.createElement)("input", { value: condition.value, placeholder: condition.operator === "between" ? "2026-01-01..2026-12-31" : t("Value"), "aria-label": t("Filter value"), onChange: (event) => setConditions((current3) => current3.map((item, at2) => at2 === index ? { ...item, value: event.target.value } : item)) }),
+              (0, import_react82.createElement)("button", { type: "button", className: "bt-card-mini", "aria-label": t("Remove condition"), onClick: () => setConditions((current3) => current3.filter((_, at2) => at2 !== index)) }, "×")
+            )),
+            conditions.length ? (0, import_react82.createElement)("p", { className: "bt-card-muted" }, t("All conditions must match.")) : null
+          ),
           hasFilters ? (0, import_react82.createElement)("button", { type: "button", className: "bt-card-mini", onClick: () => {
             setSearch("");
             setMemberFilter("");
@@ -74544,6 +74619,7 @@ function ScopedTaskBoard({ scope, title, close, request = call, goal, resolveRev
             setDueFilter("");
             setTypeFilter("");
             setPriorityFilter("");
+            setConditions([]);
           } }, t("Clear filters")) : null
         ),
         proposalSupported ? (0, import_react82.createElement)(
@@ -74883,6 +74959,12 @@ var TASK_BOARD_CSS = `
 .bt-board-filters{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .bt-board-dialog .bt-board-filters select{height:32px;padding:0 26px 0 12px;border:0;border-radius:999px;background:var(--bt-hover);color:var(--bt-ink-2);font-size:12px;line-height:16px;appearance:none;background-image:linear-gradient(45deg,transparent 50%,currentColor 50%),linear-gradient(135deg,currentColor 50%,transparent 50%);background-position:calc(100% - 14px) 14px,calc(100% - 10px) 14px;background-size:4px 4px,4px 4px;background-repeat:no-repeat}
 .bt-board-dialog .bt-board-filters select:hover{background-color:var(--bt-active);color:var(--bt-ink)}
+.bt-filter-conditions{display:flex;flex-direction:column;gap:5px;flex:1 0 100%;padding-top:6px;border-top:.5px solid var(--bt-line)}
+.bt-filter-conditions-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.bt-filter-conditions-head strong{font-size:11px;color:var(--bt-ink-2)}
+.bt-filter-condition{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
+.bt-filter-condition select,.bt-filter-condition input{height:28px;padding:0 8px;border:1px solid var(--bt-line);border-radius:6px;background:var(--bt-main);color:var(--bt-ink);font:inherit;font-size:11px}
+.bt-filter-condition input{min-width:140px;flex:1}
 .bt-board-review-tools{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr));align-items:start;gap:10px;padding:10px 24px;border-bottom:1px solid var(--bt-line);flex:none;max-height:min(42vh,420px);overflow:auto}
 .bt-board-review-tools:has(.bt-recovery-panel[open]){max-height:min(68vh,680px)}
 .bt-board-error,.bt-board-pending{padding:9px 24px;background:color-mix(in srgb,var(--bt-danger) 8%,var(--bt-card));color:var(--bt-ink);font-size:12px;line-height:18px;border-bottom:1px solid var(--bt-line)}
