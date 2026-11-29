@@ -68201,6 +68201,7 @@ function ProjectCoordinationPanel({ scope, request, tasks, releases, actorName: 
 var import_react82 = require("react");
 var import_react_dom13 = require("react-dom");
 var activeBoardInstance = null;
+var BOARD_LIST_TIMEOUT_MS = 15e3;
 var COLUMNS2 = [
   ["draft", "Draft"],
   ["proposed", "Preparing"],
@@ -73522,9 +73523,15 @@ function ScopedTaskBoard({ scope, title, close, request = call, goal, resolveRev
   const load = async (epoch = generation.current, preserveError = false) => {
     const sequence = ++loadSequence.current;
     reading.current = sequence;
+    const controller = new AbortController();
+    let timer2;
     try {
       const includeRecovery = recoveryScope.current === key;
-      const next = await request("board-list", { scope, includeRecovery });
+      const pending2 = request("board-list", { scope, includeRecovery }, controller.signal);
+      const timeout = new Promise((_, reject) => {
+        timer2 = setTimeout(() => reject(Object.assign(new Error("Board load timed out"), { name: "AbortError" })), BOARD_LIST_TIMEOUT_MS);
+      });
+      const next = await Promise.race([pending2, timeout]);
       if (!current2(epoch) || sequence !== loadSequence.current) return;
       if (!next || !Array.isArray(next.tasks)) throw new Error(t("Invalid board response"));
       boardColumns(next.tasks);
@@ -73538,9 +73545,11 @@ function ScopedTaskBoard({ scope, title, close, request = call, goal, resolveRev
     } catch (caught) {
       if (current2(epoch) && sequence === loadSequence.current) {
         if (recoveryScope.current === key) setData((existing) => existing?.key === key ? { key, value: { ...existing.value, recovery: null } } : existing);
-        setError(caught?.message || t("Unable to load board"));
+        setError(caught?.name === "AbortError" ? t("Board unavailable") : caught?.message || t("Unable to load board"));
+        if (caught?.name === "AbortError") controller.abort();
       }
     } finally {
+      clearTimeout(timer2);
       if (reading.current === sequence) reading.current = null;
     }
     return false;

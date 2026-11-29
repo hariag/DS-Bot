@@ -11,6 +11,9 @@ import { SPRING_SHAPE } from './motion.js'
 // stay open; mounting another one closes the previous instance first.
 let activeBoardInstance = null
 
+// A stalled host response must not leave the board on "Loading…" forever.
+const BOARD_LIST_TIMEOUT_MS = 15_000
+
 // The server supplies already-authorized tasks; never infer membership or filter
 // another actor's private tasks in the browser.
 // Workflow lanes in the Status view. `ready` is the delivery step between scheduling
@@ -3437,9 +3440,18 @@ function ScopedTaskBoard({ scope, title, close, request = call, goal, resolveRev
   const load = async (epoch = generation.current, preserveError = false) => {
     const sequence = ++loadSequence.current
     reading.current = sequence
+    const controller = new AbortController()
+    let timer
     try {
       const includeRecovery = recoveryScope.current === key
-      const next = await request('board-list', { scope, includeRecovery })
+      // The host can fail to answer a board read at all (for example while its
+      // state refresh waits on another writer). Race the request so the dialog
+      // leaves "Loading…" even when the request never settles.
+      const pending = request('board-list', { scope, includeRecovery }, controller.signal)
+      const timeout = new Promise((_, reject) => {
+        timer = setTimeout(() => reject(Object.assign(new Error('Board load timed out'), { name: 'AbortError' })), BOARD_LIST_TIMEOUT_MS)
+      })
+      const next = await Promise.race([pending, timeout])
       if (!current(epoch) || sequence !== loadSequence.current) return
       if (!next || !Array.isArray(next.tasks)) throw new Error(t('Invalid board response'))
       boardColumns(next.tasks)
@@ -3453,9 +3465,11 @@ function ScopedTaskBoard({ scope, title, close, request = call, goal, resolveRev
     } catch (caught) {
       if (current(epoch) && sequence === loadSequence.current) {
         if (recoveryScope.current === key) setData(existing => existing?.key === key ? { key, value:{ ...existing.value, recovery:null } } : existing)
-        setError(caught?.message || t('Unable to load board'))
+        setError(caught?.name === 'AbortError' ? t('Board unavailable') : caught?.message || t('Unable to load board'))
+        if (caught?.name === 'AbortError') controller.abort()
       }
     } finally {
+      clearTimeout(timer)
       if (reading.current === sequence) reading.current = null
     }
     return false
