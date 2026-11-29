@@ -305,6 +305,10 @@ export function install(rt) {
     if (stopped || rt.readOnly() !== undefined) return
     const next = change(turns[id])
     if (next === turns[id]) return
+    if (recoveringTurns[id]?.unverified === true) {
+      const { [id]: _, ...rest } = recoveringTurns
+      recoveringTurns = rest
+    }
     turns = { ...turns }
     if (next === undefined) delete turns[id]
     else turns[id] = next

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, test } from 'node:test'
@@ -450,6 +450,87 @@ test('unconfirmed tool/call without tool/result is held as TURN_UNVERIFIED inste
   t.mock.timers.tick(RESUME_DELAY_MS + 100)
   await sleepUntil(() => diagnostics.some(d => d?.code === 'TURN_UNVERIFIED'), 3000, 'should record TURN_UNVERIFIED')
   assert.equal(calls.length, 0, 'must not blindly re-run unconfirmed side-effectful tool turn')
+})
+
+test('completed subsequent turn clears TURN_UNVERIFIED hold from recoveringTurns, inflight.json, and hasPendingRecovery', async (t) => {
+  const base = tempBase('ds-bot-coord-clear-unverified-')
+  const home = join(base, 'bot')
+  mkdirSync(home, { recursive: true })
+  writeFileSync(join(home, 'state.json'), JSON.stringify(seedTeam()))
+
+  const logs = new Map([
+    ['dm-a', [
+      { type: 'turn/start', seq: 1, data: { turn: 1 } },
+      { type: 'user/message', seq: 2, data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Deploy A' }] } },
+      { type: 'tool/call', seq: 3, data: { callId: 'call-a', name: 'bash', arguments: '{"command":"a.sh"}' } },
+    ]],
+    ['dm-b', [
+      { type: 'turn/start', seq: 1, data: { turn: 1 } },
+      { type: 'user/message', seq: 2, data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Deploy B' }] } },
+      { type: 'tool/call', seq: 3, data: { callId: 'call-b', name: 'bash', arguments: '{"command":"b.sh"}' } },
+    ]],
+  ])
+  const makeCtx = () => {
+    const sessions = { flush: async () => true }
+    const sessionController = {
+      inspect: async sid => ({ events: logs.get(sid) ?? [] }),
+      resolveAgent: async sid => ({
+        agent: {
+          id: sid,
+          status: 'idle',
+          inbox: { nextStep: [], nextTurn: [] },
+          session: { id: sid, snapshotEvents: () => logs.get(sid) ?? [] },
+          followup: () => {},
+          steer: () => {},
+          inject: () => {},
+        },
+      }),
+    }
+    const ctx = fakeContext({ services: { sessions, sessionController } })
+    ctx.sessions = sessions
+    ctx.sessionController = sessionController
+    return ctx
+  }
+
+  const ctx1 = makeCtx()
+  const rt1 = createRuntime(ctx1, { home })
+  await rt1.load()
+  rt1.coordination.upsertTurn('dm-a', { botId: 'a', turn: 1, since: Date.now() })
+  rt1.coordination.upsertTurn('dm-b', { botId: 'b', turn: 1, since: Date.now() })
+  await ctx1.dispose()
+
+  const diagnostics = []
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const ctx2 = makeCtx()
+  const rt2 = createRuntime(ctx2, { home })
+  const origNote = rt2.noteFailure
+  rt2.noteFailure = (entry) => { diagnostics.push(entry); return origNote?.(entry) }
+  t.after(async () => { await ctx2.dispose() })
+  await rt2.load()
+  t.mock.timers.tick(RESUME_DELAY_MS + 100)
+  await sleepUntil(() => diagnostics.filter(d => d?.code === 'TURN_UNVERIFIED').length === 2, 3000, 'both turns held unverified')
+
+  assert.equal(rt2.hasPendingRecovery('dm-a'), true)
+  assert.equal(rt2.hasPendingRecovery('dm-b'), true)
+  await rt2.flushInflight()
+
+  const emitSessionEvent = (session, event) => {
+    for (const listener of ctx2.listeners.get('session/event') ?? []) listener(session, event)
+  }
+  emitSessionEvent({ id: 'dm-a' }, { type: 'turn/start', time: Date.now(), data: { turn: 2 } })
+  emitSessionEvent({ id: 'dm-a' }, { type: 'turn/end', time: Date.now(), data: { turn: 2, reason: { kind: 'completed' } } })
+  await rt2.flushInflight()
+
+  assert.equal(rt2.hasPendingRecovery('dm-a'), false, 'completed subsequent turn must clear pending recovery on dm-a')
+  assert.equal(rt2.hasPendingRecovery('dm-b'), true, 'unrelated unverified turn dm-b must remain held')
+
+  const mirror = JSON.parse(readFileSync(join(home, 'inflight.json'), 'utf8'))
+  assert.equal('dm-a' in (mirror.turns ?? {}), false, 'inflight.json mirror must drop cleared dm-a turn')
+  assert.equal(mirror.turns?.['dm-b']?.unverified, true, 'inflight.json mirror must retain untouched dm-b unverified turn')
+
+  const stored = rt2.coordination.loadInitialState()
+  assert.equal('dm-a' in (stored.turns ?? {}), false, 'coordination.sqlite must not keep cleared dm-a turn')
+  assert.equal(stored.turns?.['dm-b']?.unverified, true, 'coordination.sqlite must keep untouched dm-b unverified turn')
 })
 
 test('read-only host never creates or mutates coordination.sqlite', async (t) => {
