@@ -73334,14 +73334,20 @@ function ProposalPanel({ proposals, actors, tasks, releases, disabled, issues, o
 function TaskBoard(props) {
   const [destination, setDestination] = (0, import_react82.useState)(null);
   const instance = (0, import_react82.useRef)(null);
-  if (instance.current === null) instance.current = /* @__PURE__ */ Symbol("task-board");
+  if (instance.current === null) instance.current = "board-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2);
   const closeRef = (0, import_react82.useRef)(props.close);
   closeRef.current = props.close;
   (0, import_react82.useLayoutEffect)(() => {
     const previous = activeBoardInstance;
     activeBoardInstance = { id: instance.current, close: () => closeRef.current?.() };
     if (previous && previous.id !== instance.current) previous.close();
+    const timer2 = setTimeout(() => {
+      for (const node of document.querySelectorAll(".bt-board-backdrop")) {
+        if (node.getAttribute("data-board-instance") !== instance.current) node.remove();
+      }
+    }, 0);
     return () => {
+      clearTimeout(timer2);
       if (activeBoardInstance?.id === instance.current) activeBoardInstance = null;
     };
   }, []);
@@ -73356,17 +73362,19 @@ function TaskBoard(props) {
       request: props.request,
       initialCardId: route.taskId,
       close,
-      backToPersonal: route.retired === true
+      backToPersonal: route.retired === true,
+      instanceId: instance.current
     });
   }
   return (0, import_react82.createElement)(ScopedTaskBoard, {
     ...props,
     initialProject: !!route,
+    instanceId: instance.current,
     visitSource: (roomId, name, taskId) => setDestination({ source: sourceKey, roomId, name, taskId }),
     visitRetired: (roomId) => setDestination({ source: sourceKey, roomId, name: t("Deleted group task board"), retired: true })
   });
 }
-function ScopedTaskBoard({ scope, title, close, request = call, goal, resolveReview, refreshGoal, currentRoomGoal, initialReview = false, initialCardId, initialProject, visitSource, visitRetired, backToPersonal = false }) {
+function ScopedTaskBoard({ scope, title, close, request = call, goal, resolveReview, refreshGoal, currentRoomGoal, initialReview = false, initialCardId, initialProject, visitSource, visitRetired, backToPersonal = false, instanceId }) {
   const [visible, setVisible] = (0, import_react82.useState)(true);
   const [snapshot, setData] = (0, import_react82.useState)(null);
   const [error, setError] = (0, import_react82.useState)("");
@@ -75133,7 +75141,7 @@ function ScopedTaskBoard({ scope, title, close, request = call, goal, resolveRev
   if (!visible) return null;
   return (0, import_react_dom13.createPortal)((0, import_react82.createElement)(
     "div",
-    { className: "bt-board-backdrop" },
+    { className: "bt-board-backdrop", "data-board-instance": instanceId },
     (0, import_react82.createElement)(
       "section",
       { ref: dialog, tabIndex: -1, className: "bt-board-dialog", role: "dialog", "aria-modal": selectedCard || createFor ? "false" : "true", "aria-label": title || t("Task board") },

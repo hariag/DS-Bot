@@ -234,5 +234,6 @@ DS-Bot 的 `scope` 只有 `room` 与 `personal`，没有 Plane 的 workspace/pro
 ### 2026-11-29：全局单一看板
 
 - 任务看板增加模块级单例注册：新看板 mount 时先关闭之前实例，覆盖 header 看板与 personal/room overlay 两个独立 React root。
+- 新看板 mount 后清理没有当前 `data-board-instance` 的旧 `.bt-board-backdrop` portal，作为旧 renderer 遗留看板的兜底。
 - 关闭仍走原有 `close` 回调；只影响打开/关闭，不合并不同 scope 的数据。
-- 验证：浏览器 fixture 467 assertions，0 failed（双看板 mount 后仅剩 1 个 dialog，旧看板 close 被调用）。
+- 验证：浏览器 fixture 468 assertions，0 failed（双看板 + 伪造 stale portal 后仅剩 1 个 dialog/backdrop，旧看板 close 被调用）。

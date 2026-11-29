@@ -2326,9 +2326,11 @@ async function runBrowserCases() {
 
   // Only one task board may stay open, whether it comes from the header or the
 // personal/room board overlay.
-  await page.evaluate(()=>{globalThis.initPhase2();globalThis.renderBoards([{kind:'room',id:'g1'},{kind:'room',id:'g2'}])})
+  await page.evaluate(()=>{globalThis.initPhase2();const stale=document.createElement('div');stale.className='bt-board-backdrop';document.body.append(stale);globalThis.renderBoards([{kind:'room',id:'g1'},{kind:'room',id:'g2'}])})
   await page.getByRole('dialog',{name:'Second board',exact:true}).waitFor()
+  await page.waitForTimeout(100)
   assert.equal(await page.locator('[role="dialog"]').count(),1,'mounting a second board leaves exactly one board')
+  assert.equal(await page.locator('.bt-board-backdrop').count(),1,'stale board portals are swept')
   assert.deepEqual(await page.evaluate(()=>globalThis.fixture.closedTitles),['First board'],'the earlier board is closed')
 
   assert.deepEqual(errors, [])

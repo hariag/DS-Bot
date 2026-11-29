@@ -3302,17 +3302,23 @@ function ProposalPanel({ proposals, actors, tasks, releases, disabled, issues, o
 export function TaskBoard(props) {
   const [destination, setDestination] = useState(null)
   const instance = useRef(null)
-  if (instance.current === null) instance.current = Symbol('task-board')
+  if (instance.current === null) instance.current = 'board-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2)
   const closeRef = useRef(props.close)
   closeRef.current = props.close
   // Close any board that was opened before this one. This covers the header
   // board and the personal/room board overlay, which are separate React trees
-  // but share this module-level registry.
+  // but share this module-level registry. The DOM sweep is a fallback for a
+  // stale portal left behind by an earlier renderer: it keeps only this board.
   useLayoutEffect(() => {
     const previous = activeBoardInstance
     activeBoardInstance = { id:instance.current, close:() => closeRef.current?.() }
     if (previous && previous.id !== instance.current) previous.close()
-    return () => { if (activeBoardInstance?.id === instance.current) activeBoardInstance = null }
+    const timer = setTimeout(() => {
+      for (const node of document.querySelectorAll('.bt-board-backdrop')) {
+        if (node.getAttribute('data-board-instance') !== instance.current) node.remove()
+      }
+    }, 0)
+    return () => { clearTimeout(timer); if (activeBoardInstance?.id === instance.current) activeBoardInstance = null }
   }, [])
   const sourceKey = props.scope.kind + ':' + props.scope.id
   const route = destination?.source === sourceKey ? destination : null
@@ -3320,16 +3326,16 @@ export function TaskBoard(props) {
     const close = () => setDestination(route.retired ? null : {source:sourceKey})
     return h(ScopedTaskBoard, {
       key:route.roomId, scope:{kind:'room',id:route.roomId}, title:route.name, request:props.request,
-      initialCardId:route.taskId, close, backToPersonal:route.retired === true,
+      initialCardId:route.taskId, close, backToPersonal:route.retired === true, instanceId:instance.current,
     })
   }
-  return h(ScopedTaskBoard, { ...props, initialProject:!!route,
+  return h(ScopedTaskBoard, { ...props, initialProject:!!route, instanceId:instance.current,
     visitSource:(roomId,name,taskId) => setDestination({source:sourceKey,roomId,name,taskId}),
     visitRetired:roomId => setDestination({source:sourceKey, roomId, name:t('Deleted group task board'), retired:true}),
   })
 }
 
-function ScopedTaskBoard({ scope, title, close, request = call, goal, resolveReview, refreshGoal, currentRoomGoal, initialReview = false, initialCardId, initialProject, visitSource, visitRetired, backToPersonal = false }) {
+function ScopedTaskBoard({ scope, title, close, request = call, goal, resolveReview, refreshGoal, currentRoomGoal, initialReview = false, initialCardId, initialProject, visitSource, visitRetired, backToPersonal = false, instanceId }) {
   const [visible, setVisible] = useState(true)
   const [snapshot, setData] = useState(null)
   const [error, setError] = useState('')
@@ -4586,7 +4592,7 @@ function ScopedTaskBoard({ scope, title, close, request = call, goal, resolveRev
       renderLane('release', 'unassigned', t('Unassigned'), activeFiltered.filter(task => effectiveReleaseId(task) === null), { noCreate: true, laneLabel: t('Unassigned') }),
     ]))
   if (!visible) return null
-  return createPortal(h('div', { className: 'bt-board-backdrop' },
+  return createPortal(h('div', { className: 'bt-board-backdrop', 'data-board-instance':instanceId },
     h('section', { ref: dialog, tabIndex: -1, className: 'bt-board-dialog', role: 'dialog', 'aria-modal': selectedCard || createFor ? 'false' : 'true', 'aria-label': title || t('Task board') },
       h('header', { className: 'bt-board-header' },
         h('div', { className: 'bt-board-heading' },

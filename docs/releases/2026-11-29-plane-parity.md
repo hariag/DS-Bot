@@ -29,7 +29,7 @@
 ### 视图与查询
 
 - 布局：Board / List / Table / Calendar / Timeline；
-- 任务看板全局单例：header 看板与 personal/room overlay 同时只能存在一个，新开看板会先关闭旧实例；
+- 任务看板全局单例：header 看板与 personal/room overlay 同时只能存在一个，新开看板会先关闭旧实例，并清理旧 renderer 遗留的 stale portal；
 - Calendar：月份导航 + Today；start-only / due-only / start–due 范围；跨周分段；多任务自动分 lane；Unscheduled 区；点击事件打开卡片；
 - Timeline：月份刻度 + 周网格 + Today 标记；Day/Week/Month 缩放；范围条、milestone、逾期与优先级样式；Unscheduled 区；点击条打开卡片；
 - Group by：Status / Priority / Assignee / Type / None；
@@ -63,7 +63,7 @@
   - **117 tests passed, 0 failed**；
 - board-service：**72 tests passed, 0 failed**（本机以 `ds-bot/node_modules/@deepseek-ai` 指向 app 安装依赖运行；旧响应断言已收窄到 tasks/recovery，避免把 state group `completed` 误判为泄漏）；
 - 浏览器 fixture：`node test/task-board.browser.mjs`
-  - **467 assertions, 0 failed**；
+  - **468 assertions, 0 failed**；
 - `node scripts/build-client.mjs --check`：通过；
 - `node scripts/lint.mjs`：**150 warnings, 0 errors**。
 
