@@ -182,10 +182,11 @@ export function install(rt) {
         const host = new Host(ctx.isolate?.('mcpClientHost') ?? ctx)
         return config => host.mount(host.validate(config, ['ds-bot', 'connectors', config.serverName]))
       }
-      // Older DSH versions report only startup readiness through the plugin fiber.
+      // Older DSH versions report only startup readiness through the plugin fiber;
+      // whatever the fiber resolves to is not a status handle.
       return config => {
         const fiber = ctx.plugin(plugin, { ...config, failOnStartupError: true })
-        return { ready: fiber.await(), dispose: () => fiber.dispose() }
+        return { ready: fiber.await().then(() => undefined), dispose: () => fiber.dispose() }
       }
     })().catch(error => { mcpClient = undefined; throw error })
     return mcpClient

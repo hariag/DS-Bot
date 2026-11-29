@@ -41,7 +41,7 @@ const teamHome = () => {
 }
 
 // A loader that hands out a fake MCP client and records each mount.
-function setup({ fail = false, github = { api: 'https://gh.test' }, McpClientHost } = {}) {
+function setup({ fail = false, github = { api: 'https://gh.test' }, McpClientHost, legacyValue } = {}) {
   const home = teamHome()
   const mounts = []
   const plugin = { name: 'mcp-client', apply() {} }
@@ -55,7 +55,10 @@ function setup({ fail = false, github = { api: 'https://gh.test' }, McpClientHos
     const mount = { config, disposed: false }
     mounts.push(mount)
     return {
-      await: async () => { if (typeof fail === 'function' ? fail() : fail) throw new Error(`refused ${config.headers.Authorization}`) },
+      await: async () => {
+        if (typeof fail === 'function' ? fail() : fail) throw new Error(`refused ${config.headers.Authorization}`)
+        return legacyValue
+      },
       dispose: () => { mount.disposed = true },
     }
   }
@@ -213,6 +216,16 @@ test('a legacy host remounts a transient startup failure automatically', async (
   const githubMounts = mounts.filter(mount => mount.config.serverName === 'github')
   assert.equal(githubMounts.length, 2)
   assert.equal(githubMounts[0].disposed, true)
+})
+
+test('a legacy host startup value is not mistaken for a status handle', async (t) => {
+  t.mock.method(globalThis, 'fetch', async () => answer(200, { login: 'octo' }))
+  const { ctx, home, rt } = setup({ legacyValue: { state: 'connected' } })
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true }) })
+
+  await call(ctx, 'connector-connect', { id: 'github', token: fresh() })
+  const row = rt.connectorsView().connectors.find(entry => entry.id === 'github')
+  assert.equal(row.state, 'ready')
 })
 
 test('a native host reports live status and recovers the failed mount without restarting peers', async (t) => {
