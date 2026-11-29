@@ -329,7 +329,7 @@ export function install(rt) {
     }
     return value
   }
-  const taskMessage = ({toId, sessionId, roomId, text, messageId, exchangeId, actionId, taskRevision, actionRevision}) => {
+  const taskMessage = ({toId, sessionId, roomId, text, messageId, exchangeId, transferId, actionId, taskRevision, actionRevision}) => {
     const bot = rt.botOf(toId), room = roomId ? rt.roomOf(roomId) : undefined
     // Room-scoped work executes privately. Keep roomId as provenance, while
     // request starts the owner's ordinary private turn.
@@ -340,6 +340,7 @@ export function install(rt) {
     if (roomId && (!room || !room.members?.includes(toId))) throw new Error('Task recipient left the group')
     if (sessionId !== rt.chatOf(toId)) throw new Error('Task recipient Session changed')
     const source = { kind:SOURCE_KIND, form:'relay', role, exchangeId, senderName:'You',
+      ...(transferId ? {transferId} : {}),
       ...(roomId ? {roomId} : {}), taskAction:{id:actionId, taskRevision, actionRevision} }
     const message = createUserMessage({source, content:[{type:'text',text:`${headerFor(role,'You',room?.name,undefined,roomId?'task from Trello':'new message')}\n${text}`}]})
     return deepFreeze({...message, id:messageId})

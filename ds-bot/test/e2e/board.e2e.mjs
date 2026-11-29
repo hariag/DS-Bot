@@ -368,6 +368,13 @@ async function main() {
   })
   await page.goto(seed.loginUrl, { waitUntil: 'domcontentloaded' })
   await page.waitForTimeout(2500)
+  // A fresh bench shows the one-time telemetry notice before the team view.
+  const privacyNotice = page.locator('.bt-priv-layer')
+  try {
+    await privacyNotice.waitFor({ state: 'visible', timeout: 10_000 })
+    await privacyNotice.locator('.bt-priv-confirm').click()
+    await privacyNotice.waitFor({ state: 'detached', timeout: 10_000 })
+  } catch { /* an already-consented profile has no notice */ }
 
   let createdTask
   const boardCheck = await step('UI: open the group board from the header and render the workflow lanes', async () => {
