@@ -1534,6 +1534,78 @@ function PendingUserRows({ items, sessionId, classic = false }) {
 
 // One conversation in the main view, drawn with the Bot views' own rows, cards and docks.
 // DM current segments follow DSH's session log via `api/bot/session` + `session-log.js`;
+// A compact turn rail for the custom desktop transcript. The full DSH shell
+// exposes its own TurnNavigator; this window renders a custom Chat, so it keeps
+// the same simple contract: one tick per turn, hover preview, click to center.
+function TurnRail({ scroller, revision, resetKey }) {
+  const [items, setItems] = useState(EMPTY_LIST)
+  const [active, setActive] = useState(null)
+  const [previewTurn, setPreviewTurn] = useState(null)
+  const marks = useMemo(() => items.filter(item => Number.isInteger(item?.turn) && item.turn >= 0), [items])
+  const preview = marks.find(item => item.turn === previewTurn)
+  useLayoutEffect(() => {
+    const element = scroller.current
+    if (!element || typeof element.querySelector !== 'function') { setItems(EMPTY_LIST); return }
+    const flow = element.querySelector('[data-chat-flow]')
+    if (!flow) { setItems(EMPTY_LIST); return }
+    const grouped = new Map()
+    for (const anchor of flow.querySelectorAll('[data-chat-turn]')) {
+      const turn = Number(anchor.getAttribute('data-chat-turn'))
+      if (!Number.isInteger(turn) || turn < 0) continue
+      const text = String(anchor.textContent ?? '').replace(/\s+/g, ' ').trim().slice(0, 240)
+      const item = grouped.get(turn) ?? { turn, prompt: '', response: '' }
+      if (item.prompt === '') item.prompt = text
+      else item.response = text
+      grouped.set(turn, item)
+    }
+    setItems(Object.freeze([...grouped.values()].sort((left, right) => left.turn - right.turn)))
+    setPreviewTurn(null)
+  }, [scroller, revision, resetKey])
+  useEffect(() => {
+    const element = scroller.current
+    if (!element || typeof element.querySelectorAll !== 'function' || marks.length < 2) return undefined
+    const update = () => {
+      const nodes = [...element.querySelectorAll('[data-chat-turn]')]
+      const anchor = element.getBoundingClientRect().top + 96
+      let current = null
+      for (const node of nodes) {
+        const box = (node.firstElementChild ?? node).getBoundingClientRect()
+        if (box.top > anchor) break
+        current = Number(node.getAttribute('data-chat-turn'))
+      }
+      if (!Number.isInteger(current) && nodes.length) current = Number(nodes[0].getAttribute('data-chat-turn'))
+      setActive(Number.isInteger(current) ? current : null)
+    }
+    update()
+    element.addEventListener('scroll', update, { passive: true })
+    return () => element.removeEventListener('scroll', update)
+  }, [scroller, marks.length])
+  if (marks.length < 2) return null
+  const jump = item => {
+    const target = scroller.current?.querySelector?.(`[data-chat-turn="${item.turn}"]`)
+    if (!target) return
+    ;(target.firstElementChild ?? target).scrollIntoView({ block: 'center', behavior: 'smooth' })
+    setActive(item.turn)
+  }
+  return h('nav', { className: 'dsb-turn-rail', 'aria-label': t('Turn navigation') },
+    h('div', { className: 'dsb-turn-rail-marks' }, marks.map(item => h('button', {
+      key: item.turn,
+      type: 'button',
+      className: 'dsb-turn-mark',
+      'data-turn': item.turn,
+      'aria-label': t('Jump to turn {turn}', { turn: item.turn }),
+      'aria-current': active === item.turn ? 'true' : undefined,
+      onMouseEnter: () => setPreviewTurn(item.turn),
+      onMouseLeave: () => setPreviewTurn(current => current === item.turn ? null : current),
+      onFocus: () => setPreviewTurn(item.turn),
+      onBlur: () => setPreviewTurn(null),
+      onClick: () => jump(item),
+    }))),
+    preview ? h('div', { className: 'dsb-turn-preview', role: 'tooltip' },
+      h('strong', null, preview.prompt || t('Turn {turn}', { turn: preview.turn })),
+      preview.response ? h('span', null, preview.response) : null) : null)
+}
+
 // group chats continue to read `room-chat`.
 export function Chat({ sessionId, team, registry, classic = false }) {
   const { actions, hooks, chat: feed } = team
@@ -1898,6 +1970,7 @@ export function Chat({ sessionId, team, registry, classic = false }) {
   },
   dragging ? h('div', { className: 'dsb-dropzone', 'aria-hidden': true },
     h('div', { className: 'dsb-dropzone-card' }, t('Drop files to attach'))) : null,
+  !viewingSubagent ? h(TurnRail, { scroller, revision: !isRoom ? dmChat.log.events : roomChat.view.items, resetKey: activeSessionId }) : null,
   viewingSubagent ? h(SubagentLineageBar, {
     stack: subagentStack,
     rootLabel: name || t('Parent session'),
