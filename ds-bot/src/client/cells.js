@@ -850,7 +850,7 @@ export function EarlierParts({ sessionId, roster, actions, openFile, renderUserT
 // A Bot chat's entries as the host lists them (the `earlier` and `chat` endpoints): the
 // Bot's messages in a row are one block, and a thin line marks where a part begins.
 // `clock` adds the time separators: one above the first entry, and one after each pause.
-export function ChatRows({ items, sessionId, roster, actions, useUi, clock = false, openFile, onBtwDelete, renderUserAttachments, renderUserText }) {
+export function ChatRows({ items, sessionId, roster, actions, useUi, clock = false, turnAnchors = false, openFile, onBtwDelete, renderUserAttachments, renderUserText }) {
   const selfId = roster.byId[sessionId]?.id
   const rows = []
   for (const item of items) {
@@ -864,6 +864,7 @@ export function ChatRows({ items, sessionId, roster, actions, useUi, clock = fal
     } else rows.push(item.kind === 'bot' ? { kind: 'bot', texts: [item.text], time: item.time, end: item.time } : item)
   }
   let before
+  let anchorSeq = 0
   return rows.flatMap((row, index) => {
     // Pages are prepended, so a row keeps its distance from the end.
     const key = rows.length - index
@@ -873,9 +874,12 @@ export function ChatRows({ items, sessionId, roster, actions, useUi, clock = fal
       before = undefined
       return [shown]
     }
+    const anchored = turnAnchors
+      ? h('div', { key: `${key}:turn`, className: 'dsb-turn-anchor', 'data-chat-turn': ++anchorSeq }, shown)
+      : shown
     const pause = clock && Number.isFinite(row.time) && (before === undefined || row.time - before >= SEPARATOR_GAP_MS)
     if (Number.isFinite(row.end ?? row.time)) before = row.end ?? row.time
-    return pause ? [h('div', { key: `${key}:clock`, className: 'bt-time-sep', role: 'separator' }, clockLabel(row.time)), shown] : [shown]
+    return pause ? [h('div', { key: `${key}:clock`, className: 'bt-time-sep', role: 'separator' }, clockLabel(row.time)), anchored] : [anchored]
   })
 }
 
