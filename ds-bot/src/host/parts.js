@@ -1609,6 +1609,18 @@ export function install(rt) {
     return undefined
   }
 
+  // Surface replacements may only be appended while a turn is open; an idle
+  // maintenance pass that starts after the turn closed must not write them.
+  function hasOpenTurn(session) {
+    if (typeof session?.eventAt !== 'function' || !Number.isInteger(session.seq)) return false
+    for (let seq = session.seq - 1; seq >= 0; seq -= 1) {
+      const type = session.eventAt(seq)?.type
+      if (type === 'turn/start') return true
+      if (type === 'turn/end') return false
+    }
+    return false
+  }
+
   // Read-only dry-run of how many tokens tool-result pruning would reclaim without
   // mutating the Session or breaking the provider's KV prefix cache.
   function estimatePrunableSavings(session, pruner, { beforeSeq } = {}) {
@@ -1637,6 +1649,7 @@ export function install(rt) {
   // Prunes only tool results older than `beforeSeq`, matching ToolResultPruner's
   // exact compaction/prune + tool/result surface replacement events.
   function pruneOlderToolResults(session, pruner, beforeSeq) {
+    if (!hasOpenTurn(session)) return { pruned: [], charsRemoved: 0 }
     const nodes = [...(session?.surface?.nodes ?? [])]
     const meter = ctx.get?.('tokenMeter')
     const pruned = []
