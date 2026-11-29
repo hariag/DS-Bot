@@ -46,6 +46,7 @@ const ZH = {
   'Expand version': '展开版本',
   'Dates not recorded': '未记录日期',
   'No cards in this release.': '此发布中没有卡片。',
+  '{cards} cards · {items} task items': '{cards} 张卡片 · {items} 个子任务',
   'now': '现在',
   '{cards} feature or bugfix cards · {items} task items': '{cards} 张功能或缺陷卡 · {items} 个任务项',
   'Work stage': '工作阶段',

@@ -783,7 +783,7 @@ async function runBrowserCases() {
   await page.locator('.bt-board-views').getByRole('button',{name:'Release',exact:true}).click()
   const major = page.getByRole('region',{name:'Major version',exact:true})
   assert.match(await major.innerText(), /November delivery/)
-  assert.match(await major.innerText(), /1 feature or bugfix cards · 3 task items/)
+  assert.match(await major.innerText(), /1 cards · 3 task items/)
   const releases = major.getByRole('listitem')
   assert.equal(await releases.count(),2)
   assert.match(await releases.first().innerText(),/1\.0[\s\S]*Release one[\s\S]*Draft/)
@@ -2146,6 +2146,12 @@ async function runBrowserCases() {
   await workTimeline.locator('.bt-work-timeline-bar[data-task-id="L2"]').click()
   await page.getByRole('dialog',{name:'Timeline milestone',exact:true}).waitFor()
   await page.getByRole('dialog',{name:'Timeline milestone',exact:true}).getByRole('button',{name:'Close card'}).click()
+
+  // Non-feature top-level cards assigned to a release still appear in the release row.
+  await page.evaluate(()=>{const s=globalThis.fixture;globalThis.initPhase2();const task=s.phase2Tasks[0];task.type='development';task.title='Flat development card';task.releaseId='rel-1';s.calls=[];globalThis.renderFixture({kind:'room',id:'g1'},'phase2',true)})
+  await page.locator('.bt-board-views').getByRole('button',{name:'Release',exact:true}).click()
+  const flatRelease=page.getByRole('region',{name:'Major version',exact:true})
+  await flatRelease.getByText('Flat development card',{exact:true}).waitFor()
 
   // Cycles and modules: list views, creation, and card assignment controls.
   await page.evaluate(()=>{const s=globalThis.fixture;globalThis.initPhase2();const task=s.phase2Tasks[0];

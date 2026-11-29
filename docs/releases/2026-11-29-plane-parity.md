@@ -30,6 +30,7 @@
 
 - 布局：Board / List / Table / Calendar / Timeline；
 - 任务看板全局单例：header 看板与 personal/room overlay 同时只能存在一个，新开看板会先关闭旧实例，并清理旧 renderer 遗留的 stale portal；
+- 发布视图展示所有顶层 release 卡片（不再只限 feature/bugfix），API/UI/测试/部署平铺卡片可见；
 - Calendar：月份导航 + Today；start-only / due-only / start–due 范围；跨周分段；多任务自动分 lane；Unscheduled 区；点击事件打开卡片；
 - Timeline：月份刻度 + 周网格 + Today 标记；Day/Week/Month 缩放；范围条、milestone、逾期与优先级样式；Unscheduled 区；点击条打开卡片；
 - Group by：Status / Priority / Assignee / Type / None；

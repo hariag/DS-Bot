@@ -237,3 +237,11 @@ DS-Bot 的 `scope` 只有 `room` 与 `personal`，没有 Plane 的 workspace/pro
 - 新看板 mount 后清理没有当前 `data-board-instance` 的旧 `.bt-board-backdrop` portal，作为旧 renderer 遗留看板的兜底。
 - 关闭仍走原有 `close` 回调；只影响打开/关闭，不合并不同 scope 的数据。
 - 验证：浏览器 fixture 468 assertions，0 failed（双看板 + 伪造 stale portal 后仅剩 1 个 dialog/backdrop，旧看板 close 被调用）。
+
+### 2026-11-29：Loging 17 步端到端实测
+
+- 使用隔离 mock bench 完成 Loging 登录系统 17 步：v1.0（4 项）、v2.0（4 项）、v3 两项取消并取消 v3 release、v4 恢复两项并新增测试/部署，最终 v4 发布。
+- 结果：v1.0 / v2.0 / v4 published，v3 cancelled；12 张卡片最终全部 done。
+- 发现并修复：发布视图只展示 `feature`/`bugfix` 类型卡片，导致 API/UI/test/deploy 平铺卡片显示“此发布中没有卡片”；改为展示所有顶层卡片并修正版本标题统计。
+- 详细报告：[2026-11-29-loging-e2e.md](../reviews/2026-11-29-loging-e2e.md)
+- 验证：浏览器 fixture 468 assertions，0 failed；Loging e2e PASS。
