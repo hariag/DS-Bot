@@ -28,18 +28,32 @@ DS-Bot 0.4.2 桌面端使用自研 `app/ui` Chat 渲染层，而不是 DSH 标�
 
 ## 实测证据
 
-当前安装（Win11）私聊 “Chief”：
+当前安装（Win11）：
+
+私聊 “Chief”：
 
 - `.dsb-turn-rail`：1
 - `.dsb-turn-mark`：10
 - `[data-chat-turn]` 锚点：19
 - hover 第一个 mark：显示 preview（`收到回复：客户`）
 - 滚动到底后点击第一个 mark：`scrollTop 367 → 0`，活动 tick `aria-current=true`
-- 窗口缩到 850px：rail 隐藏
+
+群聊 “VoiceInsight 项目组”：
+
+- `.dsb-turn-rail`：1
+- `.dsb-turn-mark`：7
+- `[data-chat-turn]` 锚点：17
+- 滚动到底后点击第一个 mark：`scrollTop 1054 → 0`
+
+窄窗口 850px：rail 隐藏。
 
 截图：
 
 ![Turn rail](<D:/aios/artifacts-tmp/turnnav-fixed2.png>)
+
+群聊截图：
+
+![Group turn rail](<D:/aios/artifacts-tmp/turnnav-group-fixed.png>)
 
 ## 验证
 
@@ -48,9 +62,9 @@ DS-Bot 0.4.2 桌面端使用自研 `app/ui` Chat 渲染层，而不是 DSH 标�
 - `app npm test`：**881 passed, 2 failed, 7 skipped**
   - 2 个失败均为本机环境问题：Windows symlink `EPERM`、release-notes git 测试的 `git` 返回 null；非本次 UI 改动引起
 - 当前安装：
-  - `app.asar` SHA256：`577C47A5B3B6B49AE6532C053F537BBF1317E599D955EEC6BBCE0D70D38451AA`
-  - 安装包 SHA256：`57450FF745B51D68ED58C5EEEA9513552AFCC1AD6CC96EFB8CA5BA5A47B2C7A6`
+  - `app.asar` SHA256：`9F64F00C89BF72D6D3E79B94253952811616EC181ADA89567F60C18D3625732F`
+  - 安装包 SHA256：`31CAD8D4102AE7FD8A7CBB2C2AEA60BADE79A4CABF91E3CE91602D116721FD42`
 
 ## 说明
 
-本轮恢复的是自定义私聊 transcript 的轮次导航；群聊仍使用 `ChatRows` 的 message 行模型，没有 DSH turn outline 数据，未在本轮强行纳入。
+私聊使用 transcript 的真实 turn 编号；群聊的 `room-chat` 数据没有 turn 字段，因此群聊把每条消息行作为导航锚点，提供等价的逐消息定位。两种模式都经过当前安装实测。

@@ -47146,7 +47146,7 @@ function EarlierParts({ sessionId, roster, actions, openFile, renderUserText }) 
     hasContent ? (0, import_react39.createElement)(PartLine, { time: view.startedAt }) : null
   );
 }
-function ChatRows({ items, sessionId, roster, actions, useUi, clock: clock5 = false, openFile, onBtwDelete, renderUserAttachments, renderUserText }) {
+function ChatRows({ items, sessionId, roster, actions, useUi, clock: clock5 = false, turnAnchors = false, openFile, onBtwDelete, renderUserAttachments, renderUserText }) {
   const selfId = roster.byId[sessionId]?.id;
   const rows2 = [];
   for (const item of items) {
@@ -47159,6 +47159,7 @@ function ChatRows({ items, sessionId, roster, actions, useUi, clock: clock5 = fa
     } else rows2.push(item.kind === "bot" ? { kind: "bot", texts: [item.text], time: item.time, end: item.time } : item);
   }
   let before;
+  let anchorSeq = 0;
   return rows2.flatMap((row, index) => {
     const key = rows2.length - index;
     const shown = chatRow(row, key, { sessionId, selfId, roster, actions, useUi, openFile, onBtwDelete, renderUserAttachments, renderUserText });
@@ -47166,9 +47167,10 @@ function ChatRows({ items, sessionId, roster, actions, useUi, clock: clock5 = fa
       before = void 0;
       return [shown];
     }
+    const anchored = turnAnchors ? (0, import_react39.createElement)("div", { key: `${key}:turn`, className: "dsb-turn-anchor", "data-chat-turn": ++anchorSeq }, shown) : shown;
     const pause = clock5 && Number.isFinite(row.time) && (before === void 0 || row.time - before >= SEPARATOR_GAP_MS);
     if (Number.isFinite(row.end ?? row.time)) before = row.end ?? row.time;
-    return pause ? [(0, import_react39.createElement)("div", { key: `${key}:clock`, className: "bt-time-sep", role: "separator" }, clockLabel(row.time)), shown] : [shown];
+    return pause ? [(0, import_react39.createElement)("div", { key: `${key}:clock`, className: "bt-time-sep", role: "separator" }, clockLabel(row.time)), anchored] : [anchored];
   });
 }
 function chatRow(row, key, { sessionId, selfId, roster, actions, useUi, openFile, onBtwDelete, renderUserAttachments, renderUserText }) {
