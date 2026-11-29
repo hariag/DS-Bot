@@ -2914,8 +2914,8 @@ function releaseTimeInfo(release, now) {
 }
 
 function MajorVersionCard({ name, releases, tasks, onOpen, onOpenTask, onDropTask, canDropTask, onCreate, disabled }) {
-  const features = tasks.filter(task => !task.archivedAt && !task.shared && !task.legacy && !task.parentTaskId && ['feature','bugfix'].includes(task.type))
-  const parentIds = new Set(features.map(task => task.id))
+  const topCards = tasks.filter(task => !task.archivedAt && !task.shared && !task.legacy && !task.parentTaskId)
+  const parentIds = new Set(topCards.map(task => task.id))
   const itemCount = tasks.filter(task => !task.archivedAt && parentIds.has(task.parentTaskId)).length
   const now = Date.now()
   const rows = releases.map(release => ({ release, ...releaseTimeInfo(release, now) }))
@@ -2953,7 +2953,7 @@ function MajorVersionCard({ name, releases, tasks, onOpen, onOpenTask, onDropTas
     return { left:left + '%', width:width + '%' }
   }
   const cardsFor = release => tasks.filter(task => task.releaseId === release.id && !task.parentTaskId
-    && !task.archivedAt && !task.shared && !task.legacy && ['feature','bugfix'].includes(task.type))
+    && !task.archivedAt && !task.shared && !task.legacy)
   const dragStart = (task, event) => {
     if (disabled) return
     event.dataTransfer.effectAllowed = 'move'
@@ -2975,7 +2975,7 @@ function MajorVersionCard({ name, releases, tasks, onOpen, onOpenTask, onDropTas
   return h('section', { className:'bt-major-version', 'aria-label':t('Major version') },
     h('header', { className:'bt-board-section-heading bt-board-section-heading-row' },
       h('div', null, h('h3', null, t('Major version'), ' · ', name),
-        h('p', null, t('{cards} feature or bugfix cards · {items} task items', {cards:features.length, items:itemCount}))),
+        h('p', null, t('{cards} cards · {items} task items', {cards:topCards.length, items:itemCount}))),
       h('button', { type:'button', className:'bt-btn bt-btn-ghost', disabled, onClick:onCreate }, h(PlusIcon), t('New release'))),
     h('h4', null, t('Release timeline')),
     h('div', { className:'bt-release-timeline-scroll' },

@@ -18572,6 +18572,7 @@ var ZH = {
   "Expand version": "展开版本",
   "Dates not recorded": "未记录日期",
   "No cards in this release.": "此发布中没有卡片。",
+  "{cards} cards · {items} task items": "{cards} 张卡片 · {items} 个子任务",
   "now": "现在",
   "{cards} feature or bugfix cards · {items} task items": "{cards} 张功能或缺陷卡 · {items} 个任务项",
   "Work stage": "工作阶段",
@@ -72657,8 +72658,8 @@ function releaseTimeInfo(release, now2) {
   return { start, end };
 }
 function MajorVersionCard({ name, releases, tasks, onOpen, onOpenTask, onDropTask, canDropTask, onCreate, disabled }) {
-  const features = tasks.filter((task) => !task.archivedAt && !task.shared && !task.legacy && !task.parentTaskId && ["feature", "bugfix"].includes(task.type));
-  const parentIds = new Set(features.map((task) => task.id));
+  const topCards = tasks.filter((task) => !task.archivedAt && !task.shared && !task.legacy && !task.parentTaskId);
+  const parentIds = new Set(topCards.map((task) => task.id));
   const itemCount = tasks.filter((task) => !task.archivedAt && parentIds.has(task.parentTaskId)).length;
   const now2 = Date.now();
   const rows2 = releases.map((release) => ({ release, ...releaseTimeInfo(release, now2) }));
@@ -72690,7 +72691,7 @@ function MajorVersionCard({ name, releases, tasks, onOpen, onOpenTask, onDropTas
     const width = Math.max(2, Math.min(100 - left, (row.end - row.start) / span * 100));
     return { left: left + "%", width: width + "%" };
   };
-  const cardsFor = (release) => tasks.filter((task) => task.releaseId === release.id && !task.parentTaskId && !task.archivedAt && !task.shared && !task.legacy && ["feature", "bugfix"].includes(task.type));
+  const cardsFor = (release) => tasks.filter((task) => task.releaseId === release.id && !task.parentTaskId && !task.archivedAt && !task.shared && !task.legacy);
   const dragStart = (task, event) => {
     if (disabled) return;
     event.dataTransfer.effectAllowed = "move";
@@ -72723,7 +72724,7 @@ function MajorVersionCard({ name, releases, tasks, onOpen, onOpenTask, onDropTas
         "div",
         null,
         (0, import_react82.createElement)("h3", null, t("Major version"), " · ", name),
-        (0, import_react82.createElement)("p", null, t("{cards} feature or bugfix cards · {items} task items", { cards: features.length, items: itemCount }))
+        (0, import_react82.createElement)("p", null, t("{cards} cards · {items} task items", { cards: topCards.length, items: itemCount }))
       ),
       (0, import_react82.createElement)("button", { type: "button", className: "bt-btn bt-btn-ghost", disabled, onClick: onCreate }, (0, import_react82.createElement)(PlusIcon), t("New release"))
     ),
