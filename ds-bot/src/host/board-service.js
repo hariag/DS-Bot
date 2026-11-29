@@ -455,7 +455,7 @@ export function install(rt) {
         try {
           const source = intent?.payload?.source
           const expected = rt.prepareBoardTaskMessage({ toId:action.actor, sessionId:intent.targetSessionId, roomId:taskRoomId(task),
-            text:taskPrompt(task, action), messageId:intent.messageId, exchangeId:source?.exchangeId,
+            text:taskPrompt(task, action), messageId:intent.messageId, exchangeId:source?.exchangeId, transferId:source?.transferId,
             actionId:action.id, taskRevision:task.revision, actionRevision:action.revision })
           return intent.targetBotId === action.actor && isDeepStrictEqual(expected, intent.payload)
         } catch { return false }
@@ -529,9 +529,9 @@ export function install(rt) {
         const sessionId = rt.chatOf(action.actor)
         if (typeof sessionId !== 'string' || !sessionId || busySession(sessionId, action.id)) return undefined
         if (!allowedAction(store.get(task.id), action)) return undefined
-        const messageId = randomUUID(), exchangeId = randomUUID()
+        const messageId = randomUUID(), exchangeId = randomUUID(), transferId = randomUUID()
         const payload = rt.prepareBoardTaskMessage({ toId:action.actor, sessionId, roomId, text:taskPrompt(task, action),
-          messageId, exchangeId, actionId:action.id, taskRevision:task.revision, actionRevision:action.revision })
+          messageId, exchangeId, transferId, actionId:action.id, taskRevision:task.revision, actionRevision:action.revision })
         return { admissionId:`board:${action.id}:${randomUUID()}`, messageId, targetBotId:action.actor, targetSessionId:sessionId, payload }
       },
       admit: async ({ action, task, intent, revalidateNow, commitReceipt }) => {
@@ -541,7 +541,7 @@ export function install(rt) {
         const sameMessage = (agent, message) => agent?.id === intent.targetSessionId && isDeepStrictEqual(message, intent.payload)
         const result = await rt.deliver({ toId:action.actor, fromName:'You', sessionId:intent.targetSessionId,
           role:source.role, roomId:source.roomId, note:'task from Trello', text:taskPrompt(task, action),
-          exchangeId:source.exchangeId, taskAction:source.taskAction }, {
+          exchangeId:source.exchangeId, transferId:source.transferId, taskAction:source.taskAction }, {
           preparedMessage:intent.payload,
           beforeAdmission: (agent, message) => {
             const target = rt.chatOf(action.actor)

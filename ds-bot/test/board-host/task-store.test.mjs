@@ -291,6 +291,33 @@ function finish(s, id) {
   accept(s, id, 'review'); command(s, id, 'review', 'reviewer', { evidence: 'independent review', result: 'pass' })
 }
 
+test('workflow status matrix reaches every lifecycle state and supports rework and restore', t => {
+  const { store } = fixture(t)
+  const draft = store.create({ operationId:'matrix-draft', actor:'user', task:{ ...task('matrix'), draft:true } })
+  assert.equal(draft.status, 'draft')
+  assert.equal(command(store, 'matrix', 'submit', 'user', undefined, 'matrix-submit').status, 'proposed')
+  const registered = command(store, 'matrix', 'register', 'user', { kind:'personal', reference:'owner approval' }, 'matrix-register')
+  assert.ok(['waiting','ready'].includes(registered.status))
+  finish(store, 'matrix')
+  assert.equal(store.get('matrix').status, 'done')
+
+  create(store, 'rework'); register(store, 'rework'); accept(store, 'rework', 'execute')
+  command(store, 'rework', 'start', 'owner', undefined, 'rework-start')
+  command(store, 'rework', 'report', 'owner', evidence, 'rework-report')
+  accept(store, 'rework', 'review')
+  const rework = command(store, 'rework', 'review', 'reviewer', { evidence:'repair', result:'rework' }, 'rework-review')
+  assert.ok(['waiting','ready'].includes(rework.status))
+  accept(store, 'rework', 'execute')
+  command(store, 'rework', 'start', 'owner', undefined, 'rework-start-2')
+  command(store, 'rework', 'report', 'owner', evidence, 'rework-report-2')
+  accept(store, 'rework', 'review')
+  command(store, 'rework', 'review', 'reviewer', { evidence:'pass', result:'pass' }, 'rework-review-2')
+  assert.equal(store.get('rework').status, 'done')
+
+  create(store, 'cancelled'); assert.equal(command(store, 'cancelled', 'cancel', 'user', undefined, 'cancel-matrix').status, 'cancelled')
+  assert.equal(command(store, 'cancelled', 'restore', 'user', undefined, 'restore-matrix').status, 'proposed')
+})
+
 test('child blockers keep referenced items runnable and auto-unblock the parent after independent acceptance', t => {
   const { store } = fixture(t)
   const roomTask = (id, type, parentTaskId) => ({ ...task(id), scope:'room:release-group', type, ...(parentTaskId ? { parentTaskId } : {}) })
