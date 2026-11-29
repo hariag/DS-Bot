@@ -56,6 +56,20 @@ html[data-windows-titlebar]:not([data-fullscreen]) body[data-bt-os=macos] .bt-le
 .dsb-head::before{content:"";position:absolute;inset:0 0 auto;height:74px;background:linear-gradient(to bottom,var(--bt-main),color-mix(in srgb,var(--bt-main) 0%,transparent));pointer-events:none;z-index:-1}
 .dsb-head .bt-head{flex:1 1 auto;width:100%}
 .dsb-chat{position:relative;display:flex;flex-direction:column;flex:1 1 auto;min-height:0}
+.dsb-turn-anchor{display:contents}
+/* Compact turn navigator for the custom desktop transcript. */
+.dsb-turn-rail{position:absolute;left:5px;top:calc(72px + env(safe-area-inset-top,0px));bottom:92px;z-index:6;display:flex;align-items:center;width:28px;pointer-events:none}
+.dsb-turn-rail-marks{display:flex;flex-direction:column;align-items:flex-start;gap:2px;max-height:100%;padding:4px 0;overflow-y:auto;scrollbar-width:none;pointer-events:auto}
+.dsb-turn-rail-marks::-webkit-scrollbar{display:none}
+.dsb-turn-mark{position:relative;display:block;width:24px;height:9px;padding:0;border:0;border-radius:4px;background:transparent;cursor:pointer}
+.dsb-turn-mark::before{content:'';position:absolute;top:50%;left:0;width:13px;height:2px;border-radius:2px;background:var(--bt-line-2);transform:translateY(-50%);transition:width .14s ease,background-color .14s ease}
+.dsb-turn-mark:hover::before,.dsb-turn-mark:focus-visible::before{width:19px;background:var(--bt-ink-2)}
+.dsb-turn-mark[aria-current=true]::before{width:22px;background:var(--bt-accent)}
+.dsb-turn-mark:focus-visible{outline:1px solid var(--bt-accent);outline-offset:1px}
+.dsb-turn-preview{position:absolute;left:32px;top:50%;z-index:7;box-sizing:border-box;width:min(280px,calc(100vw - 80px));max-height:120px;overflow:hidden;padding:8px 10px;border:.5px solid var(--bt-line);border-radius:9px;background:var(--bt-card);box-shadow:0 12px 32px rgba(0,0,0,.14);color:var(--bt-ink);font-size:11px;line-height:16px;transform:translateY(-50%);pointer-events:none}
+.dsb-turn-preview strong{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
+.dsb-turn-preview span{display:block;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--bt-ink-2)}
+@media(max-width:900px){.dsb-turn-rail{display:none}}
 /* A thin gutter kept for the scrollbar, so the column does not move when one appears. */
 .dsb-scroll{flex:1 1 auto;min-height:0;overflow-y:auto;overflow-x:hidden;scrollbar-gutter:stable;margin-right:2px;padding:72px 11px 16px 16px}
 .dsb-scroll::-webkit-scrollbar{width:5px}

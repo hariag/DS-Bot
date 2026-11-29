@@ -932,10 +932,13 @@ function renderTranscriptRows({
       props: { row, sessionId, bot, roster, actions, useUi },
       fallback: renderDefault,
     })
+    const anchored = Number.isInteger(row.turn)
+      ? h('div', { key: `${row.key}:turn`, className: 'dsb-turn-anchor', 'data-chat-turn': row.turn }, node)
+      : node
 
     return pause
-      ? [h('div', { key: `${row.key}:clock`, className: 'bt-time-sep', role: 'separator' }, clockLabel(row.time)), node]
-      : [node]
+      ? [h('div', { key: `${row.key}:clock`, className: 'bt-time-sep', role: 'separator' }, clockLabel(row.time)), anchored]
+      : [anchored]
   })
 }
 
