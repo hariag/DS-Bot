@@ -75984,6 +75984,15 @@ var TASK_BOARD_CSS = `
 .bt-attachment-cover .bt-attachment-open{position:relative}
 .bt-card-checklist-actions{display:flex;align-items:center;gap:2px;flex:none}
 .bt-card-checklist-edit{flex:1;min-width:0}
+/* The frameless Windows caption buttons live over the page's first 40px. A
+   full-window board/card scrim there swallows their pointer events, so leave
+   the caption band outside the scrim and keep the dialog's height inside the
+   remaining viewport. */
+html[data-windows-titlebar]:not([data-fullscreen]) .bt-board-backdrop,
+html[data-windows-titlebar]:not([data-fullscreen]) .bt-card-modal-backdrop,
+html[data-windows-titlebar]:not([data-fullscreen]) .bt-lightbox{top:var(--dsh-windows-titlebar-height,40px)}
+html[data-windows-titlebar]:not([data-fullscreen]) .bt-board-dialog{height:min(920px,calc(100vh - var(--dsh-windows-titlebar-height,40px) - 48px));max-height:calc(100vh - var(--dsh-windows-titlebar-height,40px) - 48px)}
+html[data-windows-titlebar]:not([data-fullscreen]) .bt-card-modal{max-height:calc(100vh - var(--dsh-windows-titlebar-height,40px) - 24px)}
 .bt-card-checklist-edit input{flex:1;min-width:80px}
 .bt-attachment-cover-action{position:absolute;right:5px;bottom:27px;z-index:1;display:inline-flex;align-items:center;padding:1px 6px;border:0;border-radius:4px;background:var(--dsw-alias-toast-bg,var(--bt-ink));color:var(--dsw-alias-toast-label,var(--bt-card));font-size:11px;line-height:16px;font-weight:500;opacity:0;transition:opacity .12s}
 .bt-attachment:hover .bt-attachment-cover-action,.bt-attachment-cover-action:focus-visible,.bt-attachment-cover .bt-attachment-cover-action{opacity:1}
