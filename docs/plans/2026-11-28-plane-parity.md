@@ -230,3 +230,9 @@ DS-Bot 的 `scope` 只有 `room` 与 `personal`，没有 Plane 的 workspace/pro
   - 无日期任务进入 Unscheduled 区；
   - 条和任务名均可点击打开卡片。
 - 验证：浏览器 fixture 463 assertions，0 failed；`build-client --check`、lint 通过。
+
+### 2026-11-29：全局单一看板
+
+- 任务看板增加模块级单例注册：新看板 mount 时先关闭之前实例，覆盖 header 看板与 personal/room overlay 两个独立 React root。
+- 关闭仍走原有 `close` 回调；只影响打开/关闭，不合并不同 scope 的数据。
+- 验证：浏览器 fixture 467 assertions，0 failed（双看板 mount 后仅剩 1 个 dialog，旧看板 close 被调用）。

@@ -323,6 +323,7 @@ globalThis.renderFixture=(scope,mode='normal',fresh=false)=>{state.scope=scope;s
  const currentRoomGoal=id=>id===scope.id?state.currentGoal:undefined;
  const resolveReview=async(goalId,reviewId)=>{state.calls.push({endpoint:'review-resolve',scope,payload:{goalId,reviewId}});if(mode==='periodic-error')throw Object.assign(Error('stale'),{code:'bot/stale'});if(mode==='periodic-network')throw Error('offline')};
  root.render(h(TaskBoard,{...(fresh?{key:'board-'+(state.renderSeq=(state.renderSeq??0)+1)}:{}),scope,title:scope.id==='hierarchy'?'November delivery':'Board',goal,initialReview:mode.startsWith('periodic'),refreshGoal,currentRoomGoal,resolveReview,close:()=>{state.closed=(state.closed??0)+1},request}))};
+globalThis.renderBoards=(scopes)=>{state.closedTitles=[];let open=scopes.map((scope,index)=>({scope,index,title:index===0?'First board':'Second board'}));const render=()=>root.render(h(React.Fragment,null,open.map(item=>h(TaskBoard,{key:item.index,scope:item.scope,title:item.title,request,close:()=>{if(!open.includes(item))return;state.closedTitles.push(item.title);open=open.filter(other=>other!==item);render()}}))));render()}
 globalThis.clearFixture=()=>ReactDOM.flushSync(()=>root.render(null));
 `
 const bundle = await build({ stdin: { contents: entry, resolveDir: dirname(boardEntry), sourcefile: 'board-globalThis.fixture.js' },
@@ -2322,6 +2323,13 @@ async function runBrowserCases() {
   await mentionCard.locator('.bt-mention-preview').getByText('@Alice').waitFor()
   await mentionCard.getByRole('button',{name:'Post comment'}).click()
   await mentionCard.locator('.bt-comment-text .bt-board-mention[data-bot-id="a"]').getByText('@Alice').waitFor()
+
+  // Only one task board may stay open, whether it comes from the header or the
+// personal/room board overlay.
+  await page.evaluate(()=>{globalThis.initPhase2();globalThis.renderBoards([{kind:'room',id:'g1'},{kind:'room',id:'g2'}])})
+  await page.getByRole('dialog',{name:'Second board',exact:true}).waitFor()
+  assert.equal(await page.locator('[role="dialog"]').count(),1,'mounting a second board leaves exactly one board')
+  assert.deepEqual(await page.evaluate(()=>globalThis.fixture.closedTitles),['First board'],'the earlier board is closed')
 
   assert.deepEqual(errors, [])
   console.log('PASS ' + assertions + ' assertions: board images, legacy cards, description/labels/due/checklist/comments, attachments and covers, quick add, personal progress, group scheduling, sharing, explicit cancellation, late response, reopen, scoped rendering and conflicts, task types, draft/cancelled, releases and proposals')
