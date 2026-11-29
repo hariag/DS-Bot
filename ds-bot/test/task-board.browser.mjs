@@ -2084,11 +2084,67 @@ async function runBrowserCases() {
   assert.equal(await page.locator('.bt-work-table th').count(),7)
   await page.locator('.bt-work-table').getByText('Phase task',{exact:true}).waitFor()
   await layoutSwitch.getByRole('button',{name:'Calendar',exact:true}).click()
-  await page.locator('.bt-work-calendar-task').getByText('Phase task',{exact:true}).waitFor()
+  await page.locator('.bt-work-calendar-event[data-task-id="T1"]').first().waitFor()
+  assert.equal(await page.locator('.bt-work-calendar').getAttribute('aria-label'),'Calendar')
   await layoutSwitch.getByRole('button',{name:'Timeline',exact:true}).click()
-  await page.locator('.bt-work-timeline-bar').waitFor()
+  await page.locator('.bt-work-timeline-bar').first().waitFor()
+  assert.equal(await page.locator('.bt-work-timeline').getAttribute('data-zoom'),'week')
   await layoutSwitch.getByRole('button',{name:'Board',exact:true}).click()
   await page.locator('article[data-task-id="T1"]').waitFor()
+
+  // Calendar: navigable month, multi-week range segments, start-only and
+  // due-only tasks, and an explicit unscheduled bucket.
+  await page.evaluate(()=>{const s=globalThis.fixture;globalThis.initPhase2();s.phase2Tasks=[
+    {id:'C1',title:'Calendar range',type:'feature',owner:'a',reviewer:'b',acceptance:'Evidence',dependencies:[],revision:1,status:'proposed',startDate:'2026-12-01',dueDate:'2026-12-10',comments:[]},
+    {id:'C2',title:'Calendar due only',type:'bugfix',owner:'a',reviewer:'b',acceptance:'Evidence',dependencies:[],revision:1,status:'proposed',dueDate:'2026-12-20',comments:[]},
+    {id:'C3',title:'Calendar start only',type:'test',owner:'b',reviewer:'a',acceptance:'Evidence',dependencies:[],revision:1,status:'proposed',startDate:'2026-12-15',comments:[]},
+    {id:'C4',title:'Calendar unscheduled',type:'other',owner:'a',reviewer:'b',acceptance:'Evidence',dependencies:[],revision:1,status:'proposed',comments:[]},
+  ];s.calls=[];globalThis.renderFixture({kind:'room',id:'g1'},'phase2',true)})
+  await page.locator('.bt-work-layout-switch').getByRole('button',{name:'Calendar',exact:true}).click()
+  const calendar=page.getByRole('region',{name:'Calendar',exact:true})
+  await calendar.getByText('December 2026',{exact:true}).waitFor()
+  assert.equal(await calendar.getByText('3 scheduled',{exact:true}).count(),1)
+  assert.equal(await calendar.locator('.bt-work-calendar-day').count(),42)
+  assert.equal(await calendar.locator('.bt-work-calendar-event[data-task-id="C1"]').count(),2)
+  assert.equal(await calendar.locator('.bt-work-calendar-event[data-task-id="C2"]').count(),1)
+  assert.equal(await calendar.locator('.bt-work-calendar-event[data-task-id="C3"]').count(),1)
+  const unscheduled=calendar.getByRole('region',{name:'Unscheduled',exact:true})
+  assert.equal(await unscheduled.getByRole('button',{name:'Calendar unscheduled',exact:true}).count(),1)
+  if(process.env.CALENDAR_SCREENSHOT)await calendar.screenshot({path:process.env.CALENDAR_SCREENSHOT})
+  await calendar.locator('.bt-work-calendar-event[data-task-id="C2"]').click()
+  await page.getByRole('dialog',{name:'Calendar due only',exact:true}).waitFor()
+  await page.getByRole('dialog',{name:'Calendar due only',exact:true}).getByRole('button',{name:'Close card'}).click()
+  await calendar.getByRole('button',{name:'Next month',exact:true}).click()
+  await calendar.getByText('January 2027',{exact:true}).waitFor()
+  await calendar.getByRole('button',{name:'Today',exact:true}).click()
+  await calendar.getByText('No scheduled work items.',{exact:true}).waitFor()
+
+  // Timeline: month axis, zoom levels, range bars and unscheduled work.
+  await page.evaluate(()=>{const s=globalThis.fixture;globalThis.initPhase2();s.phase2Tasks=[
+    {id:'L1',title:'Timeline range',type:'feature',owner:'a',reviewer:'b',acceptance:'Evidence',dependencies:[],revision:1,status:'proposed',startDate:'2026-12-01',dueDate:'2026-12-10',comments:[]},
+    {id:'L2',title:'Timeline milestone',type:'bugfix',owner:'a',reviewer:'b',acceptance:'Evidence',dependencies:[],revision:1,status:'proposed',dueDate:'2026-12-20',comments:[]},
+    {id:'L3',title:'Timeline unscheduled',type:'test',owner:'b',reviewer:'a',acceptance:'Evidence',dependencies:[],revision:1,status:'proposed',comments:[]},
+  ];s.calls=[];globalThis.renderFixture({kind:'room',id:'g1'},'phase2',true)})
+  await page.locator('.bt-work-layout-switch').getByRole('button',{name:'Timeline',exact:true}).click()
+  const workTimeline=page.getByRole('region',{name:'Timeline',exact:true})
+  await workTimeline.locator('.bt-work-timeline-axis').waitFor()
+  assert.equal(await workTimeline.getAttribute('data-zoom'),'week')
+  assert.equal(await workTimeline.locator('.bt-work-timeline-row').count(),2)
+  assert.equal(await workTimeline.locator('.bt-work-timeline-bar').count(),2)
+  assert.match(await workTimeline.locator('.bt-work-timeline-axis').innerText(),/Dec 2026/)
+  assert.ok((await workTimeline.locator('.bt-work-timeline-bar[data-task-id="L1"]').boundingBox()).width>40)
+  assert.equal(await workTimeline.locator('.bt-work-timeline-bar[data-task-id="L2"]').evaluate(el=>el.classList.contains('is-milestone')),true)
+  assert.equal(await workTimeline.getByRole('region',{name:'Unscheduled',exact:true}).getByRole('button',{name:'Timeline unscheduled',exact:true}).count(),1)
+  if(process.env.TIMELINE_SCREENSHOT)await workTimeline.screenshot({path:process.env.TIMELINE_SCREENSHOT})
+  await workTimeline.getByRole('button',{name:'Day',exact:true}).click()
+  assert.equal(await workTimeline.getAttribute('data-zoom'),'day')
+  assert.ok(await workTimeline.locator('.bt-work-timeline-day').count()>0)
+  await workTimeline.getByRole('button',{name:'Month',exact:true}).click()
+  assert.equal(await workTimeline.getAttribute('data-zoom'),'month')
+  assert.equal(await workTimeline.locator('.bt-work-timeline-day').count(),0)
+  await workTimeline.locator('.bt-work-timeline-bar[data-task-id="L2"]').click()
+  await page.getByRole('dialog',{name:'Timeline milestone',exact:true}).waitFor()
+  await page.getByRole('dialog',{name:'Timeline milestone',exact:true}).getByRole('button',{name:'Close card'}).click()
 
   // Cycles and modules: list views, creation, and card assignment controls.
   await page.evaluate(()=>{const s=globalThis.fixture;globalThis.initPhase2();const task=s.phase2Tasks[0];

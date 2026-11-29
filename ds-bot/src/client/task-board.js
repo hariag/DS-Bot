@@ -1752,63 +1752,160 @@ function WorkItemsLayout({ layout, groupBy, order, tasks, items, actors, onOpenT
         h('td', null, textValue(task.dueDate).slice(0, 10) || '—'),
         h('td', null, taskEstimate(task) === null ? '—' : String(taskEstimate(task))))))))
   if (layout === 'calendar') return h(WorkCalendar, { tasks:sorted(tasks), onOpenTask })
-  if (layout === 'timeline') return h(WorkTimeline, { tasks:sorted(tasks), onOpenTask })
+  if (layout === 'timeline') return h(WorkTimeline, { tasks:sorted(tasks), onOpenTask, actors })
   return h('div', { className:'bt-work-list' }, grouped().map(group => h('section', { key:group.id, className:'bt-work-group' },
     h('h4', { className:'bt-work-group-title' }, group.label, h('span', { className:'bt-board-count' }, group.tasks.length)),
     group.tasks.length ? group.tasks.map(row) : h('p', { className:'bt-card-muted' }, t('No work items.')))))
 }
 
+const DAY_MS = 86400000
+const isoDay = value => {
+  const raw = textValue(value).slice(0, 10)
+  return /^\d{4}-\d{2}-\d{2}$/.test(raw) && Number.isFinite(Date.parse(raw)) ? raw : ''
+}
+const dayNumber = value => Math.floor(Date.parse(value + 'T00:00:00Z') / DAY_MS)
+const dayIso = value => new Date(value * DAY_MS).toISOString().slice(0, 10)
+const monthIso = value => value.slice(0, 7)
+const taskSchedule = task => {
+  const start = isoDay(taskStartDate(task)) || isoDay(task?.dueDate)
+  const due = isoDay(task?.dueDate) || start
+  if (!start && !due) return null
+  return start <= due ? { start, end:due, startDay:dayNumber(start), endDay:dayNumber(due) } : { start:due, end:start, startDay:dayNumber(due), endDay:dayNumber(start) }
+}
+const formatDateRange = (start, end) => start === end ? start : start + ' → ' + end
+const formatDayRange = (startDay, endDay) => new Date(startDay * DAY_MS).toLocaleDateString(dateLocale(), { month:'short', day:'numeric', year:'numeric' }) + ' – ' + new Date(endDay * DAY_MS).toLocaleDateString(dateLocale(), { month:'short', day:'numeric', year:'numeric' })
+const openTaskLabel = (task, start, end) => t('Open {title}', { title:textValue(task.title) || task.id }) + ' · ' + formatDateRange(start, end)
+const UnscheduledTasks = ({ tasks, onOpenTask }) => tasks.length === 0 ? null
+  : h('section', { className:'bt-work-unscheduled', role:'region', 'aria-label':t('Unscheduled') },
+      h('h4', null, t('Unscheduled'), h('span', { className:'bt-board-count' }, tasks.length)),
+      h('div', { className:'bt-work-unscheduled-list' }, tasks.map(task => h('button', { key:task.id, type:'button', className:'bt-work-link', onClick:() => onOpenTask?.(task.id) }, textValue(task.title) || task.id))))
+
 function WorkCalendar({ tasks, onOpenTask }) {
-  const dated = tasks.filter(task => textValue(task.dueDate).slice(0, 10))
-  const initial = dated[0]?.dueDate?.slice(0, 7) ?? new Date().toISOString().slice(0, 7)
-  const [month, setMonth] = useState(initial)
+  const schedules = tasks.map(task => ({ task, schedule:taskSchedule(task) })).filter(row => row.schedule)
+  const unscheduled = tasks.filter(task => !taskSchedule(task))
+  const today = dayIso(dayNumber(new Date().toISOString().slice(0, 10)))
+  const firstScheduled = [...schedules].sort((left, right) => left.schedule.startDay - right.schedule.startDay)[0]
+  const [month, setMonth] = useState(() => monthIso(firstScheduled?.schedule.start ?? today))
   const [year, monthNumber] = month.split('-').map(Number)
   const first = new Date(Date.UTC(year, monthNumber - 1, 1))
   const startDay = (first.getUTCDay() + 6) % 7
-  const days = Array.from({ length: 42 }, (_, index) => {
-    const date = new Date(Date.UTC(year, monthNumber - 1, 1 - startDay + index))
-    return date.toISOString().slice(0, 10)
+  const gridStart = dayNumber(first.toISOString().slice(0, 10)) - startDay
+  const days = Array.from({ length:42 }, (_, index) => dayIso(gridStart + index))
+  const monthTitle = new Date(Date.UTC(year, monthNumber - 1, 1)).toLocaleDateString(dateLocale(), { year:'numeric', month:'long' })
+  const monthStart = dayNumber(month + '-01')
+  const monthEnd = dayNumber(new Date(Date.UTC(year, monthNumber, 1)).toISOString().slice(0, 10)) - 1
+  const monthSchedules = schedules.filter(row => row.schedule.endDay >= monthStart && row.schedule.startDay <= monthEnd)
+  const shift = delta => setMonth(new Date(Date.UTC(year, monthNumber - 1 + delta, 1)).toISOString().slice(0, 7))
+  const goToday = () => setMonth(monthIso(today))
+  const eventText = (task, segment) => {
+    const suffix = segment.end > segment.endIndex ? ' ›' : ''
+    const prefix = segment.start < segment.startIndex ? '‹ ' : ''
+    return prefix + (textValue(task.title) || task.id) + suffix
+  }
+  const weeks = Array.from({ length:6 }, (_, week) => {
+    const weekStart = week * 7
+    const weekEnd = weekStart + 6
+    const segments = schedules.map(({ task, schedule }) => {
+      if (schedule.endDay < gridStart + weekStart || schedule.startDay > gridStart + weekEnd) return null
+      const startIndex = Math.max(schedule.startDay, gridStart + weekStart)
+      const endIndex = Math.min(schedule.endDay, gridStart + weekEnd)
+      return { task, schedule, start:schedule.startDay, end:schedule.endDay, startIndex, endIndex, column:startIndex - gridStart - weekStart, span:endIndex - startIndex + 1 }
+    }).filter(Boolean).sort((left, right) => left.column - right.column || right.span - left.span)
+    const lanes = []
+    for (const segment of segments) {
+      let lane = lanes.findIndex(end => segment.column > end)
+      if (lane === -1) lane = lanes.length
+      lanes[lane] = segment.column + segment.span - 1
+      segment.lane = lane
+    }
+    return { week, days:days.slice(weekStart, weekEnd + 1), segments, laneCount:Math.max(1, lanes.length) }
   })
-  const byDay = new Map()
-  for (const task of dated) {
-    const day = task.dueDate.slice(0, 10)
-    if (!byDay.has(day)) byDay.set(day, [])
-    byDay.get(day).push(task)
-  }
-  const shift = delta => {
-    const date = new Date(Date.UTC(year, monthNumber - 1 + delta, 1))
-    setMonth(date.toISOString().slice(0, 7))
-  }
-  const today = new Date().toISOString().slice(0, 10)
-  return h('div', { className:'bt-work-calendar' },
+  const weekRows = weeks.map(({ week, days:weekDays, segments, laneCount }) => {
+    const eventButtons = segments.map(segment => h('button', {
+      key:segment.task.id + ':' + week + ':' + segment.lane, type:'button', className:'bt-work-calendar-event bt-priority-' + taskPriority(segment.task) + (segment.startIndex < segment.start ? ' bt-work-calendar-event-cut-start' : '') + (segment.endIndex > segment.end ? ' bt-work-calendar-event-cut-end' : ''),
+      style:{ left:'calc(' + (segment.column / 7 * 100) + '% + 2px)', width:'calc(' + (segment.span / 7 * 100) + '% - 4px)', top:(28 + segment.lane * 22) + 'px' },
+      title:formatDateRange(segment.schedule.start, segment.schedule.end), 'aria-label':openTaskLabel(segment.task, segment.schedule.start, segment.schedule.end),
+      'data-task-id':segment.task.id, onClick:() => onOpenTask?.(segment.task.id),
+    }, eventText(segment.task, segment)))
+    return h('div', { key:week, className:'bt-work-calendar-week', style:{ height:(28 + laneCount * 22 + 6) + 'px' } },
+      h('div', { className:'bt-work-calendar-week-days' }, weekDays.map(day => h('div', { key:day, className:'bt-work-calendar-day' + (day === today ? ' bt-work-calendar-today' : '') + (day.slice(0, 7) !== month ? ' bt-work-calendar-other' : ''), 'data-date':day },
+        h('span', { className:'bt-work-calendar-date' }, String(Number(day.slice(8))))))),
+      h('div', { className:'bt-work-calendar-events' }, eventButtons))
+  })
+  return h('section', { className:'bt-work-calendar', role:'region', 'aria-label':t('Calendar') },
     h('div', { className:'bt-work-calendar-head' },
-      h('button', { type:'button', className:'bt-card-mini', onClick:() => shift(-1), 'aria-label':t('Previous month') }, '‹'),
-      h('strong', null, new Date(Date.UTC(year, monthNumber - 1, 1)).toLocaleDateString(undefined, { year:'numeric', month:'long' })),
-      h('button', { type:'button', className:'bt-card-mini', onClick:() => shift(1), 'aria-label':t('Next month') }, '›')),
+      h('div', { className:'bt-work-calendar-title' }, h('strong', { 'aria-live':'polite' }, monthTitle), h('span', { className:'bt-work-calendar-summary' }, t('{count} scheduled', { count:monthSchedules.length }))),
+      h('div', { className:'bt-work-calendar-actions' },
+        h('button', { type:'button', className:'bt-card-mini', onClick:() => shift(-1), 'aria-label':t('Previous month') }, '‹'),
+        h('button', { type:'button', className:'bt-card-mini', onClick:goToday }, t('Today')),
+        h('button', { type:'button', className:'bt-card-mini', onClick:() => shift(1), 'aria-label':t('Next month') }, '›'))),
     h('div', { className:'bt-work-calendar-grid' },
-      ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'].map(day => h('span', { key:day, className:'bt-work-calendar-weekday' }, t(day))),
-      days.map(day => h('div', { key:day, className:'bt-work-calendar-day' + (day === today ? ' bt-work-calendar-today' : '') + (day.slice(0, 7) !== month ? ' bt-work-calendar-other' : '') },
-        h('span', { className:'bt-work-calendar-date' }, day.slice(8)),
-        (byDay.get(day) ?? []).slice(0, 3).map(task => h('button', { key:task.id, type:'button', className:'bt-work-calendar-task', onClick:() => onOpenTask?.(task.id) }, textValue(task.title) || task.id)),
-        (byDay.get(day) ?? []).length > 3 ? h('small', null, '+' + ((byDay.get(day) ?? []).length - 3)) : null))))
+      h('div', { className:'bt-work-calendar-weekday-row' }, ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'].map(day => h('span', { key:day, className:'bt-work-calendar-weekday' }, t(day)))),
+      h('div', { className:'bt-work-calendar-weeks' }, weekRows)),
+    schedules.length === 0 || monthSchedules.length === 0 ? h('p', { className:'bt-card-muted' }, t('No scheduled work items.')) : null,
+    h(UnscheduledTasks, { tasks:unscheduled, onOpenTask }))
 }
 
-function WorkTimeline({ tasks, onOpenTask }) {
-  const dated = tasks.filter(task => taskStartDate(task) || textValue(task.dueDate))
-  if (!dated.length) return h('p', { className:'bt-card-muted' }, t('Add start or due dates to see the timeline.'))
-  const spans = dated.map(task => {
-    const start = taskStartDate(task) || textValue(task.dueDate).slice(0, 10)
-    const end = textValue(task.dueDate).slice(0, 10) || start
-    return { task, start, end, a:Date.parse(start), b:Date.parse(end) }
-  }).filter(row => Number.isFinite(row.a) && Number.isFinite(row.b))
-  const min = Math.min(...spans.map(row => row.a)), max = Math.max(...spans.map(row => row.b))
-  const range = Math.max(max - min, 86400000)
-  return h('div', { className:'bt-work-timeline' },
-    h('div', { className:'bt-work-timeline-head' }, h('span', null, t('Work item')), h('span', null, new Date(min).toLocaleDateString(), ' — ', new Date(max).toLocaleDateString())),
-    spans.map(({ task, start, end, a, b }) => h('div', { key:task.id, className:'bt-work-timeline-row' },
-      h('button', { type:'button', className:'bt-work-link', onClick:() => onOpenTask?.(task.id) }, textValue(task.title) || task.id),
-      h('div', { className:'bt-work-timeline-track' },
-        h('span', { className:'bt-work-timeline-bar', style:{ left:((a - min) / range * 100) + '%', width:Math.max(2, (b - a) / range * 100) + '%' }, title:start + ' → ' + end })))))
+function WorkTimeline({ tasks, onOpenTask, actors }) {
+  const schedules = tasks.map(task => ({ task, schedule:taskSchedule(task) })).filter(row => row.schedule)
+  const unscheduled = tasks.filter(task => !taskSchedule(task))
+  const [zoom, setZoom] = useState('week')
+  const scroll = useRef(null)
+  const today = dayIso(dayNumber(new Date().toISOString().slice(0, 10)))
+  const todayDay = dayNumber(today)
+  const starts = schedules.map(row => row.schedule.startDay)
+  const ends = schedules.map(row => row.schedule.endDay)
+  const minDay = Math.min(todayDay, ...starts) - 3
+  const maxDay = Math.max(todayDay, ...ends) + 3
+  const dayWidth = zoom === 'day' ? 30 : zoom === 'week' ? 14 : 6
+  const total = Math.max(1, maxDay - minDay + 1) * dayWidth
+  const labelWidth = 220
+  const dayTicks = zoom === 'day' ? Array.from({ length:maxDay - minDay + 1 }, (_, index) => minDay + index) : []
+  const rows = [...schedules].sort((left, right) => left.schedule.startDay - right.schedule.startDay || left.schedule.endDay - right.schedule.endDay || (textValue(left.task.title) || '').localeCompare(textValue(right.task.title) || ''))
+  const months = []
+  let cursor = new Date(Date.UTC(Number(dayIso(minDay).slice(0, 4)), Number(dayIso(minDay).slice(5, 7)) - 1, 1))
+  while (dayNumber(cursor.toISOString().slice(0, 10)) <= maxDay) {
+    const start = dayNumber(cursor.toISOString().slice(0, 10))
+    const next = new Date(Date.UTC(cursor.getUTCFullYear(), cursor.getUTCMonth() + 1, 1))
+    const end = dayNumber(next.toISOString().slice(0, 10)) - 1
+    const left = Math.max(start, minDay)
+    const right = Math.min(end, maxDay)
+    if (right >= left) months.push({ key:start, label:cursor.toLocaleDateString(dateLocale(), { month:'short', year:'numeric' }), left:(left - minDay) * dayWidth, width:(right - left + 1) * dayWidth })
+    cursor = next
+  }
+  const todayLeft = labelWidth + (todayDay - minDay) * dayWidth + dayWidth / 2
+  const centerToday = () => {
+    const element = scroll.current
+    if (!element) return
+    element.scrollLeft = Math.max(0, todayLeft - element.clientWidth / 2)
+  }
+  useEffect(() => { centerToday() }, [zoom])
+  if (!schedules.length) {
+    return h('section', { className:'bt-work-timeline', role:'region', 'aria-label':t('Timeline') },
+      h('p', { className:'bt-card-muted' }, t('Add start or due dates to see the timeline.')),
+      h(UnscheduledTasks, { tasks:unscheduled, onOpenTask }))
+  }
+  return h('section', { className:'bt-work-timeline', role:'region', 'aria-label':t('Timeline'), 'data-zoom':zoom },
+    h('div', { className:'bt-work-timeline-toolbar' },
+      h('span', { className:'bt-work-timeline-range' }, formatDayRange(minDay, maxDay)),
+      h('div', { className:'bt-work-timeline-zoom', role:'group', 'aria-label':t('Timeline scale') },
+        [['day','Day'],['week','Week'],['month','Month']].map(([id, label]) => h('button', { key:id, type:'button', className:'bt-card-mini' + (zoom === id ? ' is-active' : ''), 'aria-pressed':zoom === id ? 'true' : 'false', onClick:() => setZoom(id) }, t(label))),
+        h('button', { type:'button', className:'bt-card-mini', onClick:centerToday }, t('Today')))),
+    h('div', { className:'bt-work-timeline-scroll', ref:scroll },
+      h('div', { className:'bt-work-timeline-inner', style:{ width:(labelWidth + total) + 'px' } },
+        h('div', { className:'bt-work-timeline-axis' },
+          h('div', { className:'bt-work-timeline-axis-label' }, t('Work item')),
+          h('div', { className:'bt-work-timeline-axis-track', style:{ width:total + 'px', backgroundSize:(7 * dayWidth) + 'px 100%' } }, months.map(month => h('span', { key:month.key, className:'bt-work-timeline-month', style:{ left:month.left + 'px', width:month.width + 'px' } }, month.label)), dayTicks.map(day => h('span', { key:day, className:'bt-work-timeline-day', style:{ left:((day - minDay) * dayWidth) + 'px', width:dayWidth + 'px' } }, String(Number(dayIso(day).slice(8))))))),
+        h('div', { className:'bt-work-timeline-today', style:{ left:todayLeft + 'px' }, 'aria-hidden':'true' }, h('span', null, t('Today'))),
+        rows.map(({ task, schedule }) => h('div', { key:task.id, className:'bt-work-timeline-row', 'data-task-id':task.id },
+          h('div', { className:'bt-work-timeline-label' },
+            h('button', { type:'button', className:'bt-work-link', onClick:() => onOpenTask?.(task.id) }, textValue(task.title) || task.id),
+            h('span', { className:'bt-work-timeline-meta' }, formatDateRange(schedule.start, schedule.end), actors ? ' · ' + actorName(task.owner, actors) : '')),
+          h('div', { className:'bt-work-timeline-lane', style:{ width:total + 'px', backgroundSize:(7 * dayWidth) + 'px 100%' } },
+            h('button', { type:'button', className:'bt-work-timeline-bar bt-priority-' + taskPriority(task) + (schedule.start === schedule.end ? ' is-milestone' : '') + (schedule.endDay < todayDay && task.status !== 'done' ? ' is-overdue' : ''),
+              style:{ left:((schedule.startDay - minDay) * dayWidth + 1) + 'px', width:Math.max(10, (schedule.endDay - schedule.startDay + 1) * dayWidth - 2) + 'px' },
+              'data-task-id':task.id, title:formatDateRange(schedule.start, schedule.end), 'aria-label':openTaskLabel(task, schedule.start, schedule.end), onClick:() => onOpenTask?.(task.id) }, textValue(task.title) || task.id)))))),
+    h(UnscheduledTasks, { tasks:unscheduled, onOpenTask }))
 }
 
 function PriorityBlock({ task, editable, disabled, onSave }) {
@@ -5365,21 +5462,59 @@ html[data-windows-titlebar]:not([data-fullscreen]) .bt-card-modal{max-height:cal
 .bt-work-table tr:last-child td{border-bottom:0}
 .bt-work-link{padding:0;border:0;background:transparent;color:var(--bt-ink);font:inherit;text-align:left;cursor:pointer}
 .bt-work-link:hover{text-decoration:underline}
-.bt-work-calendar{display:flex;flex-direction:column;gap:8px}
-.bt-work-calendar-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
-.bt-work-calendar-grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));border:.5px solid var(--bt-line);border-radius:10px;overflow:hidden;background:var(--bt-card)}
-.bt-work-calendar-weekday{padding:4px 6px;font-size:11px;color:var(--bt-ink-2);background:var(--bt-sidebar);text-align:center}
-.bt-work-calendar-day{min-height:74px;padding:4px;border-top:.5px solid var(--bt-line);border-right:.5px solid var(--bt-line);display:flex;flex-direction:column;gap:2px;overflow:hidden}
+.bt-work-calendar{display:flex;flex-direction:column;gap:10px}
+.bt-work-calendar-head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.bt-work-calendar-title{display:flex;align-items:baseline;gap:10px;min-width:0}
+.bt-work-calendar-title strong{font-size:15px;line-height:22px}
+.bt-work-calendar-summary,.bt-work-timeline-range{font-size:11px;line-height:16px;color:var(--bt-ink-2)}
+.bt-work-calendar-actions,.bt-work-timeline-zoom{display:flex;align-items:center;gap:4px}
+.bt-work-calendar-grid{border:.5px solid var(--bt-line);border-radius:10px;overflow:hidden;background:var(--bt-card)}
+.bt-work-calendar-weekday-row{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));background:var(--bt-sidebar);border-bottom:.5px solid var(--bt-line)}
+.bt-work-calendar-weekday{padding:5px 6px;font-size:11px;line-height:16px;color:var(--bt-ink-2);text-align:center}
+.bt-work-calendar-weeks{display:flex;flex-direction:column}
+.bt-work-calendar-week{position:relative;min-height:64px;border-top:.5px solid var(--bt-line);overflow:hidden}
+.bt-work-calendar-week:first-child{border-top:0}
+.bt-work-calendar-week-days{position:absolute;inset:0;display:grid;grid-template-columns:repeat(7,minmax(0,1fr))}
+.bt-work-calendar-day{position:relative;min-width:0;padding:4px 5px;border-right:.5px solid var(--bt-line);overflow:hidden}
 .bt-work-calendar-day:nth-child(7n){border-right:0}
+.bt-work-calendar-date{font-size:11px;line-height:16px;color:var(--bt-ink-2)}
+.bt-work-calendar-today{background:color-mix(in srgb,var(--bt-accent) 7%,transparent)}
+.bt-work-calendar-today .bt-work-calendar-date{color:var(--bt-accent);font-weight:600}
 .bt-work-calendar-other{opacity:.45}
-.bt-work-calendar-today{background:color-mix(in srgb,var(--bt-accent) 8%,transparent)}
-.bt-work-calendar-date{font-size:11px;color:var(--bt-ink-2)}
-.bt-work-calendar-task{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:2px 4px;border:0;border-radius:4px;background:var(--bt-tag-bg);color:var(--bt-ink);font:inherit;font-size:10px;text-align:left;cursor:pointer}
-.bt-work-timeline{display:flex;flex-direction:column;gap:4px}
-.bt-work-timeline-head{display:flex;justify-content:space-between;gap:8px;font-size:11px;color:var(--bt-ink-2);padding-bottom:4px}
-.bt-work-timeline-row{display:grid;grid-template-columns:minmax(120px,26%) 1fr;align-items:center;gap:8px;padding:4px 0;border-top:.5px solid var(--bt-line)}
-.bt-work-timeline-track{position:relative;height:16px;border-radius:4px;background:var(--bt-hover)}
-.bt-work-timeline-bar{position:absolute;top:2px;bottom:2px;border-radius:3px;background:var(--bt-accent);opacity:.75}
+.bt-work-calendar-events{position:absolute;inset:0;pointer-events:none}
+.bt-work-calendar-event{position:absolute;height:18px;display:flex;align-items:center;min-width:0;padding:0 5px;border:0;border-left:2px solid var(--bt-accent);border-radius:4px;background:color-mix(in srgb,var(--bt-accent) 13%,var(--bt-card));color:var(--bt-ink);font:inherit;font-size:10px;line-height:18px;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;pointer-events:auto;cursor:pointer}
+.bt-work-calendar-event:hover{background:color-mix(in srgb,var(--bt-accent) 20%,var(--bt-card))}
+.bt-work-calendar-event-cut-start{border-left-style:dashed}
+.bt-work-calendar-event-cut-end{border-right:2px solid color-mix(in srgb,var(--bt-accent) 45%,transparent)}
+.bt-work-calendar-event.bt-priority-urgent,.bt-work-timeline-bar.bt-priority-urgent{border-left-color:var(--bt-danger);background:color-mix(in srgb,var(--bt-danger) 13%,var(--bt-card))}
+.bt-work-calendar-event.bt-priority-high,.bt-work-timeline-bar.bt-priority-high{border-left-color:#f59e0b;background:color-mix(in srgb,#f59e0b 14%,var(--bt-card))}
+.bt-work-calendar-event.bt-priority-medium,.bt-work-timeline-bar.bt-priority-medium{border-left-color:#3b82f6;background:color-mix(in srgb,#3b82f6 12%,var(--bt-card))}
+.bt-work-calendar-event.bt-priority-low,.bt-work-timeline-bar.bt-priority-low{border-left-color:var(--bt-ink-3);background:color-mix(in srgb,var(--bt-ink-3) 10%,var(--bt-card))}
+.bt-work-unscheduled{display:flex;flex-direction:column;gap:5px;padding-top:4px}
+.bt-work-unscheduled h4{display:flex;align-items:center;gap:7px;margin:0;font-size:11px;line-height:16px;color:var(--bt-ink-2)}
+.bt-work-unscheduled-list{display:flex;flex-wrap:wrap;gap:4px}
+.bt-work-timeline{display:flex;flex-direction:column;gap:8px}
+.bt-work-timeline-toolbar{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.bt-work-timeline-zoom .is-active{background:var(--bt-ink);color:var(--bt-card)}
+.bt-work-timeline-scroll{overflow:auto;max-width:100%;border:.5px solid var(--bt-line);border-radius:10px;background:var(--bt-card)}
+.bt-work-timeline-inner{position:relative;min-height:100%}
+.bt-work-timeline-axis{position:sticky;top:0;z-index:4;display:flex;height:32px;background:var(--bt-sidebar);border-bottom:.5px solid var(--bt-line)}
+.bt-work-timeline-axis-label{position:sticky;left:0;z-index:5;display:flex;align-items:center;flex:0 0 220px;width:220px;padding:0 10px;border-right:.5px solid var(--bt-line);background:var(--bt-sidebar);font-size:11px;line-height:16px;color:var(--bt-ink-2)}
+.bt-work-timeline-axis-track{position:relative;flex:0 0 auto;height:100%;background-image:linear-gradient(to right,var(--bt-line) 1px,transparent 1px);background-repeat:repeat}
+.bt-work-timeline-month{position:absolute;top:0;bottom:0;padding:7px 6px;border-left:.5px solid var(--bt-line);font-size:11px;line-height:18px;color:var(--bt-ink-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bt-work-timeline-day{position:absolute;bottom:1px;font-size:9px;line-height:12px;text-align:center;color:var(--bt-ink-3)}
+.bt-work-timeline-row{display:flex;min-height:36px;border-top:.5px solid var(--bt-line)}
+.bt-work-timeline-row:first-of-type{border-top:0}
+.bt-work-timeline-label{position:sticky;left:0;z-index:2;display:flex;flex-direction:column;justify-content:center;gap:1px;flex:0 0 220px;width:220px;padding:5px 10px;border-right:.5px solid var(--bt-line);background:var(--bt-card);overflow:hidden}
+.bt-work-timeline-label .bt-work-link{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px}
+.bt-work-timeline-meta{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:10px;line-height:14px;color:var(--bt-ink-2)}
+.bt-work-timeline-lane{position:relative;flex:0 0 auto;height:36px;background-image:linear-gradient(to right,var(--bt-line) 1px,transparent 1px);background-repeat:repeat}
+.bt-work-timeline-bar{position:absolute;top:9px;height:18px;box-sizing:border-box;display:block;min-width:10px;padding:0 6px;border:0;border-left:3px solid var(--bt-accent);border-radius:4px;background:color-mix(in srgb,var(--bt-accent) 15%,var(--bt-card));color:var(--bt-ink);font:inherit;font-size:10px;line-height:18px;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer}
+.bt-work-timeline-bar:hover{background:color-mix(in srgb,var(--bt-accent) 22%,var(--bt-card))}
+.bt-work-timeline-bar.is-milestone{top:12px;height:12px;min-width:12px;width:12px!important;padding:0;border:0;border-radius:50%;background:var(--bt-accent);text-indent:-9999px;box-shadow:0 0 0 2px color-mix(in srgb,var(--bt-accent) 18%,transparent)}
+.bt-work-timeline-bar.is-overdue{border-left-color:var(--bt-danger);background:color-mix(in srgb,var(--bt-danger) 12%,var(--bt-card))}
+.bt-work-timeline-today{position:absolute;top:0;bottom:0;z-index:3;width:1px;background:var(--bt-danger);pointer-events:none}
+.bt-work-timeline-today span{position:absolute;top:34px;left:4px;padding:1px 4px;border-radius:4px;background:var(--bt-danger);color:var(--bt-card);font-size:9px;line-height:12px;white-space:nowrap}
 .bt-card-modules{display:flex;flex-wrap:wrap;gap:4px 10px;max-height:120px;overflow:auto}
 .bt-card-modules label{display:inline-flex;align-items:center;gap:4px;font-size:12px}
 .bt-card-relations{display:flex;flex-direction:column;gap:4px;margin-bottom:6px}
