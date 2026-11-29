@@ -1,4 +1,4 @@
-import { createElement as h, useEffect, useRef, useState } from 'react'
+import { createElement as h, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal, flushSync } from 'react-dom'
 import { mentionSpans } from '../shared/mentions.js'
 import { call } from './api.js'
@@ -6,6 +6,10 @@ import { ProjectCoordinationPanel, ProjectEvent } from './project-coordination-p
 import { dateLocale, hostText, t } from './i18n.js'
 import { CheckIcon, ChevronLeftIcon, ChevronRightIcon, CloseIcon, CopyIcon, PaperclipIcon, PencilIcon, PlusIcon, SearchIcon, TrashIcon, ChatsIcon, ClockIcon, TextIcon } from './icons.js'
 import { SPRING_SHAPE } from './motion.js'
+
+// The board is a global overlay. Only the most recently mounted instance may
+// stay open; mounting another one closes the previous instance first.
+let activeBoardInstance = null
 
 // The server supplies already-authorized tasks; never infer membership or filter
 // another actor's private tasks in the browser.
@@ -3297,6 +3301,19 @@ function ProposalPanel({ proposals, actors, tasks, releases, disabled, issues, o
 /** A server-authorized group or personal board. */
 export function TaskBoard(props) {
   const [destination, setDestination] = useState(null)
+  const instance = useRef(null)
+  if (instance.current === null) instance.current = Symbol('task-board')
+  const closeRef = useRef(props.close)
+  closeRef.current = props.close
+  // Close any board that was opened before this one. This covers the header
+  // board and the personal/room board overlay, which are separate React trees
+  // but share this module-level registry.
+  useLayoutEffect(() => {
+    const previous = activeBoardInstance
+    activeBoardInstance = { id:instance.current, close:() => closeRef.current?.() }
+    if (previous && previous.id !== instance.current) previous.close()
+    return () => { if (activeBoardInstance?.id === instance.current) activeBoardInstance = null }
+  }, [])
   const sourceKey = props.scope.kind + ':' + props.scope.id
   const route = destination?.source === sourceKey ? destination : null
   if (route?.roomId) {

@@ -68194,6 +68194,7 @@ function ProjectCoordinationPanel({ scope, request, tasks, releases, actorName: 
 // src/client/task-board.js
 var import_react82 = require("react");
 var import_react_dom13 = require("react-dom");
+var activeBoardInstance = null;
 var COLUMNS2 = [
   ["draft", "Draft"],
   ["proposed", "Preparing"],
@@ -73332,6 +73333,18 @@ function ProposalPanel({ proposals, actors, tasks, releases, disabled, issues, o
 }
 function TaskBoard(props) {
   const [destination, setDestination] = (0, import_react82.useState)(null);
+  const instance = (0, import_react82.useRef)(null);
+  if (instance.current === null) instance.current = /* @__PURE__ */ Symbol("task-board");
+  const closeRef = (0, import_react82.useRef)(props.close);
+  closeRef.current = props.close;
+  (0, import_react82.useLayoutEffect)(() => {
+    const previous = activeBoardInstance;
+    activeBoardInstance = { id: instance.current, close: () => closeRef.current?.() };
+    if (previous && previous.id !== instance.current) previous.close();
+    return () => {
+      if (activeBoardInstance?.id === instance.current) activeBoardInstance = null;
+    };
+  }, []);
   const sourceKey = props.scope.kind + ":" + props.scope.id;
   const route = destination?.source === sourceKey ? destination : null;
   if (route?.roomId) {
