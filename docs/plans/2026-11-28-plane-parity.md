@@ -213,3 +213,20 @@ DS-Bot 的 `scope` 只有 `room` 与 `personal`，没有 Plane 的 workspace/pro
 - `required` 自定义属性在 **submit**（draft → proposed）时校验；缺失返回可读错误，列出属性名。
 - 这是首个 workflow gate；状态迁移图/条件脚本仍未实现。
 - 验证：board-api 23 tests passed。
+
+### 2026-11-29：Calendar / Timeline 完整化
+
+- Calendar：
+  - 月份前后导航 + Today；
+  - 支持 start-only / due-only / start–due 范围；跨周任务按周拆段并以 `‹` / `›` 标记续接；
+  - 单周多任务自动分 lane，不再截断为“+N”；
+  - 无日期任务进入 Unscheduled 区；
+  - 事件条可点击打开卡片。
+- Timeline：
+  - 固定左侧任务列 + 可横向滚动日期轴；
+  - 月份刻度、周网格、Today 标记；
+  - Day / Week / Month 三档缩放；
+  - 范围条、单日 milestone、逾期样式、优先级着色；
+  - 无日期任务进入 Unscheduled 区；
+  - 条和任务名均可点击打开卡片。
+- 验证：浏览器 fixture 463 assertions，0 failed；`build-client --check`、lint 通过。
