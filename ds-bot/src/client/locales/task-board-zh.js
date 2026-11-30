@@ -503,6 +503,7 @@ const BOARD_LAYOUT_ZH = {
   'No archived cards': '没有已归档任务卡',
   'Drag cards between release lanes. Arrow controls reorder draft and queued releases.': '在版本列间拖动任务卡。使用箭头调整草稿和排队版本的顺序。',
   'Task board': '任务看板',
+  'My task board': '我的任务看板',
   '{count} / {limit}': '{count} / {limit}',
   'DS-Bot project · Major version (group) · Minor releases': 'DS-Bot 项目 · 主版本（群）· 次版本',
   '{count} cards': '{count} 张任务卡',
