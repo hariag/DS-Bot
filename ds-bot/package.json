@@ -177,6 +177,7 @@
       "managed-room-schedule-installer-export",
       "managed-room-schedule-busy-retry",
       "managed-room-schedule-refresh-retry-target",
+      "dsh-0.2.3-alpha.3",
       "dsh-alpha3-tool-registry-compat",
       "task-dispatch-prompts-simplified-chinese",
       "draft-release-dispatch-hold-copy",

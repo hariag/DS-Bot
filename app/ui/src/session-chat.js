@@ -1335,7 +1335,7 @@ function renderTranscriptRows({
       fallback: renderDefault,
     })
     const anchored = Number.isInteger(row.turn)
-      ? h('div', { key: `${row.key}:turn`, className: 'dsb-turn-anchor', 'data-chat-turn': row.turn }, node)
+      ? h('div', { key: `${row.key}:turn`, className: 'dsb-turn-anchor', 'data-bt-chat-turn': row.turn }, node)
       : node
 
     const showNew = firstUnreadKey !== null && row.key === firstUnreadKey

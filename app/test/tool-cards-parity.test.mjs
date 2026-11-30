@@ -226,7 +226,7 @@ function createHarness() {
   return { exports: sandbox.module.exports, sandbox, mount, all, textOf, makeBlock, winListeners }
 }
 
-test('Office tools (office_render, office_convert, office.js CLI) render document kind, rendered thumbnails, missing fonts, and Preview action', async () => {
+test('Office tools (document_render, document_convert, office.js CLI) render document kind, rendered thumbnails, missing fonts, and Preview action', async () => {
   const h = createHarness()
   const { registerBuiltinToolViews, createSlotRegistry, ToolCallCard, parseOfficeCliCommand, officePreviewTarget } = h.exports
   const registry = createSlotRegistry()
@@ -248,13 +248,13 @@ test('Office tools (office_render, office_convert, office.js CLI) render documen
       return `data:image/png;base64,PAGE_${id}_${opts?.preview === false ? 'FULL' : 'THUMB'}`
     }
 
-    // 1. office_render with real DSH 0.2.2-rc.5 output wording, array `pages`, sheet range caption, and missing fonts warning.
+    // 1. document_render with real DSH 0.2.2-rc.5 output wording, array `pages`, sheet range caption, and missing fonts warning.
     const renderInst = h.mount(ToolCallCard, {
       registry,
       cwd: '/ws',
       openFile: p => opened.push(p),
       loadImage,
-      block: h.makeBlock('office_render', { input: '/ws/deck.pptx', pages: [1, 2], dpi: 150 }, {
+      block: h.makeBlock('document_render', { input: '/ws/deck.pptx', pages: [1, 2], dpi: 150 }, {
         meta: { path: '/ws/deck.pptx' },
         content: [
           { type: 'text', text: 'Rendered 2 image(s) of /ws/deck.pptx (5 in the document) at 150 DPI.\nFonts not installed and substituted: Calibri, Arial.' },

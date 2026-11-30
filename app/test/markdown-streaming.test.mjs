@@ -960,7 +960,7 @@ test('W6 review guard: parser-layer CJK strong has zero leaks, preserves U+200A/
   assert.ok(specialSettled.container.textContent.includes('⚠️❤️1️⃣'), 'emoji variation selectors preserved verbatim')
   assert.deepEqual(
     Array.from(specialSettled.container.querySelectorAll('strong')).map(el => el.textContent),
-    ['“重要”', '重点！'],
+    ['“重要”', '重点！', '“字面不加粗”'],
   )
   specialSettled.unmount()
   const specialStreamed = mounted()
@@ -1014,7 +1014,7 @@ test('W6 review guard: parser-layer CJK strong has zero leaks, preserves U+200A/
   const autolink = anchors.find(a => (a.getAttribute('href') ?? '').includes('www.'))
   assert.ok(autolink?.getAttribute('href')?.endsWith('.com'), `GFM autolink must not truncate: ${autolink?.getAttribute('href')}`)
   const imgs = Array.from(leakSettled.container.querySelectorAll('img'))
-  assert.equal(imgs[0]?.getAttribute('alt'), '这是**「y」**', 'image alt keeps literal asterisks with zero sentinels')
+  assert.equal(imgs[0]?.getAttribute('alt'), '这是「y」', 'image alt flattens CJK strong markup with zero sentinels')
   assert.equal(imgs[1]?.getAttribute('alt'), '中文重点！后续', 'image alt CJK strong flattens cleanly with zero sentinels')
   const texVals = Array.from(leakSettled.container.querySelectorAll('[data-tex]')).map(el => el.getAttribute('data-tex'))
   assert.ok(texVals.every(v => !/[\uE000-\uF8FF\u200A]/.test(v)), `math data-tex must never contain sentinels: ${JSON.stringify(texVals)}`)

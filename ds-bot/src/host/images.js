@@ -316,7 +316,8 @@ export function install(rt) {
       void (async () => {
         try {
           if (closed) return
-          if (!ctx.sessions.messageProjections.some(projection => projection.type === 'image/offload')) return
+          const projections = ctx.sessions.messageProjections ?? session.messageProjections
+          if (!Array.isArray(projections) || !projections.some(projection => projection.type === 'image/offload')) return
           const targets = offloadTargets(session, beforeSeq)
           if (targets.length === 0) {
             checkedSessions.add(session)

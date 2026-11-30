@@ -1,5 +1,7 @@
 // Dedicated tool cards for Office document operations:
-// 1. DSH native Office tools (`office_render`, `office_convert`, `office_recalculate`)
+// 1. DSH native document tools (`document_render`, `document_convert`,
+//    `document_recalculate`; `office_*` in Sessions recorded before DSH
+//    0.2.3-alpha.2 keeps the old names active)
 // 2. DS Bot's bundled `office.js` CLI calls run through `bash` / `pwsh`
 // Shows document kind, operation, rendered page thumbnails (click to enlarge),
 // missing-font notices, foldable details, and a direct "Preview" action into the right panel.
@@ -10,7 +12,10 @@ import { ToolImageThumb } from './image-lightbox.js'
 import { CodeSection, formatResult, formatToolDuration } from './tool-card.js'
 import { MiniCopy, ToolCardShell, compact, errorLineOf, parseExitStatus, readArgText, readArgValue, shortPath } from './tool-view-shared.js'
 
-export const OFFICE_TOOL_NAMES = ['office_render', 'office_convert', 'office_recalculate']
+export const OFFICE_TOOL_NAMES = [
+  'office_render', 'office_convert', 'office_recalculate',
+  'document_render', 'document_convert', 'document_recalculate',
+]
 
 const EXT_KIND = {
   docx: 'Word',
@@ -31,6 +36,9 @@ const OP_LABELS = {
   office_render: 'Render document',
   office_convert: 'Convert document',
   office_recalculate: 'Recalculate spreadsheet',
+  document_render: 'Render document',
+  document_convert: 'Convert document',
+  document_recalculate: 'Recalculate spreadsheet',
 }
 
 const CLI_OP_LABELS = {
@@ -267,7 +275,7 @@ function pageLabelsFromContent(content) {
 }
 
 /**
- * Tool card for DSH's `office_render`, `office_convert`, and `office_recalculate`.
+ * Tool card for DSH's document tools, including legacy `office_*` names.
  */
 export function OfficeToolView({ toolName, block, cwd, phase, useDisclosure, openFile, loadImage }) {
   const imageBlocks = useMemo(

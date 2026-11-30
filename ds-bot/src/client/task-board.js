@@ -5276,9 +5276,9 @@ export const TASK_BOARD_CSS = `
    remaining viewport. */
 html[data-windows-titlebar]:not([data-fullscreen]) .bt-board-backdrop,
 html[data-windows-titlebar]:not([data-fullscreen]) .bt-card-modal-backdrop,
-html[data-windows-titlebar]:not([data-fullscreen]) .bt-lightbox{top:var(--dsh-windows-titlebar-height,40px)}
-html[data-windows-titlebar]:not([data-fullscreen]) .bt-board-dialog{height:min(920px,calc(100vh - var(--dsh-windows-titlebar-height,40px) - 48px));max-height:calc(100vh - var(--dsh-windows-titlebar-height,40px) - 48px)}
-html[data-windows-titlebar]:not([data-fullscreen]) .bt-card-modal{max-height:calc(100vh - var(--dsh-windows-titlebar-height,40px) - 24px)}
+html[data-windows-titlebar]:not([data-fullscreen]) .bt-lightbox{top:var(--bt-titlebar-h,40px)}
+html[data-windows-titlebar]:not([data-fullscreen]) .bt-board-dialog{height:min(920px,calc(100vh - var(--bt-titlebar-h,40px) - 48px));max-height:calc(100vh - var(--bt-titlebar-h,40px) - 48px)}
+html[data-windows-titlebar]:not([data-fullscreen]) .bt-card-modal{max-height:calc(100vh - var(--bt-titlebar-h,40px) - 24px)}
 .bt-card-checklist-edit input{flex:1;min-width:80px}
 .bt-attachment-cover-action{position:absolute;right:5px;bottom:27px;z-index:1;display:inline-flex;align-items:center;padding:1px 6px;border:0;border-radius:4px;background:var(--dsw-alias-toast-bg,var(--bt-ink));color:var(--dsw-alias-toast-label,var(--bt-card));font-size:11px;line-height:16px;font-weight:500;opacity:0;transition:opacity .12s}
 .bt-attachment:hover .bt-attachment-cover-action,.bt-attachment-cover-action:focus-visible,.bt-attachment-cover .bt-attachment-cover-action{opacity:1}

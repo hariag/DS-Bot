@@ -22,7 +22,7 @@ const entryCode = `
   export { mathFromMarkdown as dshMathFromMarkdown } from 'mdast-util-math'
   export { gfm as dshGfm } from 'micromark-extension-gfm'
   export { math as dshMath } from 'micromark-extension-math'
-  export { cjkFriendlyStrong as dshCjkFriendlyStrong } from '@deepseek-ai/dsh-client-ui-primitives/src/markdown/cjkFriendlyStrong.ts'
+  export { cjkFriendlyStrong as dshCjkFriendlyStrong } from '@deepseek-ai/dsh-client-ui-primitives/src/client/markdown/cjkFriendlyStrong.ts'
   export { parseFileTarget, parseLocalFileHref, isInlineCodeFilePath, extractUserFileRefs, matchFileMention } from './ui/src/file-references.js'
   export { UserMessageText, tokenizeUserText, copyableUserText } from './ui/src/user-text.js'
   export { SessionTranscript } from './ui/src/session-chat.js'
@@ -1164,8 +1164,11 @@ test('W6 Markdown details: upstream CJK strong parity, zero non-prose leaks, sin
   try {
     await flush()
     const strongs = Array.from(view.host.querySelectorAll('strong')).map(el => el.textContent)
-    assert.deepEqual(strongs, ['“重要”', '重点！', '「含code标题」'])
-    assert.ok(view.host.textContent.includes('这是**“字面”**内容'), 'opening-side-only CJK strong stays literal to match DSH plugin')
+    const expectedStrongs = collectStrongText(dshFromMarkdown(md, {
+      extensions: [dshGfm({ singleTilde: false }), dshCjkFriendlyStrong(), dshMath()],
+      mdastExtensions: [dshGfmFromMarkdown(), dshMathFromMarkdown()],
+    }))
+    assert.deepEqual(strongs, expectedStrongs, 'combined Markdown must match upstream DSH cjkFriendlyStrong')
     assert.ok(view.host.textContent.includes('**重要！**后续'), 'escaped asterisks stay literal')
     const dels = Array.from(view.host.querySelectorAll('del')).map(el => el.textContent)
     assert.deepEqual(dels, ['已删除'], 'single ~ never triggers strikethrough while ~~ still works')
@@ -1176,7 +1179,7 @@ test('W6 Markdown details: upstream CJK strong parity, zero non-prose leaks, sin
     assert.equal(/%EE%80|%E2%80%8A/i.test(anchors[1]?.getAttribute('href') ?? ''), false)
     const autolink = anchors.find(a => (a.getAttribute('href') ?? '').includes('www.'))
     assert.ok(autolink?.getAttribute('href')?.endsWith('.com'), `GFM autolink intact: ${autolink?.getAttribute('href')}`)
-    assert.equal(view.host.querySelector('img')?.getAttribute('alt'), '这是**「y」**')
+    assert.equal(view.host.querySelector('img')?.getAttribute('alt'), '这是「y」')
     assert.ok(view.host.textContent.includes('\u200A窄空格、\uE000\uE001私用区、⚠️❤️1️⃣变体选择符'))
 
     // 2. Copy selection restores `$...$` and `$$...$$` for math nodes, returns null for plain text.

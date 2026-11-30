@@ -3,7 +3,7 @@
 // avoiding currency false positives (`$5 and $10`). KaTeX and its stylesheet load only
 // when a message actually contains math.
 import { createElement as h, memo, useEffect, useMemo, useState } from 'react'
-import { cjkFriendlyStrong } from '@deepseek-ai/dsh-client-ui-primitives/src/markdown/cjkFriendlyStrong.ts'
+import { cjkFriendlyStrong } from '@deepseek-ai/dsh-client-ui-primitives/src/client/markdown/cjkFriendlyStrong.ts'
 
 let katexApi = null
 let katexLoadPromise = null

@@ -36,7 +36,7 @@ test('v1.2 roles keep their full instructions once and receive only their availa
     assert.equal(text.split(instructions).length - 1, 1)
     assert.doesNotMatch(text, /How your Bot team works|Chief of Staff|^You are |\[PASS\]/m)
     for (const token of ['[Work #W… from …]', 'delegate_work', 'deliver_to="user"', '!card <code>', 'request_secret',
-      'read_own_chat', 'update_bot', 'update_group', 'task_start', 'office_render', 'ds-bot-manual']) assert.ok(text.includes(token), token)
+      'read_own_chat', 'update_bot', 'update_group', 'task_start', 'document_render', 'ds-bot-manual']) assert.ok(text.includes(token), token)
     assert.match(text, /保持 team\/ 仅用于跨项目可复用的通用提示词、规则与模板/)
     for (const name of BUILTIN_PACKS['team-admin'].tools) assert.equal(text.includes(name), id === 'main', name)
   }
@@ -83,7 +83,7 @@ test('Bots are told how to open a PDF the user attached, once, in the shared pre
     assert.match(rule[0], /read tool opens text files only/)
     assert.match(rule[0], /scanned or not/)
     assert.match(rule[0], /office skill/)
-    assert.match(rule[0], /office_render/)
+    assert.match(rule[0], /document_render/)
     assert.match(rule[0], /never answer only that the file cannot be read/)
   }
   assert.equal(prompt('group-worker'), prompt('worker'))

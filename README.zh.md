@@ -37,8 +37,8 @@ DS Bot 是一个基于 [DeepSeek Harness](https://github.com/deepseek-ai/deepsee
 - **DSH Web**（需要 Node.js `24.22.3` 以上（24.x）或 `26.13.1` 以上，以及 pnpm）：
 
 ```sh
-npx @deepseek-ai/dsh@0.2.3-alpha.2 plugin --profile web add ds-bot
-npx @deepseek-ai/dsh@0.2.3-alpha.2 web
+npx @deepseek-ai/dsh@0.2.3-alpha.3 plugin --profile web add ds-bot
+npx @deepseek-ai/dsh@0.2.3-alpha.3 web
 ```
 
 **Docker（NAS、Linux 服务器）**

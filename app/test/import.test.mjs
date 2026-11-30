@@ -390,8 +390,13 @@ describe('teamSizes', () => {
     const deniedDir = join(workspace, 'unreadable-dir')
     write(join(deniedDir, 'hidden'), 'not counted either')
     mkdirSync(join(workspace, 'empty'))
-    symlinkSync(join(workspace, 'missing'), join(workspace, 'broken'), 'file')
-    symlinkSync(workspace, join(workspace, 'self'), process.platform === 'win32' ? 'junction' : 'dir')
+    try {
+      symlinkSync(join(workspace, 'missing'), join(workspace, 'broken'), 'file')
+      symlinkSync(workspace, join(workspace, 'self'), process.platform === 'win32' ? 'junction' : 'dir')
+    } catch (error) {
+      if (error?.code === 'EPERM') { t.skip('symlink creation requires Windows developer mode or elevation'); return }
+      throw error
+    }
     const original = disk.promises.lstat
     t.mock.method(disk.promises, 'lstat', async path => {
       if (path === denied) throw Object.assign(new Error('unreadable'), { code: 'EACCES' })

@@ -362,7 +362,7 @@ test('Step 7: ChatRows memoized rows re-render with updated copy when active loc
   let active = 'en'
   let revision = 0
   const dicts = new Map()
-  const zhDict = { 'No background work detected': '未检测到后台任务', 'Replies from': '回复来自' }
+  const zhDict = { 'No execution recorded for this reply': '未记录执行', 'Replies from': '回复来自' }
   const fakeLocale = {
     dicts,
     getLocale: () => ({ active, locales: [] }),
@@ -381,19 +381,19 @@ test('Step 7: ChatRows memoized rows re-render with updated copy when active loc
   }
   const actions = { openSession() {}, openFile() {}, noteTurnTime() {} }
   const items = [
-    { id: 'p1', sessionId: 'r1', kind: 'post', seq: 'p1', botId: 'b1', name: 'Chief', text: 'working', claims: { inProgress: true }, time: 1000 },
+    { id: 'p1', sessionId: 'r1', kind: 'post', seq: 'p1', botId: 'b1', name: 'Chief', text: 'I am working on it', claims: { inProgress: true }, time: 1000 },
     { id: 'e1', sessionId: 'r1', kind: 'event', role: 'report', roomId: 'r1', time: 1010 },
   ]
   const view = mount(h(ChatRows, { items, sessionId: 'r1', roster, actions }))
   try {
-    assert.match(view.host.textContent, /No background work detected/)
+    assert.match(view.host.textContent, /No execution recorded for this reply/)
     assert.match(view.host.textContent, /Replies from/)
 
     // Switch locale and re-render with the EXACT same items/roster/actions references.
     active = 'zh'
     revision += 1
     view.update(h(ChatRows, { items, sessionId: 'r1', roster, actions }))
-    assert.match(view.host.textContent, /未检测到后台任务/, 'MemoGroupMessage must refresh copy on locale switch')
+    assert.match(view.host.textContent, /未记录执行/, 'MemoGroupMessage must refresh copy on locale switch')
     assert.match(view.host.textContent, /回复来自/, 'MemoGroupEvent must refresh copy on locale switch')
   } finally {
     view.unmount()

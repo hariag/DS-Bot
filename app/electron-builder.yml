@@ -11,11 +11,15 @@ files:
   - assets/**
   # The LibreOffice engine goes beside the app instead (extraResources).
   - '!node_modules/@deepseek-ai/libreoffice-kit-*{,/**/*}'
+  # A nested platform copy would win Node resolution and point at app.asar,
+  # where spawn cannot run it; the external copy is found above resources/.
+  - '!node_modules/@deepseek-ai/libreoffice-kit/node_modules/@deepseek-ai/libreoffice-kit-*{,/**/*}'
 # The Host runs pnpm as a separate Node process to install plugins, and the Office payload's
 # plain Node runs the LibreOffice Kit CLI: both must be plain files outside the asar.
 asarUnpack:
   - node_modules/pnpm/**
   - node_modules/@deepseek-ai/libreoffice-kit/**
+  - node_modules/@deepseek-ai/libreoffice-kit/node_modules/@deepseek-ai/libreoffice-kit-*/**
   # The payload Node cannot read office.js through the asar.
   - node_modules/ds-bot/office.js
   # Bots and local agent CLIs read bundled skill files and references from disk on demand.

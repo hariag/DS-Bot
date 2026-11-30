@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -336,6 +336,9 @@ test('release.yml marks Latest after primary builds + publish, decouples macOS x
 
 test('release.yml hotfix detection scopes to current release commits and never inherits a previous hotfix on HEAD^1', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'ds-bot-hotfix-scope-'))
+  // Node's spawn on Windows may not resolve a bare `git` even when it is on PATH.
+  const gitBin = process.env.GIT_BIN
+    || (existsSync('C:/Program Files/Git/cmd/git.exe') ? 'C:/Program Files/Git/cmd/git.exe' : 'git')
   t.after(() => { rmSync(dir, { recursive: true, force: true }) })
   const gitEnv = {
     ...process.env,
@@ -344,12 +347,12 @@ test('release.yml hotfix detection scopes to current release commits and never i
     GIT_TERMINAL_PROMPT: '0',
   }
   const git = (args) => {
-    const res = spawnSync('git', ['-c', 'commit.gpgsign=false', ...args], { cwd: dir, encoding: 'utf8', env: gitEnv })
+    const res = spawnSync(gitBin, ['-c', 'commit.gpgsign=false', ...args], { cwd: dir, encoding: 'utf8', env: gitEnv })
     assert.equal(res.status, 0, res.stderr)
     return res.stdout.trim()
   }
   const detectHotfix = () => {
-    const isMerge = spawnSync('git', ['rev-parse', '--verify', 'HEAD^2'], { cwd: dir, env: gitEnv }).status === 0
+    const isMerge = spawnSync(gitBin, ['rev-parse', '--verify', 'HEAD^2'], { cwd: dir, env: gitEnv }).status === 0
     const msg = git(isMerge ? ['log', '--format=%B', 'HEAD^1..HEAD'] : ['log', '-1', '--format=%B', 'HEAD'])
     return /(^Hotfix-Release:\s*true$|Merge pull request #[0-9]+ from [^/]+\/(hotfix\/|fix\/hot-))/mu.test(msg)
   }

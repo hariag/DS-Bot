@@ -77,14 +77,22 @@ function loaderForFile(filePath) {
 export function extractSlotRegistrations(text, filePath = 'input.tsx') {
   if (!text.includes('slots') || !text.includes('register')) return []
   const loader = loaderForFile(filePath)
+  const esbuildOptions = {
+    loader,
+    legalComments: 'none',
+    jsx: 'transform',
+    // DSH's built packages use TypeScript decorators on remote-service classes.
+    tsconfigRaw: { compilerOptions: { experimentalDecorators: true } },
+  }
   const js = loader === 'js'
     ? text
-    : transformSync(text, { loader, legalComments: 'none', jsx: 'preserve' }).code
+    : transformSync(text, esbuildOptions).code
   let ast
   try {
     ast = acorn.parse(js, { ecmaVersion: 'latest', sourceType: 'module' })
   } catch {
-    const transformed = transformSync(text, { loader, legalComments: 'none' }).code
+    // A plain .js bundle can still carry decorators; parse it as TypeScript.
+    const transformed = transformSync(text, { ...esbuildOptions, loader: 'tsx' }).code
     ast = acorn.parse(transformed, { ecmaVersion: 'latest', sourceType: 'module' })
   }
   const results = []

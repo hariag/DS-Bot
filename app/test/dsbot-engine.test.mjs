@@ -189,8 +189,11 @@ describe('dsbot-engine UI static resource', () => {
     try {
       const ws = ctx.plugin(WebServer, { host: '127.0.0.1', port: 0 })
       const conn = ctx.plugin(connectionPlugin, { trustedHosts: [] })
+      // DSH 0.2.3-alpha.3 no longer mounts the token provider from the
+      // connection plugin; the real web bundle adds it as its own row.
+      const auth = ctx.plugin(authenticationPlugin)
       const eng = ctx.plugin(enginePlugin, { distDir, uiPluginsDir })
-      await Promise.all([ws.await(), conn.await(), eng.await()])
+      await Promise.all([ws.await(), conn.await(), auth.await(), eng.await()])
       // Wait one turn for child plugin (`NativeDirectoryPicker`/`BrowseDirectoryPicker`) mounted inside `eng`.
       await new Promise(resolve => setImmediate(resolve))
 
@@ -233,7 +236,7 @@ describe('dsbot-engine UI static resource', () => {
         assert.equal(htmlRes.headers.get('cache-control'), 'no-store')
         assert.match(await htmlRes.text(), /DS Bot/)
 
-        const assetRes = await fetch(`${origin}/assets/app.js`)
+        const assetRes = await fetch(`${origin}/assets/app.js`, { headers: { cookie } })
         assert.equal(assetRes.status, 200)
         assert.equal(await assetRes.text(), 'console.log("ok")')
 
@@ -248,7 +251,7 @@ describe('dsbot-engine UI static resource', () => {
 
         // 5. /api/ui-plugins/* outranks connection's /api prefix, enforces Host/Origin/CSRF/owner fences, and serves local UI plugins.
         assert.equal((await fetch(`${origin}/api/ui-plugins/manifest`)).status, 401)
-        assert.equal((await fetch(`${origin}/api/ui-plugins/manifest?token=bad`, { headers: { cookie } })).status, 401)
+        assert.equal((await fetch(`${origin}/api/ui-plugins/manifest?token=bad`, { headers: { cookie } })).status, 200, 'a valid cookie wins; an unused token query is not a credential')
         assert.equal((await fetch(`${origin}/api/ui-plugins/manifest`, {
           headers: { cookie, 'sec-fetch-site': 'cross-site' },
         })).status, 403, 'cross-site Sec-Fetch-Site must be rejected by connection.admit')

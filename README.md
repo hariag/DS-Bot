@@ -37,8 +37,8 @@ First install DSH and configure at least one model in it. DS Bot uses the models
 - **DSH Web** (needs Node.js `24.22.3` or later in the 24.x series, or `26.13.1` or later, and pnpm):
 
 ```sh
-npx @deepseek-ai/dsh@0.2.3-alpha.2 plugin --profile web add ds-bot
-npx @deepseek-ai/dsh@0.2.3-alpha.2 web
+npx @deepseek-ai/dsh@0.2.3-alpha.3 plugin --profile web add ds-bot
+npx @deepseek-ai/dsh@0.2.3-alpha.3 web
 ```
 
 **Docker (NAS, Linux server)**

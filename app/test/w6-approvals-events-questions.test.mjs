@@ -379,7 +379,7 @@ test('W6 PR D: current segment renders ask_back & answer, hides silent/note/canc
     useUi: s => s({}),
   })
   const claimsText = textOf(claimsView.render())
-  assert.match(claimsText, /No background work detected/, 'desktop group transcript must render real object-shaped inProgress claim')
+  assert.match(claimsText, /No execution recorded for this reply/, 'desktop group transcript must render real object-shaped inProgress claim')
   assert.match(claimsText, /File not found: \.\/out\/report\.pptx/, 'desktop group transcript must render real object-shaped missingFiles claim')
   // Malformed/empty claims objects or arrays are ignored cleanly.
   assert.equal(adaptRoomItem({ kind: 'bot', id: 6, botId: 'b2', text: 'Ok', time: 501, claims: {} }).claims, undefined)
