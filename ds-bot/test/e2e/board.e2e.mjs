@@ -135,13 +135,13 @@ const zh = {
   createCard: /^(Create card|创建卡片|提交提案|Submit proposal)$/,
   createDialog: /^(Create card|创建卡片|创建任务)$/,
   title: /^(标题|Title)$/,
-  owner: /^(负责人|Owner ID)/,
+  owner: /^(负责人|Owner ID|Owner)$/,
   reviewer: /^(Independent reviewer|独立验收人)/,
   acceptance: /^(验收条件|Acceptance criteria)$/,
   save: /^(保存|Save)$/,
   add: /^(添加|Add)$/,
   edit: /^(编辑|Edit)$/,
-  description: /^(说明|Description)$/,
+  description: /^(说明|Description|Description \(optional\))$/,
   descriptionOpen: /^(Add a more detailed description|添加更详细的说明|添加)$/,
   checklistNew: /^(新清单项|New checklist item)$/,
   addItem: /^(添加项目|Add item)$/,
@@ -396,7 +396,7 @@ async function main() {
       await page.locator('.bt-board-section[aria-label="Task types"], .bt-board-section[aria-label="任务类型"]').first().waitFor({ state: 'visible', timeout: 10_000 })
       const typeLanes = await page.locator('.bt-board-lane[data-kind="type"]').evaluateAll(els => els.map(el => el.getAttribute('data-stage')))
       if (!['requirement','design','feature','development','test'].every(type => typeLanes.includes(type))) throw new StepError('type lanes are missing', { typeLanes })
-      await page.getByRole('button', { name: /^(Status|状态)$/ }).first().click()
+      await page.getByRole('button', { name: /^(Status|状态|运行状态)$/ }).first().click()
       await lane('proposed').waitFor({ state: 'visible', timeout: 10_000 })
       return { typeLanes }
     })
@@ -506,7 +506,7 @@ async function main() {
         await releaseSection.waitFor({ state: 'visible', timeout: 10_000 })
         const releaseLanes = await page.locator('.bt-board-lane[data-kind="release"]').count()
         if (releaseLanes < 2) throw new StepError('release lanes are missing', { releaseLanes })
-        await page.getByRole('button', { name: /^(Status|状态)$/ }).first().click()
+        await page.getByRole('button', { name: /^(Status|状态|运行状态)$/ }).first().click()
         await lane('proposed').waitFor({ state: 'visible', timeout: 10_000 })
         return { releaseLanes, screenshot: await shot('release-view') }
       })
