@@ -2940,6 +2940,9 @@ export function install(rt) {
   const laterPosts = new Map()
   const finalizing = new Set()
   let disposed = false
+  // Shared room patrol checks use this runtime view to avoid opening a scheduled
+  // review while posts from a finishing round are waiting for the next round.
+  rt.roomLaterCount = roomId => laterPosts.get(roomId)?.length ?? 0
   rt.roomActive = roomId => runningRound(roomId) !== undefined || finalizing.has(roomId)
   const roundRuns = new Map()
   rt.roomRounds = roomId => [...(roundRuns.get(roomId) ?? [])]

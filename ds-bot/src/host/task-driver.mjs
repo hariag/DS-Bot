@@ -2,9 +2,20 @@ import { createHash } from 'node:crypto'
 
 // A trigger is not delivery. The real host must provide a separately verified
 // durable admission implementation; without it even claiming is forbidden.
-export function createTaskDriver({ store, admission, authorized = () => false, authorizedNow = () => false, onError = () => {}, maxPerPass = 20 }) {
+export function createTaskDriver({ store, admission, authorized = () => false, authorizedNow = () => false, onError = () => {}, onSkip = () => {}, maxPerPass = 20 }) {
   if (!store || !Number.isSafeInteger(maxPerPass) || maxPerPass < 1 || maxPerPass > 100) throw new TypeError('invalid task driver')
   let active, stopped = false, retrigger = false, cursor = 0, retryTimer
+  const reportedSkips = new Set()
+  const reportSkip = (reason, action, task) => {
+    const key = `${action?.id ?? '*'}:${reason}`
+    if (reportedSkips.has(key)) return
+    reportedSkips.add(key)
+    onSkip({ reason, action, task })
+  }
+  const clearSkips = action => {
+    const prefix = `${action.id}:`
+    for (const key of reportedSkips) if (key.startsWith(prefix)) reportedSkips.delete(key)
+  }
   const retryLater = () => {
     if (stopped || retryTimer) return
     retryTimer = setTimeout(() => { retryTimer = undefined; void wake() }, 60_000)
@@ -30,9 +41,17 @@ export function createTaskDriver({ store, admission, authorized = () => false, a
     return createHash('sha256').update(canonical(record.payload)).digest('hex') === record.payloadHash
   }
   async function pass() {
-    // This capability is intentionally absent in the host until the real
-    // preclaim implementation and recovery contract pass independent tests.
-    if (!admission || await admission.available() !== true || stopped) return
+    if (!admission || stopped) return
+    let available = false
+    try { available = await admission.available() === true }
+    catch (error) { onError(error); reportSkip('admission-check-failed'); retryLater(); return }
+    if (!available) {
+      let reason = 'admission-unavailable'
+      try { reason = await admission.unavailableReason?.() ?? reason } catch {}
+      reportSkip(reason)
+      retryLater()
+      return
+    }
     const tasks = typeof store.listSchedule === 'function' ? store.listSchedule() : store.list()
     if (!Array.isArray(tasks) || !tasks.length) return
     const start = cursor % tasks.length
@@ -44,16 +63,25 @@ export function createTaskDriver({ store, admission, authorized = () => false, a
       if (!action || action.actor === 'user') continue
       let intent, claim
       try {
-        if (await authorized(action, task) !== true || stopped) { retry = !stopped; continue }
+        if (await authorized(action, task) !== true || stopped) {
+          retry = !stopped
+          if (!stopped) reportSkip(await admission.explain?.(action, task) ?? 'authorization-rejected', action, task)
+          continue
+        }
         // Preparation has no side effect and does not put a message in DSH.
         intent = await admission.prepare(action, task)
         if (stopped || !intent || intent.targetBotId !== action.actor ||
-          !validId(intent.targetSessionId) || !validId(intent.messageId) || !validId(intent.admissionId) || intent.payload === undefined) { retry = !stopped; continue }
+          !validId(intent.targetSessionId) || !validId(intent.messageId) || !validId(intent.admissionId) || intent.payload === undefined) {
+          retry = !stopped
+          if (!stopped) reportSkip(await admission.explain?.(action, task) ?? 'admission-preparation-unavailable', action, task)
+          continue
+        }
         claim = store.claimAction({ actionId:action.id, actor:'scheduler', intent })
-      } catch (error) { retry = true; onError(error, action); continue }
+      } catch (error) { retry = true; onError(error, action); reportSkip('admission-preparation-failed', action, task); continue }
       // An already claimed action is only reconciled by the original identity.
       // A duplicate claim response is NEVER permission to send again.
-      if (claim?.claimedNow !== true) continue
+      if (claim?.claimedNow !== true) { reportSkip('claim-not-acquired', action, task); continue }
+      clearSkips(action)
       claimedCount += 1
       try {
         const current = store.get(task.id)

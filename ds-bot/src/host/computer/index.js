@@ -6,6 +6,7 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomUUID } from 'node:crypto'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { defineTool } from '@deepseek-ai/dsh-tools'
+import { toolSchemas } from '../dsh-tools-compat.js'
 import { dshVersion } from '../diagnostics.js'
 import { LEGACY_EXECUTABLES, LEGACY_NAME } from '../legacy.mjs'
 import { classify, isComputerTool, levelAllows, LEVELS, DRIVER_GLOBAL, DRIVER_LISTINGS, DRIVER_REFUSED } from './catalog.js'
@@ -302,7 +303,7 @@ export function install(rt) {
   }
 
   // ---- Masking: who sees the tools ----
-  const denyNames = agent => (typeof ctx.tools?.schemas === 'function' ? ctx.tools.schemas(agent) : [])
+  const denyNames = agent => toolSchemas(ctx, agent)
     .map(schema => schema.name).filter(name => isComputerTool(name))
   const maskable = agent => {
     const id = agent?.session?.id ?? agent?.id

@@ -3,6 +3,7 @@
 import { randomUUID } from 'node:crypto'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { defineTool } from '@deepseek-ai/dsh-tools'
+import { hasToolSchemaReader, toolSchemas } from './dsh-tools-compat.js'
 import { readAvatar } from './avatar.js'
 import {
   CATALOG_PACK_TOOLS,
@@ -2043,13 +2044,13 @@ export function install(rt) {
       }
 
       // 2. Mask inherited global connector tools via `agent.ctx.tools.restrict()`.
-      if (typeof agent.ctx?.tools?.restrict !== 'function' || typeof ctx.tools?.schemas !== 'function') return
+      if (typeof agent.ctx?.tools?.restrict !== 'function' || !hasToolSchemaReader(ctx)) return
       // Taking the served schemas is the expensive part: every schema is walked when the
       // tool scope is taken, and most Bots have no connector off.
       if (prefixes.length === 0 && (held.connectorLifts?.length ?? 0) === 0 && (held.connectorDenied?.size ?? 0) === 0) return
       // schemas(agent) omits tools our current mask already hid. Keep those names
       // while computing the next mask, or the next tools/change would lift it.
-      const served = new Set([...ctx.tools.schemas(agent).map(schema => schema.name), ...(held.connectorDenied ?? [])])
+      const served = new Set([...toolSchemas(ctx, agent).map(schema => schema.name), ...(held.connectorDenied ?? [])])
       // One restrict() per connector: one per tool would take the scope once for each.
       // A tool two prefixes match is denied once, by the first prefix that names it.
       const deny = new Set()
@@ -2132,9 +2133,9 @@ export function install(rt) {
         }
       }
 
-      if (typeof agent.ctx?.tools?.restrict !== 'function' || typeof ctx.tools?.schemas !== 'function') return
+      if (typeof agent.ctx?.tools?.restrict !== 'function' || !hasToolSchemaReader(ctx)) return
       if (prefixes.length === 0 && exact.length === 0 && (held.pluginLifts?.length ?? 0) === 0 && (held.pluginDenied?.size ?? 0) === 0) return
-      const served = new Set([...ctx.tools.schemas(agent).map(schema => schema.name), ...(held.pluginDenied ?? [])])
+      const served = new Set([...toolSchemas(ctx, agent).map(schema => schema.name), ...(held.pluginDenied ?? [])])
       const deny = new Set()
       for (const name of exact) {
         if (served.has(name) && !held.added?.has(name)) deny.add(name)
@@ -2178,14 +2179,14 @@ export function install(rt) {
   const maskingTaskGlobals = new WeakSet()
   const maskTaskGlobalTools = (agent, held) => {
     if (maskingTaskGlobals.has(agent)) return
-    if (typeof agent.ctx?.tools?.restrict !== 'function' || typeof ctx.tools?.schemas !== 'function') return
+    if (typeof agent.ctx?.tools?.restrict !== 'function' || !hasToolSchemaReader(ctx)) return
     const id = agent.session?.id
     const s = scopeOf(id)
     const isTask = rt.isBotSession(id) && s.isTask && !s.preserveTaskPrefix
     if (!isTask && (held.taskGlobalLifts?.length ?? 0) === 0 && (held.taskGlobalDenied?.size ?? 0) === 0) return
     maskingTaskGlobals.add(agent)
     try {
-      const served = new Set([...ctx.tools.schemas(agent).map(schema => schema.name), ...(held.taskGlobalDenied ?? [])])
+      const served = new Set([...toolSchemas(ctx, agent).map(schema => schema.name), ...(held.taskGlobalDenied ?? [])])
       const deny = new Set()
       if (isTask) {
         for (const name of TASK_HIDDEN_GLOBAL_TOOLS) {
@@ -2278,8 +2279,8 @@ export function install(rt) {
     const held = scoped.get(id) ?? { relay: false, tools: false, restricted: false, disposers: [], unlisted: new Set() }
     held.agent = agent
     scoped.set(id, held)
-    if (held.restricted !== true && typeof agent.ctx?.tools?.restrict === 'function') {
-      maskHiddenTools(agent, held, new Set(ctx.tools.schemas(agent).map(schema => schema.name)))
+    if (held.restricted !== true && typeof agent.ctx?.tools?.restrict === 'function' && hasToolSchemaReader(ctx)) {
+      maskHiddenTools(agent, held, new Set(toolSchemas(ctx, agent).map(schema => schema.name)))
     }
     maskTaskGlobalTools(agent, held)
     maskConnectorTools(agent, held)
@@ -2368,10 +2369,10 @@ export function install(rt) {
       } else {
         const pending = [...held.unlisted]
         held.unlisted.clear()
-        if (!(assembled.tools.length === 1 && assembled.tools[0].name === 'run_code') && typeof ctx.tools?.schemas === 'function') {
+        if (!(assembled.tools.length === 1 && assembled.tools[0].name === 'run_code') && hasToolSchemaReader(ctx)) {
           try {
             const wanted = new Set(pending)
-            const current = new Map(ctx.tools.schemas(agent).filter(schema => wanted.has(schema.name)).map(schema => [schema.name, schema]))
+            const current = new Map(toolSchemas(ctx, agent).filter(schema => wanted.has(schema.name)).map(schema => [schema.name, schema]))
             let changed = false
             const tools = assembled.tools.map((tool) => {
               const schema = current.get(tool.name)

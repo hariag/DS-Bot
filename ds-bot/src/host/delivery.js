@@ -517,7 +517,7 @@ export function install(rt) {
     return (state.exchanges ?? []).find(item => item?.id === id)
   }
 
-  const prepareBoardTaskMessage = ({ roomId, text, messageId, exchangeId, transferId, actionId, taskRevision, actionRevision }) => {
+  const prepareBoardTaskMessage = ({ roomId, text, note = 'task from Trello', messageId, exchangeId, transferId, actionId, taskRevision, actionRevision }) => {
     const room = rt.roomOf(roomId)
     const source = {
       kind: SOURCE_KIND,
@@ -532,7 +532,7 @@ export function install(rt) {
         ? { taskAction: { id: actionId, taskRevision, actionRevision } } : {}),
     }
     const message = createUserMessage({
-      content: [{ type: 'text', text: `${headerFor('request', 'You', room?.name, undefined, 'task from Trello')}\n${text}` }],
+      content: [{ type: 'text', text: `${headerFor('request', 'You', room?.name, undefined, note)}\n${text}` }],
       source,
     })
     // DSH's message factory always assigns a fresh id; the board's durable

@@ -280,14 +280,32 @@ export function install(rt) {
     return !!grant && instance.shareAllowed(dependency, task.scope.slice(5))
       && instance?.store && instance.dependencyAllowed?.(task, dependency, grant) === true
   })
-  const allowedAction = (task, action) => {
-    if (!validBoardAuthority(task) || !action || action.actor === 'user' || !taskParticipant(task, action.actor) || !goalAllows(task, action.actor)
-      || task.blocked || task.stale || !dependenciesReady(task)) return false
-    return action.kind === 'execute'
-      ? task.owner === action.actor && task.status === 'ready' && task.actionRevision === action.revision
-      : action.kind === 'review' && task.reviewer === action.actor && task.reviewer !== task.owner && task.status === 'reported' && task.actionRevision === action.revision
+  const actionEligibility = (task, action) => {
+    const reasons = []
+    if (!validBoardAuthority(task)) reasons.push('invalid-board-authority')
+    if (!action) reasons.push('action-missing')
+    else {
+      if (action.actor === 'user') reasons.push('user-action')
+      if (!taskParticipant(task, action.actor)) reasons.push('actor-not-current-participant')
+      if (!goalAllows(task, action.actor)) reasons.push('group-goal-blocked')
+    }
+    if (task?.blocked) reasons.push('task-blocked')
+    if (task?.stale) reasons.push('task-stale')
+    if (task && !dependenciesReady(task)) reasons.push('dependencies-incomplete')
+    if (action && task) {
+      if (action.kind === 'execute') {
+        if (task.owner !== action.actor) reasons.push('not-task-owner')
+        if (task.status !== 'ready') reasons.push('task-not-ready')
+      } else if (action.kind === 'review') {
+        if (task.reviewer !== action.actor || task.reviewer === task.owner) reasons.push('not-independent-reviewer')
+        if (task.status !== 'reported') reasons.push('task-not-reported')
+      } else reasons.push('unsupported-action-kind')
+      if (task.actionRevision !== action.revision) reasons.push('action-revision-mismatch')
+    }
+    return reasons
   }
-  const taskPrompt = (task, action) => {
+  const allowedAction = (task, action) => actionEligibility(task, action).length === 0
+  const legacyTaskPrompt = (task, action) => {
     const roomId = taskRoomId(task)
     const workDir = roomId ? rt.roomOf(roomId)?.workDir : undefined
     const detail = [
@@ -308,6 +326,31 @@ export function install(rt) {
     if (action.kind === 'review') detail.push(`Owner report: ${JSON.stringify(task.evidence)}`,
       'Independently compare the report with the acceptance criteria. Do not repeat the owner’s work.', REVIEW_FIELDS)
     else detail.push('Use board_task show first. As the assigned owner, use board_task start and do only this task and its stated dependencies. Respect this task’s scope, all authorization limits and the 30-step turn budget.', OWNER_REPORT_FIELDS)
+    return detail.join('\n')
+  }
+  const taskDeliveryNote = action => chineseRolePrompt(rt.botOf(action.actor)?.instructions) ? '来自任务看板' : 'task from Trello'
+  const taskPrompt = (task, action) => {
+    if (!chineseRolePrompt(rt.botOf(action.actor)?.instructions)) return legacyTaskPrompt(task, action)
+    const roomId = taskRoomId(task)
+    const workDir = roomId ? rt.roomOf(roomId)?.workDir : undefined
+    const detail = [
+      `任务编号：${task.id}（修订版 ${task.revision}）`,
+      `标题：${task.title}`,
+      `验收标准：${task.acceptance}`,
+      ...(task.description ? [`任务说明：${task.description}`] : []),
+      ...(task.dependencies?.length ? [`依赖任务：${task.dependencies.join('、')}`] : []),
+    ]
+    if (workDir) detail.push(`原群项目目录为 ${JSON.stringify(workDir)}。按项目登记的 ref 和路径，用 git show <ref>:<path> 读取现行规则、契约和验收文档。project/ 存项目资料，team/ 存通用资料。`)
+    if (task.change) detail.push(`需求变更：来源任务 ${task.change.sourceTaskId}，修订版 ${task.change.sourceRevision}。原任务保持不变。`,
+      `变更前：${JSON.stringify(task.change.before)}`, `变更后：${JSON.stringify(task.change.after)}`,
+      action.kind === 'review'
+        ? '请独立对照变更前后要求、负责人报告的改动和实际结果。不要重复负责人的工作。'
+        : '请对照两个版本，检查当前实现及排队或进行中的工作，按需调整或明确重新分派，并使用 board_task report 提交证据。不得静默改写原任务。')
+    if (action.kind === 'review') detail.push(`负责人报告：${JSON.stringify(task.evidence)}`,
+      '请独立对照验收标准核验报告，不要重复负责人的工作。',
+      '调用 board_task review 时，value 必须严格为 {"result":"pass","evidence":"独立核验结果"}。已核实通过时 result 用 "pass"；已核实未通过时用 "rework"。证据须非空且不超过 8192 UTF-8 字节，写明验收项、任务修订版、预期结果与实测结果。缺少或不匹配的证据应先在原卡上要求补充，不要先作结论。若卡片设置了验收人，须核对两份 PASS 回执，并在 value.evidence 单独一行写 report_operation_id=<id>。')
+    else detail.push('请先用 board_task show 核对原卡。你是指定负责人，请用 board_task start 开始处理，只做本任务及明确列出的依赖。遵守任务范围、授权限制和每轮最多 30 步的要求。',
+      '调用 board_task report 时，value 必须严格为 {"kind":"personal","environment":"核查环境","evidence":"核查内容与观察结果"}。Git 证据使用 kind "git"，并提供 environment、evidence、targetCommit、targetBlob 和 acceptanceBlob。Git 对象 ID 须为 40 或 64 位小写十六进制，并会在指定仓库中核验。environment 和 evidence 均须非空，且各不超过 8192 UTF-8 字节。')
     return detail.join('\n')
   }
   const botWorkflowEvidence = (task, value, actor, phase) => currentBinding(task) && goalAllows(task, actor)
@@ -454,10 +497,16 @@ export function install(rt) {
         if (!allowedAction(task, action) || typeof rt.prepareBoardTaskMessage !== 'function') return false
         try {
           const source = intent?.payload?.source
-          const expected = rt.prepareBoardTaskMessage({ toId:action.actor, sessionId:intent.targetSessionId, roomId:taskRoomId(task),
-            text:taskPrompt(task, action), messageId:intent.messageId, exchangeId:source?.exchangeId, transferId:source?.transferId,
-            actionId:action.id, taskRevision:task.revision, actionRevision:action.revision })
-          return intent.targetBotId === action.actor && isDeepStrictEqual(expected, intent.payload)
+          if (intent.targetBotId !== action.actor) return false
+          return [
+            { text:taskPrompt(task, action), note:taskDeliveryNote(action) },
+            { text:legacyTaskPrompt(task, action), note:'task from Trello' },
+          ].some(({ text, note }) => {
+            const expected = rt.prepareBoardTaskMessage({ toId:action.actor, sessionId:intent.targetSessionId, roomId:taskRoomId(task),
+              text, note, messageId:intent.messageId, exchangeId:source?.exchangeId, transferId:source?.transferId,
+              actionId:action.id, taskRevision:task.revision, actionRevision:action.revision })
+            return isDeepStrictEqual(expected, intent.payload)
+          })
         } catch { return false }
       },
       verifyReviewRecovery: (held, proof) => {
@@ -516,11 +565,25 @@ export function install(rt) {
         return store.admission(action.id)?.targetSessionId === sessionId
       })
     })
+    const admissionUnavailableReason = () => {
+      if (closing) return 'board-closing'
+      if (rt.stopping) return 'runtime-stopping'
+      if (typeof rt.deliver !== 'function') return 'delivery-api-missing'
+      if (typeof rt.prepareBoardTaskMessage !== 'function') return 'message-preparation-api-missing'
+      try { writable(); return undefined } catch { return 'board-write-lock-unavailable' }
+    }
+    const explainAdmission = (action, task) => {
+      const ineligible = actionEligibility(store.get(task?.id) ?? task, action)
+      if (ineligible.length) return ineligible.join(',')
+      const sessionId = rt.chatOf(action.actor)
+      if (typeof sessionId !== 'string' || !sessionId) return 'target-session-unavailable'
+      if (busySession(sessionId, action.id)) return 'target-session-busy'
+      return 'admission-preparation-unavailable'
+    }
     const admission = {
-      available: async () => {
-        if (closing || rt.stopping || typeof rt.deliver !== 'function' || typeof rt.prepareBoardTaskMessage !== 'function') return false
-        try { writable(); return true } catch { return false }
-      },
+      available: async () => admissionUnavailableReason() === undefined,
+      unavailableReason: admissionUnavailableReason,
+      explain: explainAdmission,
       prepare: async (action, task) => {
         if (!allowedAction(task, action)) return undefined
         const roomId = taskRoomId(task)
@@ -530,7 +593,7 @@ export function install(rt) {
         if (typeof sessionId !== 'string' || !sessionId || busySession(sessionId, action.id)) return undefined
         if (!allowedAction(store.get(task.id), action)) return undefined
         const messageId = randomUUID(), exchangeId = randomUUID(), transferId = randomUUID()
-        const payload = rt.prepareBoardTaskMessage({ toId:action.actor, sessionId, roomId, text:taskPrompt(task, action),
+        const payload = rt.prepareBoardTaskMessage({ toId:action.actor, sessionId, roomId, text:taskPrompt(task, action), note:taskDeliveryNote(action),
           messageId, exchangeId, transferId, actionId:action.id, taskRevision:task.revision, actionRevision:action.revision })
         return { admissionId:`board:${action.id}:${randomUUID()}`, messageId, targetBotId:action.actor, targetSessionId:sessionId, payload }
       },
@@ -540,7 +603,7 @@ export function install(rt) {
         let committed = false
         const sameMessage = (agent, message) => agent?.id === intent.targetSessionId && isDeepStrictEqual(message, intent.payload)
         const result = await rt.deliver({ toId:action.actor, fromName:'You', sessionId:intent.targetSessionId,
-          role:source.role, roomId:source.roomId, note:'task from Trello', text:taskPrompt(task, action),
+          role:source.role, roomId:source.roomId, note:taskDeliveryNote(action), text:taskPrompt(task, action),
           exchangeId:source.exchangeId, transferId:source.transferId, taskAction:source.taskAction }, {
           preparedMessage:intent.payload,
           beforeAdmission: (agent, message) => {
@@ -586,6 +649,8 @@ export function install(rt) {
       const driver = createTaskDriver({ store, admission,
         authorized: (action, task) => allowedAction(store.get(task.id), action),
         authorizedNow: (action, task) => allowedAction(store.get(task.id), action),
+        onSkip: ({ reason, action, task }) => rt.warn?.('ds-bot: board scheduler deferred %s%s: %s',
+          action?.kind ?? 'pending actions', task?.id ? ` (${task.id})` : '', reason),
         onError: error => {
           rt.inboxChanged?.()
           rt.warn?.('ds-bot: board scheduler: %s%s', error?.message || 'unknown error',
@@ -1399,4 +1464,14 @@ export function install(rt) {
     const offInbox = rt.addInboxSource?.(deliveryInbox)
     return () => { offInbox?.(); return stop() }
   }, 'ds-bot: board service')
+
+  // The durable dispatcher is a background worker, not a side effect of opening
+  // the board page. Warm an existing board after the host has finished installing
+  // its runtime services so ready actions continue to dispatch after a restart.
+  if (existsSync(join(rt.home, 'board-v1', 'tasks.sqlite'))) {
+    setTimeout(() => {
+      if (closing || rt.stopping) return
+      void run(() => service()).catch(error => rt.warn?.('ds-bot: board scheduler bootstrap: %s', error?.message || error))
+    }, 0)
+  }
 }

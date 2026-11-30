@@ -1,4 +1,5 @@
 // Simplified Chinese (zh) localization for DS Bot client and host messages.
+import { TASK_BOARD_ZH } from './task-board-zh.js'
 
 export const ZH = {
   'Could not copy the message': '无法复制消息',
@@ -3297,4 +3298,4 @@ const HOST_ZH = {
   'Currently unavailable': '当前不可用',
   'Settings changed elsewhere. Discard your changes and try again.': '设置已在别处更改。请放弃当前修改后重试。',
 }
-Object.assign(ZH, HOST_ZH)
+Object.assign(ZH, HOST_ZH, TASK_BOARD_ZH)

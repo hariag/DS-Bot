@@ -1,6 +1,6 @@
 {
   "name": "ds-bot",
-  "version": "0.4.3+aios.20261130.1",
+  "version": "0.4.3+aios.20261130.6",
   "description": "DS Bot: a team of long-lived Bots for DeepSeek Harness, with Main Bots, Bot-to-Bot messages and group chats",
   "keywords": [
     "dsh-plugin",
@@ -75,9 +75,9 @@
     "@deepseek-ai/dsh-ptc-runtime": "*",
     "@deepseek-ai/dsh-sandbox-policy": "*",
     "@deepseek-ai/dsh-scope": "*",
-    "@deepseek-ai/dsh-tools": "*",
     "@deepseek-ai/dsh-tool-executor-native": "*",
     "@deepseek-ai/dsh-tool-executor-ptc": "*",
+    "@deepseek-ai/dsh-tools": "*",
     "@deepseek-ai/dsh-typert-protocol": "*",
     "@deepseek-ai/dsh-web": "*",
     "@deepseek-ai/schemastery": "*"
@@ -133,9 +133,9 @@
     "ds-bot-mcp": "./bin/ds-bot-mcp.mjs"
   },
   "dsBot": {
-    "build": "aios-20261130.1",
+    "build": "aios-20261130.6",
     "fork": "hariag/DS-Bot",
-    "upstreamCommit": "5a9dc8d3dc9e2dc22679a97e7028466ace62640c",
+    "upstreamCommit": "5a9dc8d3dc9e2dc22679a97e7028476ace62640c",
     "changes": [
       "upstream-v0.4.3",
       "upstream-v0.4.3-board-adaptation",
@@ -176,7 +176,11 @@
       "managed-room-schedule-delivery",
       "managed-room-schedule-installer-export",
       "managed-room-schedule-busy-retry",
-      "managed-room-schedule-refresh-retry-target"
-    ]
+      "managed-room-schedule-refresh-retry-target",
+      "dsh-alpha3-tool-registry-compat",
+      "task-dispatch-prompts-simplified-chinese",
+      "draft-release-dispatch-hold-copy"
+    ],
+    "forkCommit": "2f272c206437fd5b12a1027e52da7e91929bde4d"
   }
 }
