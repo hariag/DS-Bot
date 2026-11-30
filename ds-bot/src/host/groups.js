@@ -936,6 +936,16 @@ export function install(rt) {
     return { id, brief: await rt.ownChatBrief(member) }
   }
 
+  // A durable board or schedule action runs in the member's group Session, never
+  // in the room Session: return its exact id, or undefined when the member left.
+  rt.ensureGroupTaskSession = async (roomId, botId) => {
+    const room = rt.roomOf(roomId)
+    const member = rt.botOf(botId)
+    if (room === undefined || member === undefined || !room.members.includes(member.id)) return undefined
+    const session = await groupSessionFor(room, member)
+    return session?.id
+  }
+
   // ---------------------------------------------------------------------------
   // SQLite-backed Bot-to-Bot group delegation helpers (`coordination.sqlite`).
   // Replaces legacy `state.roomBatches`, `wakingBatches`, and heuristic idle counters.
