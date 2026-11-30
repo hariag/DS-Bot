@@ -43,6 +43,10 @@ export function DesktopQueueDock({
     return res?.mime && res?.data ? `data:${res.mime};base64,${res.data}` : null
   }, [sessionId])
 
+  // The desktop shell has no Bot-inbox inspection row, so an empty queue
+  // must render nothing rather than a blank bordered dock above the composer.
+  if (queue.length === 0 && pendingQueue.length === 0) return null
+
   return h(QueueDockPresenter, {
     queue,
     pendingQueue,
