@@ -354,3 +354,17 @@ test('MessageTools copy uses writeClipboard fallback and reports clipboard failu
   assert.equal(reported.length, 1)
   assert.equal(reported[0][1], 'copy')
 })
+
+test('ChatRows wraps non-divider rows with sequential data-chat-turn anchors when turnAnchors is true', () => {
+  const items = [
+    { kind: 'divider', sessionId: 'b', time: 1 },
+    { kind: 'user', text: 'Hi', time: 2 },
+    { kind: 'bot', text: 'Hello', time: 3 },
+  ]
+  const plain = ChatRows({ items, sessionId: 'b', roster, actions: {} })
+  assert.equal(plain.filter(n => n.props?.['data-chat-turn'] !== undefined).length, 0)
+  const anchored = ChatRows({ items, sessionId: 'b', roster, actions: {}, turnAnchors: true })
+  const anchors = anchored.filter(n => n.props?.['data-chat-turn'] !== undefined)
+  assert.deepEqual(Array.from(anchors, a => a.props['data-chat-turn']), [1, 2])
+  assert.equal(anchors[0].props.className, 'dsb-turn-anchor')
+})

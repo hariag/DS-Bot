@@ -69,6 +69,7 @@ export function createTeamStore({
     settings: null,
     releaseNotes: null,
     memory: null,
+    personalBoard: false,
     toast: null,
     signIn: null,
     renameAgent: null,

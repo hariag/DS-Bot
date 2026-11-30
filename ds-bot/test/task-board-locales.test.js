@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import '../src/client/locales/all.js'
 import { DICTIONARY } from '../src/client/i18n.js'
 
 test('task-board translations preserve capacity placeholders and image limits', () => {
@@ -14,4 +15,14 @@ test('task-board translations preserve capacity placeholders and image limits', 
     assert.equal(typeof limits, 'string', locale)
     for (const required of ['20', '10', '5', 'MiB', 'PNG', 'JPEG']) assert.ok(limits.includes(required), `${locale}: ${required}`)
   }
+})
+
+test('zh dictionary retains restored turn-rail, bot-inbox, and task-board keys', () => {
+  const zh = DICTIONARY.zh
+  assert.equal(zh['Turn navigation'], '轮次导航')
+  assert.equal(zh['Jump to turn {turn}'], '跳到第 {turn} 轮')
+  assert.equal(zh['Turn {turn}'], '第 {turn} 轮')
+  assert.equal(zh['Bot inbox ({n})'], 'Bot 收件箱 {n} 条')
+  assert.equal(zh['Task edited'], '任务已编辑')
+  assert.equal(zh['Coordinating group'], '协调群')
 })

@@ -4,6 +4,7 @@ import { createBotBrowsers, serveBrowserReads } from '../bot-browsers.js'
 import { noteClientError } from '../diagnostics.js'
 import { chatOfSession } from '../draft-keep.js'
 import { sameVersion } from '../dsh-offer.js'
+import { createGroupRowsReader } from '../group-reads.js'
 import { t } from '../i18n.js'
 import { lookOf } from '../mark.js'
 import { needsIdleSample } from '../polling.js'
@@ -105,6 +106,17 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     // The inbox page sits over the conversation column like New chat (inbox.js).
     openInbox: () => { ui.set(state => ({ ...state, ...clearShortcutsPatch(state), inbox: true, inboxTarget: null, newChat: null, newChatSection: null, exchange: null, menu: null, palette: null, groupSearch: null, leftDrawer: false })) },
     closeInbox: () => { ui.set(state => (state.inbox ? { ...state, inbox: false, inboxTarget: null } : state)) },
+    openPersonalBoard: () => ui.set(state => state.personalBoard === true && !state.inbox
+      ? state : { ...state, ...clearShortcutsPatch(state), personalBoard: true, inbox: false, inboxTarget: null }),
+    closePersonalBoard: () => ui.set(state => state.personalBoard ? { ...state, personalBoard: false } : state),
+    // A board belongs to a stable team identity even while its DSH Session opens or changes.
+    openInboxTaskBoard: (chatId) => {
+      const snapshot = roster.getSnapshot()
+      const room = snapshot.roomsById?.[chatId]
+      const bot = snapshot.byId?.[chatId]
+      const scope = room ? { kind: 'room', id: room.id } : bot ? { kind: 'personal', id: bot.id } : undefined
+      if (scope) ui.set(state => ({ ...state, ...clearShortcutsPatch(state), inbox: false, inboxTarget: null, personalBoard: scope }))
+    },
     setChatCovered: covered => ui.set(state => (Boolean(state.chatCovered) === Boolean(covered) ? state : { ...state, chatCovered: Boolean(covered) })),
     finishMessageJump: (jump) => { if (jump) ui.set(state => (state.messageJump === jump ? { ...state, messageJump: null } : state)) },
     openPalette: (query = '') => { ui.set(state => ({ ...state, ...clearShortcutsPatch(state), palette: { query, token: Date.now() }, newChat: null, menu: null })) },
@@ -327,7 +339,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     saveProvider: body => after(call('provider-save', body)),
     removeProvider: provider => after(call('provider-remove', { provider })),
     // After a failed turn: the Bot answers the user's last unanswered message, which is never sent again.
-    resume: botId => after(call('resume', { botId })),
+    resume: (botId, sessionId, turn) => after(call('resume', { botId, ...(sessionId === undefined ? {} : { sessionId }), ...(turn === undefined ? {} : { turn }) })),
     // Escape hatch when continuous context overflow prevents auto-switching.
     newPart: (botId, sessionId) => after(call('new-part', { botId, ...(sessionId ? { sessionId } : {}) })),
     folders: () => call('folders'),
@@ -380,6 +392,15 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     stopRoomWork: roomId => after(call('stop-room-work', { roomId })),
     goalDraft: (roomId, text) => after(call('goal-draft', { roomId, text })),
     goalControl: (roomId, goalId, action, stopWork) => after(call('goal-control', { roomId, goalId, action, ...(stopWork ? { stopWork: true } : {}) })),
+    goalReviewResolve: (roomId, goalId, reviewId, evidence) => after(call('goal-control', {
+      roomId,
+      goalId,
+      action: 'review-resolve',
+      reviewId,
+      decision: 'allow-future',
+      confirmed: true,
+      ...(evidence !== undefined ? { evidence } : {}),
+    })),
     // The group task board: the user's note is kept on the task and posted to the
     // group as a user message that calls its owner; cancelling is the panel's own.
     taskNote: (roomId, id, text) => after(call('task-note', { roomId, id, text })),
@@ -497,7 +518,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     exchangeText: (id, a, b) => call('exchange-text', { id, ...(a !== undefined && b !== undefined ? { a, b } : {}) }).catch(() => undefined),
     fileText: file => call('file-text', { file }).catch(() => undefined),
     roomProgress: roomId => call('room-progress', { roomId }).catch(() => []),
-    groupRows: (roomId, from, to, anchor) => call('group-rows', { roomId, from, ...(to === undefined ? {} : { to }), ...(anchor === undefined ? {} : { anchor }) }).catch(() => null),
+    groupRows: createGroupRowsReader(call, () => roster.getSnapshot().groupRowsBatchSize),
     groupRelayReplies: (sessionId, preview) => call('group-relay-replies', { sessionId, preview }).catch(() => null),
     earlier: (sessionId, cursor) => call('earlier', { sessionId, cursor: cursor ?? null }),
     // Hours come back in this browser's time zone, so days start at local midnight.
@@ -540,6 +561,31 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
         const next = key === 'first' && entry.first !== undefined ? Math.min(entry.first, time) : time
         if (entry[key] === next) return state
         return setTurnClock(state, sessionId, { ...turns, [turn]: { ...entry, [key]: next } })
+      })
+    },
+    noteTurnReview: (sessionId, turn) => {
+      if (sessionId === undefined || !Number.isFinite(turn)) return
+      turnClock.set((state) => {
+        const turns = state[sessionId] ?? {}
+        const entry = turns[turn] ?? {}
+        return entry.internalReview === true ? state : setTurnClock(state, sessionId, { ...turns, [turn]: { ...entry, internalReview: true } })
+      })
+    },
+    noteTurnVisible: (sessionId, turn) => {
+      if (sessionId === undefined || !Number.isFinite(turn)) return
+      turnClock.set((state) => {
+        const turns = state[sessionId] ?? {}
+        const entry = turns[turn] ?? {}
+        return entry.visible === true ? state : setTurnClock(state, sessionId, { ...turns, [turn]: { ...entry, visible: true } })
+      })
+    },
+    noteTurnTail: (sessionId, turn, delta) => {
+      if (sessionId === undefined || !Number.isFinite(turn) || (delta !== 1 && delta !== -1)) return
+      turnClock.set((state) => {
+        const turns = state[sessionId] ?? {}
+        const entry = turns[turn] ?? {}
+        const tails = Math.max(0, (entry.tails ?? 0) + delta)
+        return entry.tails === tails ? state : setTurnClock(state, sessionId, { ...turns, [turn]: { ...entry, tails } })
       })
     },
     noteTurnPeer: (sessionId, turn, peerId) => {

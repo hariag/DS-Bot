@@ -1176,7 +1176,7 @@ function chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, c
   }
 }
 
-export function ChatRows({ items, sessionId, roster, actions, useUi = NOOP_UI, clock = false, openFile, onBtwDelete, renderUserAttachments, renderUserText, wrapBotReply }) {
+export function ChatRows({ items, sessionId, roster, actions, useUi = NOOP_UI, clock = false, turnAnchors = false, openFile, onBtwDelete, renderUserAttachments, renderUserText, wrapBotReply }) {
   const selfId = roster.byId[sessionId]?.id
   const hasUi = typeof useUi === 'function' && useUi !== NOOP_UI
   const visit = useUi(state => state?.visits?.[sessionId])
@@ -1291,6 +1291,7 @@ export function ChatRows({ items, sessionId, roster, actions, useUi = NOOP_UI, c
   let before
   let newShown = false
   let prevBotRun = null
+  let anchorSeq = 0
   const seenKeys = new Map()
   return rows.flatMap((row) => {
     // Keys stay stable across both prepends (earlier pages) and appends (new live messages).
@@ -1313,12 +1314,15 @@ export function ChatRows({ items, sessionId, roster, actions, useUi = NOOP_UI, c
       || (row.turn !== undefined && prevBotRun.turn !== undefined && row.turn !== prevBotRun.turn)
     prevBotRun = row.kind === 'bot' ? { sessionId: row.sessionId ?? null, turn: row.turn } : null
     const shown = chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, claimedPostKeys, showSpeaker, openFile, onBtwDelete, renderUserAttachments, renderUserText, wrapBotReply, locale })
+    const anchored = turnAnchors
+      ? h('div', { key: `${key}:turn`, className: 'dsb-turn-anchor', 'data-chat-turn': ++anchorSeq }, shown)
+      : shown
     const showNew = clock && !newShown && unseenSince(visit, row.time)
     if (showNew) newShown = true
     const out = []
     if (showNew) out.push(h(NewDivider, { key: `${key}:new` }))
     if (pause) out.push(h('div', { key: `${key}:clock`, className: 'bt-time-sep', role: 'separator' }, clockLabel(row.time)))
-    out.push(shown)
+    out.push(anchored)
     return out
   })
 }

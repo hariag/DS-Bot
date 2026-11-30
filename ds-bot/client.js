@@ -40,7 +40,7 @@ var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__ge
 var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: true }), mod);
 
 // src/client/locales/task-board-zh.js
-var RECOVERY_AND_CORE, BOARD_WORKFLOW_ZH, BOARD_LAYOUT_ZH, BOARD_DYNAMIC_LABELS_ZH, TASK_BOARD_ZH;
+var RECOVERY_AND_CORE, BOARD_WORKFLOW_ZH, BOARD_LAYOUT_ZH, BOARD_DYNAMIC_LABELS_ZH, RESTORED_FORK_ZH, TASK_BOARD_ZH;
 var init_task_board_zh = __esm({
   "src/client/locales/task-board-zh.js"() {
     RECOVERY_AND_CORE = {
@@ -711,11 +711,179 @@ var init_task_board_zh = __esm({
       "Clear": "清除",
       "Selected": "已选"
     };
+    RESTORED_FORK_ZH = {
+      "Coordinating group": "协调群",
+      "Participating groups": "参与群",
+      "This group has no shared project yet.": "此群尚未关联共享项目。",
+      "Record a decision": "登记项目决定",
+      "Link project groups": "关联项目群",
+      "Project ID": "项目 ID",
+      "Selected groups can read shared decisions and linked task updates.": "所选群可以查看共享决定及关联任务的更新。",
+      "Shared resource": "共享资源",
+      "Decision": "决定内容",
+      "Linked task": "关联任务",
+      "Use reviewed revision {revision}": "已核对，采用修订 {revision}",
+      "Acknowledged by {group}": "{group} 已确认",
+      "Awaiting acknowledgement from {group}": "等待 {group} 确认",
+      "No receipt found. Review the current revision before retrying.": "没有查到操作回执。重试前请核对当前修订。",
+      "Task reply": "任务回复",
+      "Group goal update": "群目标更新",
+      "Work claimed": "已认领并开始执行",
+      "Submitted for independent review": "已提交结果，待独立验收",
+      "Independent review passed": "独立验收通过",
+      "Rework requested": "需返工",
+      "Blocker cleared": "阻塞已解除",
+      "Minor releases": "小版本发布",
+      "Collapse version": "折叠版本",
+      "Expand version": "展开版本",
+      "Set work stage": "设置工作阶段",
+      "Stage is too long.": "阶段名称过长。",
+      "The stage could not be saved.": "未能保存阶段。",
+      "View candidate text": "查看候选内容",
+      "This text is only a time-matched candidate. Its sender and original outcome are unverified; it is for inspection and cannot be executed directly.": "这段文字只是按时间匹配到的候选内容，无法确认发送者或原工作的结果，仅供核对，不能直接执行。",
+      "This is a candidate from the persisted log; its original sender is not authenticated. It is for inspection only and cannot be executed.": "这段文字是持久日志中的候选内容，发送者未经认证，仅供核对，不能执行。",
+      "Accepted by you": "你已认可",
+      "Personal progress does not dispatch a Bot or complete shared work.": "个人进度不会派发 Bot，也不会完成共享任务。",
+      "Create and schedule": "创建并派发",
+      "Create follow-up": "创建后续任务",
+      "This creates a follow-up in Preparing; reported and completed work cannot be created without evidence.": "这会在「准备中」创建后续任务；没有证据时不能直接创建已汇报或已完成的工作。",
+      "Bot queued": "已排队待派发",
+      "Check the original delivery before deciding whether to close it and cancel this card.": "请先核对原派发，再决定是否结束派发并取消卡片。",
+      "Cancellation is unavailable while delivery is unresolved. Check the Bot session for progress.": "原派发仍待处理，暂不能取消。请到 Bot 会话中核对任务进展。",
+      "Original delivery closed and card cancelled": "已结束原派发并取消卡片",
+      "Cancel this card, stop further delivery attempts, and preserve the original delivery record. Review any work already done in the Bot session or external services separately.": "此操作将取消卡片、终止后续派发，并保留原派发记录。请另行核对 Bot 会话或外部服务中已完成的工作。",
+      "Confirm cancellation": "确认取消卡片",
+      "This change is being worked as a separate task; the original stays unchanged.": "此变更作为独立任务推进；原任务保持不变。",
+      "This change waits for the original task to complete. It has not been dispatched.": "此变更等待原任务完成，尚未派发。",
+      "Redo": "重做",
+      "Choose what to do with each item": "逐项选择要如何处理",
+      "Undo ignore": "撤销忽略",
+      "Task edited": "任务已编辑",
+      "Card details updated": "卡片详情已更新",
+      "Comment added": "已添加评论",
+      "Images added": "已添加图片",
+      "Image removed": "已移除图片",
+      "Personal progress updated": "个人进度已更新",
+      "Task shared": "任务已分享",
+      "Share revoked": "已撤销分享",
+      "Unschedule": "取消调度",
+      "List": "列表",
+      "Table": "表格",
+      "Manual": "手动",
+      "Assignee": "负责人",
+      "Cycles": "周期",
+      "New cycle": "新建周期",
+      "New module": "新建模块",
+      "Time-boxed work periods.": "按时间盒组织的工作周期。",
+      "Group work by feature or area.": "按功能或领域分组工作。",
+      "No cycles yet.": "暂无周期。",
+      "No modules yet.": "暂无模块。",
+      "End date": "结束日期",
+      "Target date": "目标日期",
+      "is": "等于",
+      "is not": "不等于",
+      "is any of": "是以下任意值",
+      "contains": "包含",
+      "is empty": "为空",
+      "is not empty": "不为空",
+      "before": "早于",
+      "after": "晚于",
+      "between": "介于",
+      "Accepted": "已接受",
+      "Snoozed": "已稍后处理",
+      "Turn navigation": "轮次导航",
+      "Jump to turn {turn}": "跳到第 {turn} 轮",
+      "Turn {turn}": "第 {turn} 轮",
+      "Day": "日",
+      "Week": "周",
+      "Checklist item": "清单项",
+      "Create card": "创建卡片",
+      "Description is too long.": "说明过长。",
+      "The description could not be saved. Check the board and try again.": "无法保存说明。请检查看板后重试。",
+      "Add a more detailed description": "添加详细说明",
+      "Write a comment": "写下评论",
+      "Set cover": "设为封面",
+      "Set as cover": "设为封面",
+      "Remove cover": "移除封面",
+      "Waiting for first check": "等待首次检查",
+      "Monitor active": "监视运行中",
+      "Monitor catching up": "正在补查变更",
+      "Monitor unavailable": "监视不可用",
+      "Monitor authorization unavailable": "监视授权不可用",
+      "Monitor history requires review": "监视历史需要核对",
+      "Monitor capacity reached": "监视记录已达上限",
+      "Monitor rate limited": "监视请求受到限流，将稍后重试",
+      "Monitor configuration invalid": "监视配置无效",
+      "Choose an action": "选择操作",
+      "Collapse lane": "收起列",
+      "Expand lane": "展开列",
+      "An action needs confirmation.": "有操作的结果需要核对。",
+      "Bot inbox ({n})": "Bot 收件箱 {n} 条",
+      "Last successful read: {time}": "上次成功读取于 {time}",
+      "Bot private inbox": "Bot 私聊",
+      "{n} seen": "已见 {n} 条",
+      "{n} queued": "{n} 条",
+      "Relay waiting items: {n}": "待转发项：{n}",
+      "Next-round items: {n}": "待下一轮项：{n}",
+      "Counts exclude items in transfer and may include control events.": "不含转移中的项；可能包含控制事件。",
+      "Attachments: {n}": "附件：{n}",
+      "Ended {time}": "结束于 {time}",
+      "Bot inbox snapshot at {time}": "Bot 收件箱采样时间：{time}",
+      "Earlier inboxes sampled without Bot messages: {n}": "本次未发现 Bot 往来消息的历史收件箱：{n} 个",
+      "Checked {read} of {total} inboxes": "已检查 {read} / {total} 个收件箱",
+      "Session not found": "找不到该会话",
+      "Session needs migration": "该会话需要迁移",
+      "Could not read this inbox": "此次未能读取这个收件箱",
+      "Session identity could not be confirmed": "无法确认该收件箱的会话归属",
+      "Current conversation": "当前会话",
+      "Reading inboxes…": "正在读取收件箱…",
+      "Inbox scope changed. Start a new read.": "收件箱范围已变化，请从头读取。",
+      "Inbox read failed. You can retry.": "此次读取失败，可以重试。",
+      "Read from the start": "从头读取",
+      "Retry this page": "重试本页",
+      "No Bot messages at the time of this read": "读取时无 Bot 往来消息",
+      "Retry this read": "重试本次读取",
+      "Read next inboxes": "继续读取",
+      "Refresh inbox snapshots": "重新读取收件箱",
+      "Earlier conversation": "历史会话",
+      "Next step": "当前回合下一步",
+      "Next turn": "下一回合",
+      "No execution recorded for this reply": "本条回复未记录到执行动作",
+      "When this Bot replied, no tool call, running job, active subagent or group handoff was recorded for its turn.": "回复发出时，系统未记录该 Bot 在本轮调用工具，也未发现其会话有后台作业、活跃的子智能体或向群成员交接的记录。",
+      "Unrecorded sender": "未记录发送者",
+      "Unrecorded sender ({reference})": "未记录发送者（{reference}）",
+      "The model service denied access to this request": "模型服务拒绝了这次请求",
+      "Cover image": "封面图片",
+      "Due date complete": "截止日期已完成",
+      "Create release": "创建发布",
+      "Save release team": "保存发布团队",
+      "Draft cards stay in Draft until they are submitted.": "起草中的卡片会留在起草列，提交后才会进入流程。",
+      "Draft cards stay in Draft until they are submitted. A draft can be saved with only a title; owner, reviewer and acceptance can be added later.": "起草中的卡片会留在起草列，提交后才会进入流程。起草只需标题即可保存，负责人、验收人和验收条件可以稍后补充。",
+      "The release could not be created. Check the fields and try again.": "无法创建发布，请检查字段后重试。",
+      "Task changed after this proposal was made": "任务在提案提交后已更新",
+      "Proposal is unavailable": "提案当前不可用",
+      "The task changed after submission. Close this proposal and review any new proposal against the current card.": "任务在提案提交后已更新。请关闭旧提案，如仍需变更，由提案人根据当前卡片重提。",
+      "The proposal target or its authorization is unavailable. Close this proposal for the audit record.": "当前无法核对目标卡片或提案权限，可关闭此提案并保留记录。",
+      "Required": "必填",
+      "The original delivery could not be shown to have stopped. The card was not changed.": "未能核实原派发已停止，本次取消未生效。",
+      "invalid card comment": "评论无效。",
+      "card comment limit reached": "评论已达上限。",
+      "Labels, one per line": "标签，每行一个",
+      "Edit card details": "编辑卡片详情",
+      "Owner ID": "负责人",
+      "Submit proposal": "提交提案",
+      "Choose images": "选择图片",
+      "Choose non-interlaced PNG or JPEG: up to 20 per task, 10 per batch, 5 MiB each and 20 MiB per batch.": "请选择非隔行 PNG 或 JPEG 图片：每个任务最多 20 张，每批最多 10 张，每张不超过 5 MiB，每批不超过 20 MiB。",
+      "Upload images": "上传图片",
+      "Instance task capacity: {count} / {limit}": "实例任务容量：{count} / {limit}",
+      "What did you verify?": "核查结果是什么？"
+    };
     TASK_BOARD_ZH = Object.freeze({
       ...RECOVERY_AND_CORE,
       ...BOARD_WORKFLOW_ZH,
       ...BOARD_LAYOUT_ZH,
-      ...BOARD_DYNAMIC_LABELS_ZH
+      ...BOARD_DYNAMIC_LABELS_ZH,
+      ...RESTORED_FORK_ZH
     });
   }
 });
@@ -4148,6 +4316,60 @@ var JA, HOST_ERRORS_JA, DSH_JA;
 var init_ja = __esm({
   "src/client/locales/ja.js"() {
     JA = {
+      "Task board": "タスクボード",
+      "My task board": "自分のタスクボード",
+      "Dependencies": "依存関係",
+      "Shared task": "共有タスク",
+      "Propose task": "タスクを提案",
+      "Choose a Bot": "Bot を選択",
+      "A proposed task is not yet assigned or registered.": "提案されたタスクはまだ登録も割り当てもされていません。",
+      "Submit proposal": "提案を送信",
+      "Edit task": "タスクを編集",
+      "Task changed. Reload its current values before saving.": "タスクが変更されました。保存する前に現在の値を再読み込みしてください。",
+      "Reload values": "値を再読み込み",
+      "Shared group": "共有先グループ",
+      "Shared with": "共有先",
+      "Revoke share": "共有を解除",
+      "Share with group": "グループと共有",
+      "Task changed. Reopen sharing before saving.": "タスクが変更されました。保存する前に共有設定を開き直してください。",
+      "Target group": "共有先グループ",
+      "Choose a group": "グループを選択",
+      "Share title too": "タイトルも共有",
+      "Status is always shared.": "ステータスは常に共有されます。",
+      "Share": "共有",
+      "Task image": "タスク画像",
+      "Remove image": "画像を削除",
+      "Choose non-interlaced PNG or JPEG: up to 20 per task, 10 per batch, 5 MiB each and 20 MiB per batch.": "非インターレース PNG または JPEG を選択してください。タスクごとに最大 20 枚、1 回につき 10 枚、各 5 MiB、合計 20 MiB までです。",
+      "Unable to preview images": "画像をプレビューできません",
+      "Choose images": "画像を選択",
+      "Non-interlaced PNG and JPEG are supported.": "非インターレース PNG と JPEG に対応しています。",
+      "Task changed. Remove selected images and choose them again.": "タスクが変更されました。選択した画像を削除して選び直してください。",
+      "Upload images": "画像をアップロード",
+      "Existing group goal aggregate; child tasks not yet linked": "既存のグループ目標集約項目。子タスクは未連携",
+      "Shared task · read only": "共有タスク · 読み取り専用",
+      "Original status": "元のステータス",
+      "Status unknown": "ステータス不明",
+      "Owner": "担当者",
+      "Reviewer": "確認担当者",
+      "Next action": "次のアクション",
+      "Target version": "対象バージョン",
+      "Invalid board response": "ボードの応答が無効です",
+      "Unable to load board": "ボードを読み込めません",
+      "Action outcome is unknown; check it before making another change.": "操作結果が不明です。別の変更を行う前に確認してください。",
+      "Action rejected": "操作が拒否されました",
+      "Cancellation outcome is unknown. Check the original action again.": "キャンセル結果が不明です。元の操作をもう一度確認してください。",
+      "Unable to save action": "操作を保存できません",
+      "Unable to read image": "画像を読み取れません",
+      "Image upload failed": "画像のアップロードに失敗しました",
+      "Group task board": "グループのタスクボード",
+      "Personal task board": "個人タスクボード",
+      "Instance task capacity: {count} / {limit}": "インスタンスのタスク数：{count} / {limit}",
+      "Task limit reached. New tasks cannot be created.": "タスク数の上限に達しました。新しいタスクは作成できません。",
+      "Existing group goal aggregates are read only. A new card does not automatically link to or replace them.": "既存のグループ目標集約項目は読み取り専用です。新しいカードは自動的に関連付けられず、既存項目を置き換えません。",
+      "An action needs confirmation.": "操作結果の確認が必要です。",
+      "Check action": "操作を確認",
+      "Safely cancel pending request": "保留中のリクエストを安全にキャンセル",
+      "Board unavailable": "ボードを利用できません",
       "Enter while running": "実行中の Enter",
       "Queue": "キュー",
       "Steer": "割り込み",
@@ -8046,6 +8268,60 @@ var KO, HOST_ERRORS_KO, DSH_KO;
 var init_ko = __esm({
   "src/client/locales/ko.js"() {
     KO = {
+      "Task board": "작업 보드",
+      "My task board": "내 작업 보드",
+      "Dependencies": "의존 관계",
+      "Shared task": "공유 작업",
+      "Propose task": "작업 제안",
+      "Choose a Bot": "Bot 선택",
+      "A proposed task is not yet assigned or registered.": "제안된 작업은 아직 등록되거나 할당되지 않았습니다.",
+      "Submit proposal": "제안 제출",
+      "Edit task": "작업 편집",
+      "Task changed. Reload its current values before saving.": "작업이 변경되었습니다. 저장하기 전에 현재 값을 다시 불러오세요.",
+      "Reload values": "값 다시 불러오기",
+      "Shared group": "공유 그룹",
+      "Shared with": "공유 대상",
+      "Revoke share": "공유 취소",
+      "Share with group": "그룹과 공유",
+      "Task changed. Reopen sharing before saving.": "작업이 변경되었습니다. 저장하기 전에 공유 설정을 다시 여세요.",
+      "Target group": "대상 그룹",
+      "Choose a group": "그룹 선택",
+      "Share title too": "제목도 공유",
+      "Status is always shared.": "상태는 항상 공유됩니다.",
+      "Share": "공유",
+      "Task image": "작업 이미지",
+      "Remove image": "이미지 제거",
+      "Choose non-interlaced PNG or JPEG: up to 20 per task, 10 per batch, 5 MiB each and 20 MiB per batch.": "비인터레이스 PNG 또는 JPEG를 선택하세요. 작업당 최대 20개, 한 번에 10개, 파일당 5 MiB, 한 번에 총 20 MiB입니다.",
+      "Unable to preview images": "이미지를 미리 볼 수 없습니다",
+      "Choose images": "이미지 선택",
+      "Non-interlaced PNG and JPEG are supported.": "비인터레이스 PNG와 JPEG를 지원합니다.",
+      "Task changed. Remove selected images and choose them again.": "작업이 변경되었습니다. 선택한 이미지를 제거하고 다시 선택하세요.",
+      "Upload images": "이미지 업로드",
+      "Existing group goal aggregate; child tasks not yet linked": "기존 그룹 목표 집계 항목. 하위 작업은 아직 연결되지 않음",
+      "Shared task · read only": "공유 작업 · 읽기 전용",
+      "Original status": "원래 상태",
+      "Status unknown": "상태 알 수 없음",
+      "Owner": "담당자",
+      "Reviewer": "검토자",
+      "Next action": "다음 작업",
+      "Target version": "대상 버전",
+      "Invalid board response": "보드 응답이 올바르지 않습니다",
+      "Unable to load board": "보드를 불러올 수 없습니다",
+      "Action outcome is unknown; check it before making another change.": "작업 결과를 알 수 없습니다. 다른 변경을 하기 전에 확인하세요.",
+      "Action rejected": "작업이 거부되었습니다",
+      "Cancellation outcome is unknown. Check the original action again.": "취소 결과를 알 수 없습니다. 원래 작업을 다시 확인하세요.",
+      "Unable to save action": "작업을 저장할 수 없습니다",
+      "Unable to read image": "이미지를 읽을 수 없습니다",
+      "Image upload failed": "이미지 업로드에 실패했습니다",
+      "Group task board": "그룹 작업 보드",
+      "Personal task board": "개인 작업 보드",
+      "Instance task capacity: {count} / {limit}": "인스턴스 작업 수: {count} / {limit}",
+      "Task limit reached. New tasks cannot be created.": "작업 한도에 도달하여 새 작업을 만들 수 없습니다.",
+      "Existing group goal aggregates are read only. A new card does not automatically link to or replace them.": "기존 그룹 목표 집계 항목은 읽기 전용입니다. 새 카드는 자동으로 연결되거나 기존 항목을 대체하지 않습니다.",
+      "An action needs confirmation.": "작업 결과를 확인해야 합니다.",
+      "Check action": "작업 확인",
+      "Safely cancel pending request": "대기 중인 요청을 안전하게 취소",
+      "Board unavailable": "보드를 사용할 수 없습니다",
       "Enter while running": "실행 중 Enter",
       "Queue": "대기열",
       "Steer": "즉시 개입",
@@ -11989,6 +12265,60 @@ var ES, HOST_ERRORS_ES, DSH_ES;
 var init_es = __esm({
   "src/client/locales/es.js"() {
     ES = {
+      "Task board": "Tablero de tareas",
+      "My task board": "Mi tablero de tareas",
+      "Dependencies": "Dependencias",
+      "Shared task": "Tarea compartida",
+      "Propose task": "Proponer tarea",
+      "Choose a Bot": "Elige un Bot",
+      "A proposed task is not yet assigned or registered.": "La tarea propuesta aún no está registrada ni asignada.",
+      "Submit proposal": "Enviar propuesta",
+      "Edit task": "Editar tarea",
+      "Task changed. Reload its current values before saving.": "La tarea cambió. Recarga sus valores actuales antes de guardar.",
+      "Reload values": "Recargar valores",
+      "Shared group": "Grupo compartido",
+      "Shared with": "Compartido con",
+      "Revoke share": "Revocar acceso",
+      "Share with group": "Compartir con el grupo",
+      "Task changed. Reopen sharing before saving.": "La tarea cambió. Vuelve a abrir las opciones de compartir antes de guardar.",
+      "Target group": "Grupo de destino",
+      "Choose a group": "Elige un grupo",
+      "Share title too": "Compartir también el título",
+      "Status is always shared.": "El estado siempre se comparte.",
+      "Share": "Compartir",
+      "Task image": "Imagen de la tarea",
+      "Remove image": "Quitar imagen",
+      "Choose non-interlaced PNG or JPEG: up to 20 per task, 10 per batch, 5 MiB each and 20 MiB per batch.": "Elige PNG no entrelazado o JPEG: hasta 20 por tarea, 10 por lote, 5 MiB por imagen y 20 MiB por lote.",
+      "Unable to preview images": "No se pueden previsualizar las imágenes",
+      "Choose images": "Elegir imágenes",
+      "Non-interlaced PNG and JPEG are supported.": "Se admiten PNG no entrelazados y JPEG.",
+      "Task changed. Remove selected images and choose them again.": "La tarea cambió. Quita las imágenes seleccionadas y vuelve a elegirlas.",
+      "Upload images": "Subir imágenes",
+      "Existing group goal aggregate; child tasks not yet linked": "Agrupación del objetivo existente; subtareas aún sin vincular",
+      "Shared task · read only": "Tarea compartida · solo lectura",
+      "Original status": "Estado original",
+      "Status unknown": "Estado desconocido",
+      "Owner": "Responsable",
+      "Reviewer": "Revisor",
+      "Next action": "Próxima acción",
+      "Target version": "Versión de destino",
+      "Invalid board response": "Respuesta del tablero no válida",
+      "Unable to load board": "No se puede cargar el tablero",
+      "Action outcome is unknown; check it before making another change.": "Se desconoce el resultado de la acción; compruébalo antes de realizar otro cambio.",
+      "Action rejected": "Acción rechazada",
+      "Cancellation outcome is unknown. Check the original action again.": "Se desconoce el resultado de la cancelación. Comprueba de nuevo la acción original.",
+      "Unable to save action": "No se puede guardar la acción",
+      "Unable to read image": "No se puede leer la imagen",
+      "Image upload failed": "Error al subir la imagen",
+      "Group task board": "Tablero de tareas del grupo",
+      "Personal task board": "Tablero personal de tareas",
+      "Instance task capacity: {count} / {limit}": "Capacidad de tareas de la instancia: {count} / {limit}",
+      "Task limit reached. New tasks cannot be created.": "Se alcanzó el límite de tareas. No se pueden crear tareas nuevas.",
+      "Existing group goal aggregates are read only. A new card does not automatically link to or replace them.": "Las agrupaciones de objetivos de grupo existentes son de solo lectura. Una tarjeta nueva no las vincula ni reemplaza automáticamente.",
+      "An action needs confirmation.": "Una acción necesita confirmación.",
+      "Check action": "Comprobar acción",
+      "Safely cancel pending request": "Cancelar de forma segura la solicitud pendiente",
+      "Board unavailable": "Tablero no disponible",
       "Enter while running": "Enter al ejecutar",
       "Queue": "En cola",
       "Steer": "Intervenir",
@@ -15932,6 +16262,60 @@ var FR, HOST_ERRORS_FR, DSH_FR;
 var init_fr = __esm({
   "src/client/locales/fr.js"() {
     FR = {
+      "Task board": "Tableau des tâches",
+      "My task board": "Mon tableau des tâches",
+      "Dependencies": "Dépendances",
+      "Shared task": "Tâche partagée",
+      "Propose task": "Proposer une tâche",
+      "Choose a Bot": "Choisir un Bot",
+      "A proposed task is not yet assigned or registered.": "La tâche proposée n’est pas encore enregistrée ni attribuée.",
+      "Submit proposal": "Envoyer la proposition",
+      "Edit task": "Modifier la tâche",
+      "Task changed. Reload its current values before saving.": "La tâche a changé. Rechargez ses valeurs actuelles avant d’enregistrer.",
+      "Reload values": "Recharger les valeurs",
+      "Shared group": "Groupe partagé",
+      "Shared with": "Partagé avec",
+      "Revoke share": "Révoquer le partage",
+      "Share with group": "Partager avec un groupe",
+      "Task changed. Reopen sharing before saving.": "La tâche a changé. Rouvrez le partage avant d’enregistrer.",
+      "Target group": "Groupe cible",
+      "Choose a group": "Choisir un groupe",
+      "Share title too": "Partager aussi le titre",
+      "Status is always shared.": "Le statut est toujours partagé.",
+      "Share": "Partager",
+      "Task image": "Image de la tâche",
+      "Remove image": "Supprimer l’image",
+      "Choose non-interlaced PNG or JPEG: up to 20 per task, 10 per batch, 5 MiB each and 20 MiB per batch.": "Choisissez des PNG non entrelacés ou des JPEG : 20 par tâche, 10 par lot, 5 MiB par image et 20 MiB par lot maximum.",
+      "Unable to preview images": "Impossible de prévisualiser les images",
+      "Choose images": "Choisir des images",
+      "Non-interlaced PNG and JPEG are supported.": "Les PNG non entrelacés et les JPEG sont pris en charge.",
+      "Task changed. Remove selected images and choose them again.": "La tâche a changé. Retirez les images sélectionnées et choisissez-les à nouveau.",
+      "Upload images": "Importer des images",
+      "Existing group goal aggregate; child tasks not yet linked": "Regroupement d’objectif existant ; sous-tâches pas encore liées",
+      "Shared task · read only": "Tâche partagée · lecture seule",
+      "Original status": "Statut d’origine",
+      "Status unknown": "Statut inconnu",
+      "Owner": "Responsable",
+      "Reviewer": "Responsable de la validation",
+      "Next action": "Prochaine action",
+      "Target version": "Version cible",
+      "Invalid board response": "Réponse du tableau invalide",
+      "Unable to load board": "Impossible de charger le tableau",
+      "Action outcome is unknown; check it before making another change.": "Le résultat de l’action est inconnu ; vérifiez-le avant toute autre modification.",
+      "Action rejected": "Action refusée",
+      "Cancellation outcome is unknown. Check the original action again.": "Le résultat de l’annulation est inconnu. Vérifiez à nouveau l’action d’origine.",
+      "Unable to save action": "Impossible d’enregistrer l’action",
+      "Unable to read image": "Impossible de lire l’image",
+      "Image upload failed": "Échec de l’importation de l’image",
+      "Group task board": "Tableau des tâches du groupe",
+      "Personal task board": "Tableau personnel des tâches",
+      "Instance task capacity: {count} / {limit}": "Capacité de tâches de l’instance : {count} / {limit}",
+      "Task limit reached. New tasks cannot be created.": "Limite de tâches atteinte. Impossible de créer de nouvelles tâches.",
+      "Existing group goal aggregates are read only. A new card does not automatically link to or replace them.": "Les regroupements d’objectifs de groupe existants sont en lecture seule. Une nouvelle carte ne les lie ni ne les remplace automatiquement.",
+      "An action needs confirmation.": "Une action nécessite une confirmation.",
+      "Check action": "Vérifier l’action",
+      "Safely cancel pending request": "Annuler la demande en attente en toute sécurité",
+      "Board unavailable": "Tableau indisponible",
       "Enter while running": "Entrée en cours d’exécution",
       "Queue": "File d’attente",
       "Steer": "Intervenir",
@@ -19830,6 +20214,60 @@ var DE, HOST_ERRORS_DE, DSH_DE;
 var init_de = __esm({
   "src/client/locales/de.js"() {
     DE = {
+      "Task board": "Aufgabenboard",
+      "My task board": "Mein Aufgabenboard",
+      "Dependencies": "Abhängigkeiten",
+      "Shared task": "Geteilte Aufgabe",
+      "Propose task": "Aufgabe vorschlagen",
+      "Choose a Bot": "Bot auswählen",
+      "A proposed task is not yet assigned or registered.": "Die vorgeschlagene Aufgabe ist noch nicht registriert oder zugewiesen.",
+      "Submit proposal": "Vorschlag einreichen",
+      "Edit task": "Aufgabe bearbeiten",
+      "Task changed. Reload its current values before saving.": "Die Aufgabe wurde geändert. Lade vor dem Speichern die aktuellen Werte neu.",
+      "Reload values": "Werte neu laden",
+      "Shared group": "Geteilte Gruppe",
+      "Shared with": "Geteilt mit",
+      "Revoke share": "Freigabe widerrufen",
+      "Share with group": "Mit Gruppe teilen",
+      "Task changed. Reopen sharing before saving.": "Die Aufgabe wurde geändert. Öffne die Freigabe vor dem Speichern erneut.",
+      "Target group": "Zielgruppe",
+      "Choose a group": "Gruppe auswählen",
+      "Share title too": "Titel ebenfalls teilen",
+      "Status is always shared.": "Der Status wird immer geteilt.",
+      "Share": "Teilen",
+      "Task image": "Aufgabenbild",
+      "Remove image": "Bild entfernen",
+      "Choose non-interlaced PNG or JPEG: up to 20 per task, 10 per batch, 5 MiB each and 20 MiB per batch.": "Wähle nicht interlactes PNG oder JPEG: bis zu 20 pro Aufgabe, 10 pro Stapel, 5 MiB pro Bild und 20 MiB pro Stapel.",
+      "Unable to preview images": "Bilder können nicht in der Vorschau angezeigt werden",
+      "Choose images": "Bilder auswählen",
+      "Non-interlaced PNG and JPEG are supported.": "Nicht interlactes PNG und JPEG werden unterstützt.",
+      "Task changed. Remove selected images and choose them again.": "Die Aufgabe wurde geändert. Entferne die ausgewählten Bilder und wähle sie erneut aus.",
+      "Upload images": "Bilder hochladen",
+      "Existing group goal aggregate; child tasks not yet linked": "Bestehender Gruppenziel-Sammeleintrag; Teilaufgaben noch nicht verknüpft",
+      "Shared task · read only": "Geteilte Aufgabe · schreibgeschützt",
+      "Original status": "Ursprünglicher Status",
+      "Status unknown": "Status unbekannt",
+      "Owner": "Verantwortliche Person",
+      "Reviewer": "Prüfende Person",
+      "Next action": "Nächste Aktion",
+      "Target version": "Zielversion",
+      "Invalid board response": "Ungültige Board-Antwort",
+      "Unable to load board": "Board konnte nicht geladen werden",
+      "Action outcome is unknown; check it before making another change.": "Das Ergebnis der Aktion ist unbekannt. Prüfe es vor einer weiteren Änderung.",
+      "Action rejected": "Aktion abgelehnt",
+      "Cancellation outcome is unknown. Check the original action again.": "Das Ergebnis des Abbruchs ist unbekannt. Prüfe die ursprüngliche Aktion erneut.",
+      "Unable to save action": "Aktion konnte nicht gespeichert werden",
+      "Unable to read image": "Bild konnte nicht gelesen werden",
+      "Image upload failed": "Bild konnte nicht hochgeladen werden",
+      "Group task board": "Gruppenaufgabenboard",
+      "Personal task board": "Persönliches Aufgabenboard",
+      "Instance task capacity: {count} / {limit}": "Aufgabenkapazität der Instanz: {count} / {limit}",
+      "Task limit reached. New tasks cannot be created.": "Das Aufgabenlimit ist erreicht. Neue Aufgaben können nicht erstellt werden.",
+      "Existing group goal aggregates are read only. A new card does not automatically link to or replace them.": "Bestehende Gruppenziel-Sammeleinträge sind schreibgeschützt. Eine neue Karte wird nicht automatisch verknüpft und ersetzt sie nicht.",
+      "An action needs confirmation.": "Eine Aktion muss bestätigt werden.",
+      "Check action": "Aktion prüfen",
+      "Safely cancel pending request": "Ausstehende Anfrage sicher abbrechen",
+      "Board unavailable": "Board nicht verfügbar",
       "Enter while running": "Enter während der Ausführung",
       "Queue": "Warteschlange",
       "Steer": "Eingreifen",
@@ -26298,6 +26736,7 @@ function createTeamStore({
     settings: null,
     releaseNotes: null,
     memory: null,
+    personalBoard: false,
     toast: null,
     signIn: null,
     renameAgent: null,
@@ -32250,6 +32689,77 @@ function showsDshRow(dsh, app) {
   return dsh.kind === "app" && APP_OFFER.has(app?.phase) && sameVersion(app.version, dsh.verified);
 }
 
+// src/client/group-reads.js
+var clients = /* @__PURE__ */ new WeakMap();
+function groupReads(actions) {
+  if (clients.has(actions)) return clients.get(actions);
+  const pending = /* @__PURE__ */ new Map();
+  const closed = /* @__PURE__ */ new Map();
+  const latest = /* @__PURE__ */ new Map();
+  function read(key, cursor, fetch2) {
+    const current2 = pending.get(key);
+    if (current2) {
+      if (current2.cursor === cursor && !current2.next) return current2.task;
+      if (!current2.next) {
+        current2.next = current2.task.then(() => read(key, current2.latest, fetch2));
+      }
+      current2.latest = cursor;
+      return current2.next;
+    }
+    if (typeof cursor === "string" && latest.get(key)?.cursor === cursor) return Promise.resolve(latest.get(key).value);
+    const entry = { cursor };
+    entry.task = Promise.resolve().then(fetch2).catch(() => null).then((value) => {
+      if (typeof cursor === "string" && value != null) {
+        latest.set(key, { cursor, value });
+        if (latest.size > 16) latest.delete(latest.keys().next().value);
+      }
+      return value;
+    }).finally(() => pending.delete(key));
+    pending.set(key, entry);
+    return entry.task;
+  }
+  const client = {
+    read,
+    closed: (key) => closed.get(key),
+    settle(key, view) {
+      closed.set(key, view);
+      if (closed.size > 128) closed.delete(closed.keys().next().value);
+    }
+  };
+  clients.set(actions, client);
+  return client;
+}
+function createGroupRowsReader(call2, maxRanges) {
+  const rooms = /* @__PURE__ */ new Map();
+  async function flush(roomId, batch) {
+    rooms.delete(roomId);
+    clearTimeout(batch.timer);
+    const entries2 = batch.entries;
+    let result;
+    try {
+      result = await call2("group-rows", { roomId, ranges: entries2.map((entry) => entry.range) });
+    } catch {
+    }
+    const valid = Array.isArray(result) && result.length === entries2.length;
+    entries2.forEach((entry, index) => entry.resolve(valid ? result[index] : null));
+  }
+  return (roomId, from, to, anchor) => {
+    const limit = maxRanges();
+    const range = { from, ...to === void 0 ? {} : { to }, ...anchor === void 0 ? {} : { anchor } };
+    if (!Number.isSafeInteger(limit) || limit < 2) return call2("group-rows", { roomId, ...range }).catch(() => null);
+    let batch = rooms.get(roomId);
+    if (!batch) {
+      batch = { entries: [] };
+      rooms.set(roomId, batch);
+      batch.timer = setTimeout(() => void flush(roomId, batch), 8);
+    }
+    return new Promise((resolve2) => {
+      batch.entries.push({ range, resolve: resolve2 });
+      if (batch.entries.length >= limit) void flush(roomId, batch);
+    });
+  };
+}
+
 // src/client/polling.js
 var POLL_MAX_MS = 5e3;
 var VISIBLE_POLL_MS = 3e3;
@@ -32354,6 +32864,16 @@ function teamActions({ call: call2, after, partFor, roster, ui, live, cards, hel
     },
     closeInbox: () => {
       ui.set((state) => state.inbox ? { ...state, inbox: false, inboxTarget: null } : state);
+    },
+    openPersonalBoard: () => ui.set((state) => state.personalBoard === true && !state.inbox ? state : { ...state, ...clearShortcutsPatch(state), personalBoard: true, inbox: false, inboxTarget: null }),
+    closePersonalBoard: () => ui.set((state) => state.personalBoard ? { ...state, personalBoard: false } : state),
+    // A board belongs to a stable team identity even while its DSH Session opens or changes.
+    openInboxTaskBoard: (chatId) => {
+      const snapshot = roster.getSnapshot();
+      const room2 = snapshot.roomsById?.[chatId];
+      const bot = snapshot.byId?.[chatId];
+      const scope = room2 ? { kind: "room", id: room2.id } : bot ? { kind: "personal", id: bot.id } : void 0;
+      if (scope) ui.set((state) => ({ ...state, ...clearShortcutsPatch(state), inbox: false, inboxTarget: null, personalBoard: scope }));
     },
     setChatCovered: (covered) => ui.set((state) => Boolean(state.chatCovered) === Boolean(covered) ? state : { ...state, chatCovered: Boolean(covered) }),
     finishMessageJump: (jump) => {
@@ -32608,7 +33128,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live, cards, hel
     saveProvider: (body) => after(call2("provider-save", body)),
     removeProvider: (provider) => after(call2("provider-remove", { provider })),
     // After a failed turn: the Bot answers the user's last unanswered message, which is never sent again.
-    resume: (botId) => after(call2("resume", { botId })),
+    resume: (botId, sessionId, turn) => after(call2("resume", { botId, ...sessionId === void 0 ? {} : { sessionId }, ...turn === void 0 ? {} : { turn } })),
     // Escape hatch when continuous context overflow prevents auto-switching.
     newPart: (botId, sessionId) => after(call2("new-part", { botId, ...sessionId ? { sessionId } : {} })),
     folders: () => call2("folders"),
@@ -32661,6 +33181,15 @@ function teamActions({ call: call2, after, partFor, roster, ui, live, cards, hel
     stopRoomWork: (roomId) => after(call2("stop-room-work", { roomId })),
     goalDraft: (roomId, text) => after(call2("goal-draft", { roomId, text })),
     goalControl: (roomId, goalId, action, stopWork) => after(call2("goal-control", { roomId, goalId, action, ...stopWork ? { stopWork: true } : {} })),
+    goalReviewResolve: (roomId, goalId, reviewId, evidence) => after(call2("goal-control", {
+      roomId,
+      goalId,
+      action: "review-resolve",
+      reviewId,
+      decision: "allow-future",
+      confirmed: true,
+      ...evidence !== void 0 ? { evidence } : {}
+    })),
     // The group task board: the user's note is kept on the task and posted to the
     // group as a user message that calls its owner; cancelling is the panel's own.
     taskNote: (roomId, id, text) => after(call2("task-note", { roomId, id, text })),
@@ -32776,7 +33305,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live, cards, hel
     exchangeText: (id, a, b2) => call2("exchange-text", { id, ...a !== void 0 && b2 !== void 0 ? { a, b: b2 } : {} }).catch(() => void 0),
     fileText: (file) => call2("file-text", { file }).catch(() => void 0),
     roomProgress: (roomId) => call2("room-progress", { roomId }).catch(() => []),
-    groupRows: (roomId, from, to, anchor) => call2("group-rows", { roomId, from, ...to === void 0 ? {} : { to }, ...anchor === void 0 ? {} : { anchor } }).catch(() => null),
+    groupRows: createGroupRowsReader(call2, () => roster.getSnapshot().groupRowsBatchSize),
     groupRelayReplies: (sessionId, preview) => call2("group-relay-replies", { sessionId, preview }).catch(() => null),
     earlier: (sessionId, cursor) => call2("earlier", { sessionId, cursor: cursor ?? null }),
     // Hours come back in this browser's time zone, so days start at local midnight.
@@ -32820,6 +33349,31 @@ function teamActions({ call: call2, after, partFor, roster, ui, live, cards, hel
         const next = key === "first" && entry.first !== void 0 ? Math.min(entry.first, time) : time;
         if (entry[key] === next) return state;
         return setTurnClock(state, sessionId, { ...turns2, [turn]: { ...entry, [key]: next } });
+      });
+    },
+    noteTurnReview: (sessionId, turn) => {
+      if (sessionId === void 0 || !Number.isFinite(turn)) return;
+      turnClock.set((state) => {
+        const turns2 = state[sessionId] ?? {};
+        const entry = turns2[turn] ?? {};
+        return entry.internalReview === true ? state : setTurnClock(state, sessionId, { ...turns2, [turn]: { ...entry, internalReview: true } });
+      });
+    },
+    noteTurnVisible: (sessionId, turn) => {
+      if (sessionId === void 0 || !Number.isFinite(turn)) return;
+      turnClock.set((state) => {
+        const turns2 = state[sessionId] ?? {};
+        const entry = turns2[turn] ?? {};
+        return entry.visible === true ? state : setTurnClock(state, sessionId, { ...turns2, [turn]: { ...entry, visible: true } });
+      });
+    },
+    noteTurnTail: (sessionId, turn, delta) => {
+      if (sessionId === void 0 || !Number.isFinite(turn) || delta !== 1 && delta !== -1) return;
+      turnClock.set((state) => {
+        const turns2 = state[sessionId] ?? {};
+        const entry = turns2[turn] ?? {};
+        const tails = Math.max(0, (entry.tails ?? 0) + delta);
+        return entry.tails === tails ? state : setTurnClock(state, sessionId, { ...turns2, [turn]: { ...entry, tails } });
       });
     },
     noteTurnPeer: (sessionId, turn, peerId) => {
@@ -53133,7 +53687,7 @@ function chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, c
       return null;
   }
 }
-function ChatRows({ items, sessionId, roster, actions, useUi = NOOP_UI, clock: clock5 = false, openFile, onBtwDelete, renderUserAttachments, renderUserText, wrapBotReply }) {
+function ChatRows({ items, sessionId, roster, actions, useUi = NOOP_UI, clock: clock5 = false, turnAnchors = false, openFile, onBtwDelete, renderUserAttachments, renderUserText, wrapBotReply }) {
   const selfId = roster.byId[sessionId]?.id;
   const hasUi = typeof useUi === "function" && useUi !== NOOP_UI;
   const visit = useUi((state) => state?.visits?.[sessionId]);
@@ -53233,6 +53787,7 @@ function ChatRows({ items, sessionId, roster, actions, useUi = NOOP_UI, clock: c
   let before;
   let newShown = false;
   let prevBotRun = null;
+  let anchorSeq = 0;
   const seenKeys = /* @__PURE__ */ new Map();
   return rows2.flatMap((row) => {
     const baseKey = stableChatRowBaseKey(row);
@@ -53249,12 +53804,13 @@ function ChatRows({ items, sessionId, roster, actions, useUi = NOOP_UI, clock: c
     const showSpeaker = row.kind !== "bot" || pause || prevBotRun === null || (row.sessionId ?? null) !== prevBotRun.sessionId || row.turn !== void 0 && prevBotRun.turn !== void 0 && row.turn !== prevBotRun.turn;
     prevBotRun = row.kind === "bot" ? { sessionId: row.sessionId ?? null, turn: row.turn } : null;
     const shown = chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, claimedPostKeys, showSpeaker, openFile, onBtwDelete, renderUserAttachments, renderUserText, wrapBotReply, locale });
+    const anchored = turnAnchors ? (0, import_react39.createElement)("div", { key: `${key}:turn`, className: "dsb-turn-anchor", "data-chat-turn": ++anchorSeq }, shown) : shown;
     const showNew = clock5 && !newShown && unseenSince(visit, row.time);
     if (showNew) newShown = true;
     const out = [];
     if (showNew) out.push((0, import_react39.createElement)(NewDivider, { key: `${key}:new` }));
     if (pause) out.push((0, import_react39.createElement)("div", { key: `${key}:clock`, className: "bt-time-sep", role: "separator" }, clockLabel(row.time)));
-    out.push(shown);
+    out.push(anchored);
     return out;
   });
 }
@@ -63527,7 +64083,7 @@ function GroupSettingsForm({ room: room2, roster, actions, run: run2, onDeleted 
       (0, import_react60.createElement)(
         Row,
         { label: t("Notice"), hint: t("Every member reads it before speaking in this group."), stack: true },
-        (0, import_react60.createElement)(InlineText, { label: t("Group notice"), value: room2.notice, multiline: true, maxLength: 2e3, disabled: readOnly, placeholder: t("Shared instructions every member reads before speaking…"), onSave: (notice) => update({ notice }) })
+        (0, import_react60.createElement)(InlineText, { label: t("Group notice"), value: room2.notice, multiline: true, maxLength: 4e3, disabled: readOnly, placeholder: t("Shared instructions every member reads before speaking…"), onSave: (notice) => update({ notice }) })
       )
     ),
     (0, import_react60.createElement)(

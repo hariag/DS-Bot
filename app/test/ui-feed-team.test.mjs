@@ -529,6 +529,21 @@ test('createTeam pauses catch-up polling while hidden, caches sessionHook, prune
     team.actions.closeSettings()
   })
 
+  await t.test('the personal task board and inbox boards open from Inbox and close on desktop', () => {
+    team.actions.openInbox()
+    team.actions.openPersonalBoard()
+    assert.equal(team.hooks.useUi(s => s.inbox), false)
+    assert.equal(team.hooks.useUi(s => s.personalBoard), true)
+    team.actions.closePersonalBoard()
+    assert.equal(team.hooks.useUi(s => s.personalBoard), false)
+    team.actions.openInbox()
+    team.actions.openInboxTaskBoard('b1')
+    assert.equal(team.hooks.useUi(s => s.inbox), false)
+    assert.deepEqual(JSON.parse(JSON.stringify(team.hooks.useUi(s => s.personalBoard))), { kind: 'personal', id: 'b1' })
+    team.actions.closePersonalBoard()
+    assert.equal(team.hooks.useUi(s => s.personalBoard), false)
+  })
+
   // 6. Clean resumed hello does not trigger state pull; unresumed hello does; hidden window defers live pull until visible; lost > 2s surfaces reconnecting state.
   const pullsBeforeResumed = pullCount
   sandbox.__feedCb('hello', { revision: rosterValue.revision, feedSeq: 5, resumed: true })

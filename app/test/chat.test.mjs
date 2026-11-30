@@ -1470,6 +1470,7 @@ test('W4 part 3: group chat part rollover merges new part onto displayed history
     await tick()
     const treeAfter = inst.render()
     const rowsAfter = all(treeAfter, n => n.type === 'chat-rows')[0]
+    assert.equal(rowsAfter.props.turnAnchors, true, 'group chat transcript passes turnAnchors to MemoChatRows')
     assert.deepEqual(
       plain(rowsAfter.props.items.map(i => i.text)),
       ['part 0 earlier', 'part 0 message', 'part 1 message', 'part 1 message ten'],
