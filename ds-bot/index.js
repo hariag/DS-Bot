@@ -7,6 +7,8 @@ import * as diagnostics from './src/host/diagnostics.js'
 import * as branding from './src/host/branding.js'
 import * as telemetry from './src/host/telemetry.js'
 import * as store from './src/host/store.js'
+import * as boardService from './src/host/board-service.js'
+import * as legacyReview from './src/host/legacy-review-service.js'
 import * as contextRuntime from './src/host/context-runtime.js'
 import * as coordinationDb from './src/host/coordination-db.js'
 import * as dshAdapter from './src/host/dsh-adapter.js'
@@ -37,7 +39,7 @@ import * as tasks from './src/host/tasks.js'
 import * as approvals from './src/host/approvals.js'
 import * as extraFolders from './src/host/extra-folders.js'
 import * as resume from './src/host/resume.js'
-import { repairQuotaCards } from './src/host/repair-quota-cards.js'
+
 import * as memory from './src/host/memory.js'
 import * as parts from './src/host/parts.js'
 import * as botTasks from './src/host/bot-tasks.js'
@@ -99,7 +101,7 @@ export { name, inject } from './src/host/entry.js'
 // module sees `rt.coordDb` and the unified D1–D4 adapter; usage meters model requests
 // after every listener that rewrites them; privacy checks a call before tools do;
 // extraFolders answers an approval ahead of approvals, which would show it to the user.
-const MODULES = [diagnostics, branding, store, contextRuntime, coordinationDb, ledger, dshAdapter, models, providers, permissions, turns, steer, handoffs, requests, delivery, roster, folders, privacy, agents, prompt, timeContext, tools, issueReport, deepseekServices, chatIndex, groups, goals, agentCommands, tasks, approvals, extraFolders, resume, memory, parts, botTasks, changes, images, avatarLibrary, appearance, secrets, connectors, capabilities, plugins, learning, schedules, browser, browserPlugins, computer, inbox, chatgpt, usage, update, releaseNotes, dshUpdate, telemetry, thinking, mobile, sessionControls, feed, fonts, sessionFollow, jobs, workspacePanel, engineSettings, messageFeedback, phone, im, externalApi, channel, remote, officeSkills, goalSkills, maintenanceSkills, manualSkills, localAgents]
+const MODULES = [diagnostics, branding, store, boardService, legacyReview, contextRuntime, coordinationDb, ledger, dshAdapter, models, fanttecQuotaRetry, providers, userRedoSession, permissions, turns, steer, handoffs, requests, delivery, roster, folders, privacy, agents, prompt, timeContext, tools, issueReport, deepseekServices, chatIndex, groups, goals, agentCommands, tasks, approvals, extraFolders, resume, memory, parts, botTasks, changes, images, avatarLibrary, appearance, secrets, connectors, remoteChangeWatch, linearProjectWatch, repositorySync, capabilities, plugins, learning, schedules, roomScheduleDelivery, browser, browserPlugins, computer, inbox, chatgpt, usage, update, releaseNotes, dshUpdate, telemetry, thinking, mobile, sessionControls, feed, fonts, sessionFollow, jobs, workspacePanel, engineSettings, messageFeedback, phone, im, externalApi, channel, remote, officeSkills, goalSkills, maintenanceSkills, manualSkills, localAgents]
 
 export function apply(ctx, config = {}) {
   ctx.effect(() => installSocketTosGuard(), 'ds-bot: socket type of service')
@@ -126,6 +128,7 @@ export function createRuntime(ctx, config = {}, codeMode) {
       mainRole: config.mainRole ?? 'Chief of Staff',
     },
   }
+  inbox.prepare(rt)
   for (const module of MODULES) module.install(rt)
   if (codeMode !== undefined) installBotCodeMode(rt, codeMode)
   rt.installed = true

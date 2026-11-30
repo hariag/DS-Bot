@@ -1023,6 +1023,8 @@ export function install(rt) {
   // archived and stay readable.
   /** @type {Map<string, string>} */
   const chatOwners = new Map()
+  // A Session claimed by more than one Bot is never a private receipt origin.
+  const conflictingChatOwners = new Set()
   /** @type {Map<string, {botId:string, taskId:string, roomId?:string, preservePrefix?:boolean}>} */
   const taskOwners = new Map()
   /** @type {Map<string, string>} */
@@ -1079,6 +1081,7 @@ export function install(rt) {
     chatOwners.clear()
     taskOwners.clear()
     cacheAffinityRoots.clear()
+    conflictingChatOwners.clear()
     groupOwners.clear()
     roomOwners.clear()
     pastOwners.clear()
@@ -1100,7 +1103,7 @@ export function install(rt) {
       indexPast(bot.segments, { botId })
       const currentSid = chatOf(botId)
       if (sessionIdOf(currentSid) !== undefined) {
-        chatOwners.set(currentSid, botId)
+        indexChat(currentSid, botId)
         if (sessionIdOf(bot.cacheAffinitySessionId) === currentSid) {
           setCacheAffinity(currentSid, bot.cacheAffinityId)
         }

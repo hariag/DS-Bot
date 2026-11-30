@@ -49,6 +49,9 @@ function MemoryNotice({ shown }) {
 }
 
 export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSession, useActivity, useMemoryNews, useTurnClock, useUi, useLive, useWork, useBrowserHolds, useComputer, useStore, useConversationViews, selectView, actions, PendingLearning, dockOwnsForegroundApprovals = false }) {
+  const [boardOpen, setBoardOpen] = useState(false)
+  const [boardReview, setBoardReview] = useState(false)
+  useEffect(() => { setBoardOpen(false); setBoardReview(false) }, [sessionId])
   const roster = useRoster(value => value)
   const selectedView = useStore?.(state => state.view)
   const away = useConversationViews?.(views => views.some(view => view.id === selectedView && view.id !== 'chat')) === true

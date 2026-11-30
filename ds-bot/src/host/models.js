@@ -16,6 +16,8 @@ const ADAPTERS_SYNC_MS = 100
 const ACCOUNT_RECORD = 'deepseek-account-platform/default'
 const TRANSIENT_LLM_CODES = new Set(['TRANSPORT', 'TIMEOUT', 'STREAM_CLOSED', 'MALFORMED_RESPONSE'])
 const MALFORMED_RETRIES = 2
+const DEFAULT_MODEL_RESTORE_DELAYS_MS = [150, 400, 900]
+const isNestedHmrError = error => /HMR transactions cannot be nested/i.test(error?.message ?? String(error ?? ''))
 const SCHEDULED_REQUEST_RETRIES = 2
 // Fatal or deterministic failures that must never spin under `retryPolicy.mode === 'always'`.
 const NON_RETRYABLE_ALWAYS_CODES = new Set([

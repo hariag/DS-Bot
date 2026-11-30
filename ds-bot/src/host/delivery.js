@@ -5,7 +5,7 @@
 // (DSH D1 `appendNote` or SQLite `inbox(kind='note')` on 0.2.2-rc.5 fallback) — never via
 // in-memory `pendingSilent` buffers or `agent.inject()` while busy.
 import { randomUUID } from 'node:crypto'
-import { isDeepStrictEqual } from 'node:util'
+
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { HISTORY_TIMEOUT_MS, LONG_HEAD, MESSAGE_INLINE_MAX, READ_LINE_MAX, SOURCE_KIND, TEXT_KEPT, TEXT_SHOW_MAX } from './constants.js'
 import { headOf, textOf } from './text.js'
@@ -239,6 +239,13 @@ export function install(rt) {
     role,
     replyTo,
     roomId,
+    roomFromSeq,
+    reviewId,
+    reviewInspect,
+    reviewReceipt,
+    groupKickoff,
+    boardMention,
+    taskAction,
     audience,
     note,
     exchangeId = randomUUID(),
@@ -273,7 +280,7 @@ export function install(rt) {
     coordWorkId,
     coordThroughSeq,
     coordExactSeq,
-  }) {
+  }, { beforeAdmission, afterAdmission, onNotAdmitted, preparedMessage } = {}) {
     const from = rt.botOf(fromId)
     const to = rt.botOf(toId)
     if (to === undefined) throw Object.assign(new Error(`Unknown Bot ${toId}`), { delivered: false })
@@ -307,6 +314,8 @@ export function install(rt) {
       ...(reviewReceipt ? { reviewReceipt: true } : {}),
       ...(groupKickoff === true ? { groupKickoff: true } : {}),
       ...(boardMention === true ? { boardMention: true } : {}),
+      ...(taskAction && typeof taskAction.id === 'string' && Number.isSafeInteger(taskAction.taskRevision) && Number.isSafeInteger(taskAction.actionRevision)
+        ? { taskAction: { id: taskAction.id, taskRevision: taskAction.taskRevision, actionRevision: taskAction.actionRevision } } : {}),
       ...(audience === 'user' ? { audience } : {}),
       ...(deferred ? { deferred: true } : {}),
       ...(resumed ? { resumed: true } : {}),
@@ -337,7 +346,7 @@ export function install(rt) {
         }
       : undefined
     const renderedText = `${headerFor(role, fromName, room?.name, audience, note, deferred, { resumed, retried, resent, abandoned, abandonedReason, asker, workRef: resolvedWorkRef })}\n${text}`
-    const message = createUserMessage({
+    const message = preparedMessage ?? createUserMessage({
       content: [
         { type: 'text', text: renderedText },
         ...images.map(attachment => ({ type: 'image', attachment })),
@@ -345,6 +354,23 @@ export function install(rt) {
       ],
       source,
     })
+
+    let admittedAgent
+    if (beforeAdmission !== undefined) {
+      await rt.ensureCapabilities?.(targetSessionId)
+      admittedAgent = await resolveAgent(targetSessionId)
+      let returned
+      try {
+        returned = beforeAdmission(admittedAgent, message)
+      } catch (error) {
+        onNotAdmitted?.()
+        throw error
+      }
+      if (returned !== undefined && typeof returned.then === 'function') {
+        onNotAdmitted?.()
+        throw new Error('beforeAdmission must be synchronous')
+      }
+    }
 
     let enqueued = false
     try {
@@ -378,20 +404,22 @@ export function install(rt) {
           })
           enqueued = true
         } else {
-          await rt.ensureCapabilities?.(targetSessionId)
-          const agent = await resolveAgent(targetSessionId)
+          if (admittedAgent === undefined) await rt.ensureCapabilities?.(targetSessionId)
+          const agent = admittedAgent ?? await resolveAgent(targetSessionId)
           if (typeof agent.appendNote === 'function') {
             agent.appendNote(message, { idempotencyKey: idemKey })
+            afterAdmission?.(agent, message)
             await ctx.sessions.flush(agent.session)
             enqueued = true
           }
         }
       } else {
-        await rt.ensureCapabilities?.(targetSessionId)
-        const agent = await resolveAgent(targetSessionId)
+        if (admittedAgent === undefined) await rt.ensureCapabilities?.(targetSessionId)
+        const agent = admittedAgent ?? await resolveAgent(targetSessionId)
         if (steer) agent.steer(message, { idempotencyKey: idemKey })
         else agent.followup(message, { idempotencyKey: idemKey })
         enqueued = true
+        afterAdmission?.(agent, message)
         rt.notePendingDelivery?.(targetSessionId, { exchangeId, transferId: resolvedTransferId, role, work, replyTo, ...(taskId ? { taskId } : {}) })
         await ctx.sessions.flush(agent.session)
       }
@@ -489,9 +517,33 @@ export function install(rt) {
     return (state.exchanges ?? []).find(item => item?.id === id)
   }
 
+  const prepareBoardTaskMessage = ({ roomId, text, messageId, exchangeId, transferId, actionId, taskRevision, actionRevision }) => {
+    const room = rt.roomOf(roomId)
+    const source = {
+      kind: SOURCE_KIND,
+      form: 'relay',
+      role: 'request',
+      exchangeId,
+      ...(transferId ? { transferId } : {}),
+      idempotencyKey: exchangeId,
+      senderName: 'You',
+      ...(roomId ? { roomId } : {}),
+      ...(typeof actionId === 'string' && Number.isSafeInteger(taskRevision) && Number.isSafeInteger(actionRevision)
+        ? { taskAction: { id: actionId, taskRevision, actionRevision } } : {}),
+    }
+    const message = createUserMessage({
+      content: [{ type: 'text', text: `${headerFor('request', 'You', room?.name, undefined, 'task from Trello')}\n${text}` }],
+      source,
+    })
+    // DSH's message factory always assigns a fresh id; the board's durable
+    // admission and receipt are keyed by the id it prepares here.
+    return typeof messageId === 'string' && messageId ? Object.freeze({ ...message, id: messageId }) : message
+  }
+
   Object.assign(rt, {
     resolveAgent,
     deliver,
+    prepareBoardTaskMessage,
     dropBotLedgers,
     migrateLegacyExchanges,
     exchangeText,

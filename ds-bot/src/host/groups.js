@@ -33,6 +33,8 @@ import {
 } from './constants.js'
 import { searchGroupBook } from './group-search.js'
 import { parseBook } from './ledger.js'
+import { scheduleChangeId } from './room-schedule-delivery.js'
+import { chineseRolePrompt } from './prompt-language.mjs'
 import {
   addressedMembers,
   classifyBotGroupSpeech,
@@ -119,6 +121,9 @@ const removeCoalescedRoomMessages = (agent, roomId, rt) => {
   }
   return removed
 }
+// Kept for the fork's coalescing path; upstream's round code owns the current
+// call site, so reference it explicitly instead of leaving it dead.
+void removeCoalescedRoomMessages
 
 const goalNotice = (line) => {
   switch (line.event) {
@@ -208,6 +213,13 @@ export const referenceNote = references => (references?.length
 const ROOM_REPLY = 'Reply with your message for the group, no name prefix: in a discussion, one or two short messages. When you are asked to do something, call your first tool in the same step as your opening note — if you stop without a tool call, your turn ends and no work runs. The group does not wait for you and sees what you write while you work: say what you will do, write again only when something matters, and end with the result, never a promise to do it later. Reply [PASS] to stay silent when you have nothing new to add or the message is for someone else.'
 const ROOM_REPLY_COMPACT = 'Reply for the group (no name prefix; [PASS] to stay silent).'
 const ROOM_CALLS = 'Use delegate_work to assign tasks to group members; their results return to you automatically once finished. Plain "@Name" in your message text is display-only and never wakes or delegates to other members.'
+const roomReply = zh => zh
+  ? '直接回复群聊，无需署名。需要用工具时，同一步简述动作并调用首个工具。发现阻塞时写明缺项和处理人。普通讨论无待处理事项且无新增信息时用 [PASS] 静默。'
+  : ROOM_REPLY
+const roomReplyCompact = zh => zh ? '回复群聊（无需署名；无需发言请回 [PASS]）。' : ROOM_REPLY_COMPACT
+const roomCalls = zh => zh
+  ? '纯文本 @姓名 会立即唤醒成员。新证据、下一动作或待决事项确需对方处理时再点名。同次点名并行开始，有依赖按顺序交接。收到自己派出的结果后接续。仅普通提及请勿加 @。'
+  : ROOM_CALLS
 
 const slotLabel = (slot, self, zh) => {
   if (zh) {
@@ -2123,7 +2135,7 @@ export function install(rt) {
   // ---------------------------------------------------------------------------
   // Prompt building & round execution.
 
-  function roomPrompt(room, member, round, slot, finished = { results: [], quiet: [] }, sessionId) {
+  function roomPrompt(room, member, round, slot, finished = { results: [], quiet: [] }, sessionId, fromSeq) {
     const { results, quiet } = finished
     const zh = chineseRolePrompt(member.instructions)
     const peers = room.members.filter(id => id !== member.id).map(rt.botOf).filter(Boolean)
@@ -2248,7 +2260,7 @@ export function install(rt) {
     }
   }
 
-  function placeLines(round, slot) {
+  function placeLines(round, slot, zh) {
     const lines = []
     if (slot.ordered) {
       const order = round.slots.filter(other => other.ordered)
@@ -3275,6 +3287,12 @@ export function install(rt) {
     const callsNobody = post => post.member === true && openingSpeakers(room, post).length === 0
     const goalNudge = !hasUserPost && !open.some(post => !event(post) && !callsNobody(post)) && open.some(post => post.goal === 'nudge')
     const goalResume = open.some(post => post.goal === 'resume')
+    const nudgePost = open.find(post => post.goal === 'nudge')
+    const attempt = room.goal?.reviewAttempt
+    const review = nudgePost?.reviewId && rt.goalReviewAllowed?.(room, nudgePost.reviewId) === true
+      && admin?.id === attempt?.adminId ? attempt : undefined
+    // Never turn a stale inspection into an ordinary unrestricted nudge.
+    if (goalNudge && nudgePost?.reviewId && !review) return
 
     const round = {
       roomId: room.id,

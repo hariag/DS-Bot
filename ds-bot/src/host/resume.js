@@ -10,7 +10,25 @@ import { textOf } from './text.js'
 
 export const RESUME_DELAY_MS = 3000
 
-const readableEvidence = evidence => evidence.status === 'ok' || evidence.status === 'not_found'
+// A recovery view is advisory UI: a stalled or failed read must fall back to the
+// bounded unavailable shape instead of holding the board or throwing.
+export async function boundedRecoveryView(reading, timeoutMs = 150) {
+  if (!reading || typeof reading.then !== 'function') return { available: false, incomplete: true, items: [] }
+  let timer
+  try {
+    const value = await Promise.race([
+      reading,
+      new Promise(resolve => { timer = setTimeout(() => resolve(undefined), timeoutMs) }),
+    ])
+    return value ?? { available: false, incomplete: true, items: [] }
+  } catch {
+    return { available: false, incomplete: true, items: [] }
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+
 
 export const resumeText = record => [
   'DeepSeek Harness restarted while you were working on this, so your last turn stopped before it finished.',

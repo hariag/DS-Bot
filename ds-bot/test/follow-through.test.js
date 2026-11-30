@@ -137,6 +137,9 @@ const settle = async (check, ms = 3000) => {
   assert.ok(check(), 'condition not reached')
 }
 const text = message => message.content.map(block => block.text ?? '').join('\n')
+const notes = (home) => {
+  try { return JSON.parse(readFileSync(join(home, 'inflight.json'), 'utf8')) } catch { return { turns: {}, queued: {} } }
+}
 
 // The diagnostics log, once the plugin's background write of it landed.
 const readDiagnostics = async (home, wanted = () => true) => {

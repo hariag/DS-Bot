@@ -4,6 +4,8 @@ import { MarkdownText, writeClipboard } from './dsh-primitives.js'
 import { inkText } from './inks.js'
 import { linkMentions, normalizeFileLinks, mentionTarget, dayLabel, contentText, stripHeader, stripToolCallTags, isHiddenTurn, isRelayContext, relaysBefore, relayPart, commRunOf, toolName, toolArgs, reminderPrompts, elapsedLabel, clockLabel, messageClock } from './text.js'
 import { messageAnchor, sessionEventMessageId } from './message-jump.js'
+import { peerRole, relaySender } from '../shared/message-sender.js'
+import { announcesWork } from '../shared/work-claim.js'
 import { SmileIcon, ReplyIcon, DotsIcon, CheckIcon, DownloadIcon, CopyIcon, EyeIcon, HideIcon, GoalIcon, MemoryIcon } from './icons.js'
 import { detectSecrets, projectSecretsToSlice } from '../shared/secret-mask.js'
 import { ChangesCard } from './changes-card.js'
@@ -1363,6 +1365,7 @@ export function TriggerCell({ node, sessionId, openFile, useRoster, useSessions,
     row => h(EarlierUserAttachments, { row, sessionId }),
     [sessionId],
   )
+  const visibleReview = useTurnClock(state => state[sessionId]?.[turn]?.visible === true)
   const body = triggerBody()
   return unreadOpening && (!internalReview || visibleReview)
     ? h(Fragment, null, h('div', { className: 'bt-open-new' }, h(NewDivider), h('div', { className: 'bt-time-sep', role: 'separator' }, unreadOpening)), body)
