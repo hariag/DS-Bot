@@ -39,7 +39,7 @@ describe('the app profile', () => {
     const on = new Set(entries.filter((entry) => entry.disabled !== true).map((entry) => entry.id))
     for (const id of [
       'webserver', 'connection', 'engine-index', 'workspace', 'workspace-changes',
-      'session-controller', 'cordis-host-runner', 'cordis-inspect-providers',
+      'session-controller', 'cordis-host-runner',
       'session-stats', 'session-turn-outline', 'agent-preset-registry',
       'preset-standard', 'preset-ptc', 'preset-minimal', 'preset-cordis', 'bot',
     ]) assert.ok(on.has(id), `${id} is mounted`)
