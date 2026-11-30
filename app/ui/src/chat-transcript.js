@@ -394,6 +394,7 @@ function TurnRail({ scroller, revision, resetKey }) {
     if (!flow) { setItems(EMPTY_LIST); return }
     const grouped = new Map()
     for (const anchor of flow.querySelectorAll('[data-bt-chat-turn]')) {
+      if (!anchor.firstElementChild) continue
       const turn = Number(anchor.getAttribute('data-bt-chat-turn'))
       if (!Number.isInteger(turn) || turn < 0) continue
       const text = String(anchor.textContent ?? '').replace(/\s+/g, ' ').trim().slice(0, 240)
@@ -409,11 +410,11 @@ function TurnRail({ scroller, revision, resetKey }) {
     const element = scroller.current
     if (!element || typeof element.querySelectorAll !== 'function' || marks.length < 2) return undefined
     const update = () => {
-      const nodes = [...element.querySelectorAll('[data-bt-chat-turn]')]
+      const nodes = [...element.querySelectorAll('[data-bt-chat-turn]')].filter(node => node.firstElementChild)
       const anchor = element.getBoundingClientRect().top + 96
       let current = null
       for (const node of nodes) {
-        const box = (node.firstElementChild ?? node).getBoundingClientRect()
+        const box = node.firstElementChild.getBoundingClientRect()
         if (box.top > anchor) break
         current = Number(node.getAttribute('data-bt-chat-turn'))
       }
@@ -426,9 +427,9 @@ function TurnRail({ scroller, revision, resetKey }) {
   }, [scroller, marks.length])
   if (marks.length < 2) return null
   const jump = (item) => {
-    const target = scroller.current?.querySelector?.(`[data-bt-chat-turn="${item.turn}"]`)
+    const target = [...(scroller.current?.querySelectorAll?.(`[data-bt-chat-turn="${item.turn}"]`) ?? [])].find(node => node.firstElementChild)
     if (!target) return
-    ;(target.firstElementChild ?? target).scrollIntoView({ block: 'center', behavior: 'smooth' })
+    target.firstElementChild.scrollIntoView({ block: 'center', behavior: 'smooth' })
     setActive(item.turn)
   }
   return h('nav', { className: 'dsb-turn-rail', 'aria-label': t('Turn navigation') },
@@ -897,8 +898,8 @@ export const Transcript = memo(function Transcript({
     !viewingSubagent ? h(TurnRail, {
       scroller: scrollerRef,
       revision: isRoom
-        ? `${roomChat.view.items.length}:${roomChat.view.items.at(-1)?.time ?? 0}`
-        : `${dmChat.log.events?.length ?? 0}:${dmChat.log.writing ? 1 : 0}:${dmChat.reloadEpoch ?? 0}`,
+        ? `${roomChat.view.items.length}:${roomChat.view.items[0]?.time ?? 0}:${roomChat.view.items.at(-1)?.time ?? 0}:${roomChat.view.items.at(-1)?.text?.length ?? 0}`
+        : `${dmChat.log.events?.length ?? 0}:${dmChat.log.events?.at(-1)?.seq ?? 0}:${dmChat.log.writing ? 1 : 0}:${dmChat.reloadEpoch ?? 0}`,
       resetKey: viewedSessionId,
     }) : null,
     !following && !viewingSubagent ? h('button', {

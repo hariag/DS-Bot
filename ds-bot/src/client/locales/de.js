@@ -1,4 +1,5 @@
 // German (de) localization for DS Bot client and DSH settings namespaces.
+import { TASK_BOARD_DE } from './task-board-de.js'
 
 export const DE = {
   "Task board": "Aufgabenboard",
@@ -3326,6 +3327,14 @@ export const HOST_ERRORS_DE = [
   [/^A theme needs a name$/, "Ein Design braucht einen Namen"],
   [/^Theme (light|dark)\.(\w+) must be a #rrggbb color$/, "Die Designfarbe $1.$2 muss eine #rrggbb-Farbe sein"],
   [/^You can keep at most (\d+) themes of your own$/, "Du kannst höchstens $1 eigene Designs behalten"],
+  [/^A Bot or a group can have at most (\d+) extra folders$/, 'Ein Bot oder eine Gruppe kann höchstens $1 zusätzliche Arbeitsordner haben'],
+  [/^(.+) runs on a local agent, which keeps its own file permissions, so it has no extra folders$/, '$1 läuft auf einem lokalen Agent, der seine eigenen Dateiberechtigungen verwaltet und daher keine zusätzlichen Arbeitsordner hat'],
+  [/^(.+) works in extra folders, and a private Bot works in its own folder only\. Remove its extra folders first$/, '$1 arbeitet in zusätzlichen Arbeitsordnern, und ein privater Bot arbeitet nur in seinem eigenen Ordner. Entferne zuerst seine zusätzlichen Arbeitsordner'],
+  [/^The DeepSeek API key \((.+)\) is not set$/, 'Der DeepSeek-API-Schlüssel ($1) ist nicht festgelegt'],
+  [/^This DSH has no speech-to-text service \(voice input is not mounted\)$/, 'Dieser DSH hat keinen Speech-to-Text-Dienst (Spracheingabe ist nicht aktiviert)'],
+  [/^The speech provider is registering$/, 'Der Spracherkennungsanbieter wird gerade registriert'],
+  [/^This DSH has no credential store\.$/, 'Dieser DSH verfügt über keinen Zugangsdatenspeicher.'],
+  [/^DS Bot cannot tell the DeepSeek key from another server's: [\s\S]*$/, 'DS Bot kann den DeepSeek-Schlüssel nicht von dem eines anderen Servers unterscheiden; diese Dienste bleiben deaktiviert.'],
 ]
 
 export const DSH_DE = {
@@ -3971,7 +3980,7 @@ export const DSH_DE = {
 }
 
 // Local (AIOS) task-board and provider strings.
-Object.assign(DE, {
+Object.assign(DE, TASK_BOARD_DE, {
   "Retry upload": "Upload erneut versuchen",
   "Participants": "Teilnehmende",
   "Mention a teammate in a comment, or add one here.": "Erwähne ein Teammitglied in einem Kommentar oder füge es hier hinzu.",

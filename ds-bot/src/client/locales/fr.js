@@ -1,4 +1,5 @@
 // French (fr) localization for DS Bot client and DSH settings namespaces.
+import { TASK_BOARD_FR } from './task-board-fr.js'
 
 export const FR = {
   "Task board": "Tableau des tâches",
@@ -3291,6 +3292,14 @@ export const HOST_ERRORS_FR = [
   [/^A theme needs a name$/, "Un thème a besoin d'un nom"],
   [/^Theme (light|dark)\.(\w+) must be a #rrggbb color$/, "La couleur $1.$2 du thème doit être au format #rrggbb"],
   [/^You can keep at most (\d+) themes of your own$/, "Vous pouvez garder au plus $1 thèmes à vous"],
+  [/^A Bot or a group can have at most (\d+) extra folders$/, "Un Bot ou un groupe peut avoir au maximum $1 dossiers supplémentaires"],
+  [/^(.+) runs on a local agent, which keeps its own file permissions, so it has no extra folders$/, "$1 s’exécute sur un agent local, qui gère ses propres autorisations de fichiers, et n’a donc pas de dossiers supplémentaires"],
+  [/^(.+) works in extra folders, and a private Bot works in its own folder only\. Remove its extra folders first$/, "$1 utilise des dossiers supplémentaires, et un Bot privé ne travaille que dans son propre dossier. Retirez d’abord ses dossiers supplémentaires"],
+  [/^The DeepSeek API key \((.+)\) is not set$/, "La clé API DeepSeek ($1) n’est pas définie"],
+  [/^This DSH has no speech-to-text service \(voice input is not mounted\)$/, "Ce DSH ne dispose pas de service de reconnaissance vocale (l’entrée vocale n’est pas montée)"],
+  [/^The speech provider is registering$/, "Le fournisseur de reconnaissance vocale est en cours d’enregistrement"],
+  [/^This DSH has no credential store\.$/, "Ce DSH ne dispose pas de magasin d’identifiants."],
+  [/^DS Bot cannot tell the DeepSeek key from another server's: [\s\S]*$/, "DS Bot ne peut pas distinguer la clé DeepSeek de celle d’un autre serveur ; ces services restent désactivés."],
 ]
 
 export const DSH_FR = {
@@ -3936,7 +3945,7 @@ export const DSH_FR = {
 }
 
 // Local (AIOS) task-board and provider strings.
-Object.assign(FR, {
+Object.assign(FR, TASK_BOARD_FR, {
   "Retry upload": "Réessayer le téléversement",
   "Participants": "Participants",
   "Mention a teammate in a comment, or add one here.": "Mentionnez un coéquipier dans un commentaire ou ajoutez-le ici.",

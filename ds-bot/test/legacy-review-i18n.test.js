@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {test} from 'node:test'
+import '../src/client/locales/all.js'
 import {DICTIONARY} from '../src/client/i18n.js'
 test('all legacy review controls have simplified and traditional Chinese copy',()=>{
   const file=readFileSync(new URL('../src/client/task-board.js',import.meta.url),'utf8')

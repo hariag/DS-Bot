@@ -7,7 +7,7 @@ import { chromium } from 'playwright-core'
 
 const plugin = dirname(dirname(fileURLToPath(import.meta.url)))
 const { outputFiles } = await build({
-  stdin: { contents: "export { CONVERSATION_CSS } from './src/client/styles.js'", resolveDir: plugin },
+  stdin: { contents: "export { CONVERSATION_CSS } from './src/client/styles.js'\nexport { DSH_CONVERSATION_CSS } from './src/client/styles-dsh.js'", resolveDir: plugin },
   bundle: true, format: 'cjs', platform: 'browser', write: false, logLevel: 'silent', external: ['react'],
 })
 const loaded = { exports: {} }
@@ -27,6 +27,7 @@ try {
   </style><div data-conversation-scroll><div class="content">${messages}</div></div>
     <div class="host-slot"><nav aria-label="Turn navigation"><div class="host_marks"><button type="button">1</button><button type="button">2</button></div></nav></div>`)
   await page.addStyleTag({ content: loaded.exports.CONVERSATION_CSS })
+  await page.addStyleTag({ content: loaded.exports.DSH_CONVERSATION_CSS })
   const scroll = page.locator('[data-conversation-scroll]')
   assert.equal(await scroll.evaluate(el => getComputedStyle(el, '::-webkit-scrollbar').width), '5px', 'scrollbar is unchanged without the Bot layout flag')
   await page.locator('body').evaluate(el => { el.dataset.btLayout = 'bubble' })

@@ -1,4 +1,5 @@
 // Spanish (es) localization for DS Bot client and DSH settings namespaces.
+import { TASK_BOARD_ES } from './task-board-es.js'
 
 export const ES = {
   "Task board": "Tablero de tareas",
@@ -3326,6 +3327,14 @@ export const HOST_ERRORS_ES = [
   [/^A theme needs a name$/, "Un tema necesita un nombre"],
   [/^Theme (light|dark)\.(\w+) must be a #rrggbb color$/, "El color $1.$2 del tema debe ser #rrggbb"],
   [/^You can keep at most (\d+) themes of your own$/, "Puedes tener como máximo $1 temas propios"],
+  [/^A Bot or a group can have at most (\d+) extra folders$/, 'Un Bot o un grupo puede tener como máximo $1 carpetas adicionales'],
+  [/^(.+) runs on a local agent, which keeps its own file permissions, so it has no extra folders$/, '$1 se ejecuta en un agente local, que mantiene sus propios permisos de archivos, por lo que no tiene carpetas adicionales'],
+  [/^(.+) works in extra folders, and a private Bot works in its own folder only\. Remove its extra folders first$/, '$1 trabaja en carpetas adicionales, y un Bot privado solo trabaja en su propia carpeta. Quita primero sus carpetas adicionales'],
+  [/^The DeepSeek API key \((.+)\) is not set$/, 'La clave API de DeepSeek ($1) no está configurada'],
+  [/^This DSH has no speech-to-text service \(voice input is not mounted\)$/, 'Este DSH no tiene servicio de voz a texto (la entrada de voz no está activada)'],
+  [/^The speech provider is registering$/, 'El proveedor de voz se está registrando'],
+  [/^This DSH has no credential store\.$/, 'Este DSH no tiene almacén de credenciales.'],
+  [/^DS Bot cannot tell the DeepSeek key from another server's: [\s\S]*$/, 'DS Bot no puede distinguir la clave de DeepSeek de la de otro servidor; estos servicios permanecen desactivados.'],
 ]
 
 export const DSH_ES = {
@@ -3971,7 +3980,7 @@ export const DSH_ES = {
 }
 
 // Local (AIOS) task-board and provider strings.
-Object.assign(ES, {
+Object.assign(ES, TASK_BOARD_ES, {
   "Retry upload": "Reintentar carga",
   "Participants": "Participantes",
   "Mention a teammate in a comment, or add one here.": "Menciona a un compañero en un comentario o añádelo aquí.",

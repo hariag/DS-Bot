@@ -1,4 +1,5 @@
 // Korean (ko) localization for DS Bot client and DSH settings namespaces.
+import { TASK_BOARD_KO } from './task-board-ko.js'
 
 export const KO = {
   "Task board": "작업 보드",
@@ -3326,6 +3327,14 @@ export const HOST_ERRORS_KO = [
   [/^A theme needs a name$/, "테마에는 이름이 필요합니다"],
   [/^Theme (light|dark)\.(\w+) must be a #rrggbb color$/, "테마 $1.$2 은(는) #rrggbb 색상이어야 합니다"],
   [/^You can keep at most (\d+) themes of your own$/, "내 테마는 최대 $1개까지입니다"],
+  [/^A Bot or a group can have at most (\d+) extra folders$/, 'Bot 또는 그룹은 최대 $1개의 추가 폴더만 가질 수 있습니다'],
+  [/^(.+) runs on a local agent, which keeps its own file permissions, so it has no extra folders$/, '$1은(는) 로컬 Agent에서 실행되어 자체 파일 권한을 유지하므로 추가 폴더가 없습니다'],
+  [/^(.+) works in extra folders, and a private Bot works in its own folder only\. Remove its extra folders first$/, '$1에 추가 폴더가 있습니다. 비공개 Bot은 전용 폴더에서만 작업할 수 있으므로 먼저 추가 폴더를 제거하세요'],
+  [/^The DeepSeek API key \((.+)\) is not set$/, 'DeepSeek API 키($1)가 설정되지 않았습니다'],
+  [/^This DSH has no speech-to-text service \(voice input is not mounted\)$/, '이 DSH에는 음성 인식 서비스가 없습니다(음성 입력 플러그인이 연결되지 않음)'],
+  [/^The speech provider is registering$/, '음성 인식 제공자가 등록 중입니다'],
+  [/^This DSH has no credential store\.$/, '이 DSH에는 자격 증명 저장소가 없습니다.'],
+  [/^DS Bot cannot tell the DeepSeek key from another server's: [\s\S]*$/, 'DS Bot이 DeepSeek key와 다른 서버의 key를 구분할 수 없어 해당 서비스는 비활성화 상태로 유지됩니다.'],
 ]
 
 export const DSH_KO = {
@@ -3971,7 +3980,7 @@ export const DSH_KO = {
 }
 
 // Local (AIOS) task-board and provider strings.
-Object.assign(KO, {
+Object.assign(KO, TASK_BOARD_KO, {
   "Retry upload": "업로드 다시 시도",
   "Participants": "참여자",
   "Mention a teammate in a comment, or add one here.": "댓글에서 팀원을 멘션하거나 여기에서 추가하세요.",

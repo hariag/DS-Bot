@@ -355,16 +355,25 @@ test('MessageTools copy uses writeClipboard fallback and reports clipboard failu
   assert.equal(reported[0][1], 'copy')
 })
 
-test('ChatRows wraps non-divider rows with sequential data-chat-turn anchors when turnAnchors is true', () => {
+test('ChatRows wraps non-divider rows with sequential data-bt-chat-turn anchors when turnAnchors is true and skips empty rows', () => {
   const items = [
     { kind: 'divider', sessionId: 'b', time: 1 },
     { kind: 'user', text: 'Hi', time: 2 },
+    { kind: 'unknown-empty-row', time: 2.5 },
     { kind: 'bot', text: 'Hello', time: 3 },
   ]
   const plain = ChatRows({ items, sessionId: 'b', roster, actions: {} })
-  assert.equal(plain.filter(n => n.props?.['data-chat-turn'] !== undefined).length, 0)
+  assert.equal(plain.filter(n => n?.props?.['data-bt-chat-turn'] !== undefined).length, 0)
   const anchored = ChatRows({ items, sessionId: 'b', roster, actions: {}, turnAnchors: true })
-  const anchors = anchored.filter(n => n.props?.['data-chat-turn'] !== undefined)
-  assert.deepEqual(Array.from(anchors, a => a.props['data-chat-turn']), [1, 2])
+  const anchors = anchored.filter(n => n?.props?.['data-bt-chat-turn'] !== undefined)
+  assert.deepEqual(Array.from(anchors, a => a.props['data-bt-chat-turn']), [1, 2])
   assert.equal(anchors[0].props.className, 'dsb-turn-anchor')
+})
+
+test('CONVERSATION_CSS and DSH_CONVERSATION_CSS do not hide DSH turn navigation marks', async () => {
+  const { CONVERSATION_CSS } = await import('../src/client/styles.js')
+  const { DSH_CONVERSATION_CSS } = await import('../src/client/styles-dsh.js')
+  for (const [name, css] of [['CONVERSATION_CSS', CONVERSATION_CSS], ['DSH_CONVERSATION_CSS', DSH_CONVERSATION_CSS]]) {
+    assert.doesNotMatch(css, /_marks[^}]*display\s*:\s*none/i, `${name} must not hide DSH turn navigation marks`)
+  }
 })

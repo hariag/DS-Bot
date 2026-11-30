@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
-import { readdirSync, readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { DICTIONARY, LANGUAGES, dateLocale, ensureLocale, hostText, installLocale, isLocaleLoaded, language, loadAllLocales, t } from '../src/client/i18n.js'
 import * as i18nMod from '../src/client/i18n.js'
+import { HOST_ERRORS } from '../src/client/locales/zh.js'
 import { DSH_JA, HOST_ERRORS_JA } from '../src/client/locales/ja.js'
 import { DSH_KO, HOST_ERRORS_KO } from '../src/client/locales/ko.js'
 import { DSH_ES, HOST_ERRORS_ES } from '../src/client/locales/es.js'
@@ -161,15 +162,20 @@ test('every literal the client translates has an entry in all supported locales'
   const dir = new URL('../src/client/', import.meta.url)
   const missing = []
   const locales = ['zh', 'zh-TW', 'ja', 'ko', 'es', 'fr', 'de']
-  for (const name of readdirSync(dir).filter(file => file.endsWith('.js'))) {
-    const text = readFileSync(new URL(name, dir), 'utf8')
+  const scanUrl = (url, label) => {
+    const text = readFileSync(url, 'utf8')
     for (const match of text.matchAll(/\bt\(\s*(['"])((?:\\.|(?!\1).)*)\1/g)) {
       const key = match[2].replace(/\\'/g, "'")
       for (const loc of locales) {
-        if (!Object.hasOwn(DICTIONARY[loc] ?? {}, key)) missing.push(`${loc}:${name}: ${key}`)
+        if (!Object.hasOwn(DICTIONARY[loc] ?? {}, key)) missing.push(`${loc}:${label}: ${key}`)
       }
     }
   }
+  for (const name of readdirSync(dir).filter(file => file.endsWith('.js'))) {
+    scanUrl(new URL(name, dir), name)
+  }
+  const transcriptUrl = new URL('../../app/ui/src/chat-transcript.js', import.meta.url)
+  if (existsSync(transcriptUrl)) scanUrl(transcriptUrl, 'app/ui/src/chat-transcript.js')
   assert.deepEqual(missing, [])
 })
 
@@ -245,6 +251,9 @@ test('HOST_ERRORS and DSH_LOCALE_PACKS stay aligned across all locales', () => {
   }
   const base = HOST_ERRORS_JA
   assert.ok(Array.isArray(base) && base.length > 0)
+  const zhRegexes = HOST_ERRORS.map(([re]) => `${re.flags}:${re.source}`).sort()
+  const jaRegexes = base.map(([re]) => `${re.flags}:${re.source}`).sort()
+  assert.deepEqual(jaRegexes, zhRegexes, 'HOST_ERRORS_JA must cover the exact same host error regexes as HOST_ERRORS')
   const groupCount = re => new RegExp(`${re.source}|`).exec('').length - 1
   for (const [loc, table] of Object.entries(hostTables)) {
     assert.equal(table.length, base.length, `HOST_ERRORS length mismatch for ${loc}`)

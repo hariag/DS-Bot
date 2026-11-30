@@ -1482,3 +1482,83 @@ test('W4 part 3: group chat part rollover merges new part onto displayed history
     sandbox.IntersectionObserver = origIO
   }
 })
+
+test('Transcript TurnRail indexes non-empty DM and group anchors, ignores empty wrappers, and scrolls visible child on click', async () => {
+  const { tree, emit, pushFrame, unmount } = view({ enterToSend: true })
+  try {
+    // 1. Render TurnRail in DM mode with a real flow/anchor DOM stand-in.
+    const scrolled = []
+    const makeAnchor = (turn, text, top, hasChild = true) => {
+      const child = hasChild ? {
+        getBoundingClientRect: () => ({ top }),
+        scrollIntoView: (opts) => scrolled.push({ turn, opts }),
+      } : null
+      return {
+        getAttribute: attr => (attr === 'data-bt-chat-turn' ? String(turn) : null),
+        firstElementChild: child,
+        textContent: text,
+      }
+    }
+    const anchors = [
+      makeAnchor(1, '', 50, false), // empty wrapper (e.g. hidden tool call) must be ignored
+      makeAnchor(1, 'First prompt', 120, true),
+      makeAnchor(1, 'First reply', 180, true),
+      makeAnchor(2, 'Second prompt', 320, true),
+    ]
+    const flowEl = {
+      querySelectorAll: sel => (sel === '[data-bt-chat-turn]' ? anchors : []),
+    }
+    const scrollerEl = {
+      style: {},
+      scrollHeight: 1200,
+      clientHeight: 600,
+      scrollTop: 400,
+      getBoundingClientRect: () => ({ top: 0 }),
+      querySelector: sel => (sel.includes('data-bt-flow') ? flowEl : null),
+      querySelectorAll: (sel) => {
+        if (sel === '[data-bt-chat-turn]') return anchors
+        const m = /^\[data-bt-chat-turn="(\d+)"\]$/.exec(sel)
+        if (m) return anchors.filter(a => a.getAttribute('data-bt-chat-turn') === m[1])
+        return []
+      },
+      addEventListener() {},
+      removeEventListener() {},
+    }
+
+    await tick()
+    const firstTree = tree()
+    const scrollDiv = all(firstTree, n => n.props?.className === 'dsb-scroll')[0]
+    scrollDiv.props.ref.current = scrollerEl
+
+    // Emit an SSE frame so `dmChat.log.events` changes `revision` and `TurnRail`'s effect re-runs.
+    pushFrame({
+      type: 'snapshot',
+      header: { id: 'b1', cwd: '/repo' },
+      cursor: 4,
+      hasMore: false,
+      records: [
+        { type: 'event', event: { type: 'user/message', seq: 1, time: 100, data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'First prompt' }] } } },
+        { type: 'event', event: { type: 'turn/start', seq: 2, time: 101, data: { turn: 1 } } },
+        { type: 'event', event: { type: 'user/message', seq: 3, time: 200, data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Second prompt' }] } } },
+        { type: 'event', event: { type: 'turn/start', seq: 4, time: 201, data: { turn: 2 } } },
+      ],
+    })
+    await tick()
+    await tick()
+    emit('dm', { id: 'b1' })
+    tree()
+    const afterTree = tree()
+    const rail = all(afterTree, n => n.props?.className === 'dsb-turn-rail')[0]
+    assert.ok(rail, 'TurnRail must mount when >= 2 non-empty turns are present')
+    const marks = all(rail, n => n.props?.className === 'dsb-turn-mark')
+    assert.equal(marks.map(m => m.props['data-turn']).join(','), '1,2')
+    marks[0].props.onMouseEnter()
+    const previewTree = tree()
+    const previewStrong = all(previewTree, n => n.props?.className === 'dsb-turn-preview')[0]?.props?.children?.[0]
+    assert.equal(previewStrong?.props?.children?.[0], 'First prompt', 'empty turn=1 wrapper must not swallow prompt text')
+    marks[0].props.onClick()
+    assert.deepEqual(plain(scrolled), [{ turn: 1, opts: { block: 'center', behavior: 'smooth' } }], 'click must scroll the first visible element for turn 1')
+  } finally {
+    unmount()
+  }
+})

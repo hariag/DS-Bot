@@ -2586,3 +2586,44 @@ test('useSessionFollow flushes buffered stream frames via fallback timer while h
     sandbox.document.removeEventListener = prevDocRemove
   }
 })
+
+test('SessionTranscript wraps DM and classic turn rows in data-bt-chat-turn anchors even with dividers', () => {
+  const snapshot = {
+    type: 'snapshot',
+    header: { id: 'b1', cwd: '/repo' },
+    cursor: 8,
+    hasMore: false,
+    records: [
+      { type: 'event', event: { type: 'user/message', seq: 1, time: 1_700_000_000_000, data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Turn one prompt' }] } } },
+      { type: 'event', event: { type: 'turn/start', seq: 2, time: 1_700_000_001_000, data: { turn: 1 } } },
+      { type: 'event', event: { type: 'assistant/message', seq: 3, time: 1_700_000_002_000, data: { turn: 1, step: 1, message: { content: [{ type: 'text', text: 'Turn one reply' }] } } } },
+      { type: 'event', event: { type: 'turn/end', seq: 4, time: 1_700_000_003_000, data: { turn: 1, reason: { kind: 'done' } } } },
+      { type: 'event', event: { type: 'user/message', seq: 5, time: 1_700_000_010_000, data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Turn two prompt' }] } } },
+      { type: 'event', event: { type: 'turn/start', seq: 6, time: 1_700_000_011_000, data: { turn: 2 } } },
+      { type: 'event', event: { type: 'assistant/message', seq: 7, time: 1_700_000_012_000, data: { turn: 2, step: 1, message: { content: [{ type: 'text', text: 'Turn two reply' }] } } } },
+      { type: 'event', event: { type: 'turn/end', seq: 8, time: 1_700_000_013_000, data: { turn: 2, reason: { kind: 'done' } } } },
+    ],
+  }
+  const { log } = applyFrame(emptyLog(), snapshot)
+  const baseProps = {
+    log,
+    sessionId: 'b1',
+    bot: { id: 'b1', name: 'Bot' },
+    roster: { bots: [{ id: 'b1', name: 'Bot' }], rooms: [], byId: { b1: { id: 'b1', name: 'Bot' } }, roomsById: {}, prefs: {} },
+    actions: {},
+  }
+  for (const classic of [false, true]) {
+    const inst = mount(SessionTranscript, { ...baseProps, classic })
+    try {
+      const tree = inst.render()
+      const anchors = all(tree, n => n.props?.className === 'dsb-turn-anchor')
+      assert.equal(
+        anchors.map(n => n.props['data-bt-chat-turn']).join(','),
+        '1,1,2,2',
+        `SessionTranscript (classic=${classic}) must preserve data-bt-chat-turn anchors for both divider and non-divider rows`,
+      )
+    } finally {
+      inst.unmount()
+    }
+  }
+})

@@ -1,4 +1,5 @@
 // Japanese (ja) localization for DS Bot client and DSH settings namespaces.
+import { TASK_BOARD_JA } from './task-board-ja.js'
 
 export const JA = {
   "Task board": "タスクボード",
@@ -3291,6 +3292,14 @@ export const HOST_ERRORS_JA = [
   [/^A theme needs a name$/, "テーマには名前が必要です"],
   [/^Theme (light|dark)\.(\w+) must be a #rrggbb color$/, "テーマ $1.$2 は #rrggbb 形式の色にしてください"],
   [/^You can keep at most (\d+) themes of your own$/, "自分のテーマは最大 $1 個までです"],
+  [/^A Bot or a group can have at most (\d+) extra folders$/, "1 つの Bot またはグループに設定できる追加フォルダは最大 $1 個です"],
+  [/^(.+) runs on a local agent, which keeps its own file permissions, so it has no extra folders$/, "$1 はローカル Agent 上で動作しており、ファイル権限を自身で管理するため、追加フォルダはありません"],
+  [/^(.+) works in extra folders, and a private Bot works in its own folder only\. Remove its extra folders first$/, "$1 には追加フォルダがあります。プライベート Bot は専用のフォルダ内でのみ作業できるため、先に追加フォルダを削除してください"],
+  [/^The DeepSeek API key \((.+)\) is not set$/, "DeepSeek API キー（$1）が設定されていません"],
+  [/^This DSH has no speech-to-text service \(voice input is not mounted\)$/, "この DSH には音声入力サービスがありません（音声入力はマウントされていません）"],
+  [/^The speech provider is registering$/, "音声認識プロバイダーを登録中です"],
+  [/^This DSH has no credential store\.$/, "この DSH には認証情報ストアがありません"],
+  [/^DS Bot cannot tell the DeepSeek key from another server's: [\s\S]*$/, "DS Bot は DeepSeek キーと他のサーバーのキーを区別できないため、これらのサービスはオフのままにします。"],
 ]
 
 export const DSH_JA = {
@@ -3936,7 +3945,7 @@ export const DSH_JA = {
 }
 
 // Local (AIOS) task-board and provider strings.
-Object.assign(JA, {
+Object.assign(JA, TASK_BOARD_JA, {
   "Retry upload": "アップロードを再試行",
   "Participants": "参加者",
   "Mention a teammate in a comment, or add one here.": "コメントでチームメイトに @ するか、ここで追加してください。",

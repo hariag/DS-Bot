@@ -1339,11 +1339,11 @@ function renderTranscriptRows({
       : node
 
     const showNew = firstUnreadKey !== null && row.key === firstUnreadKey
-    if (!pause && !showNew) return [node]
+    if (!pause && !showNew) return [anchored]
     const out = []
     if (showNew) out.push(h(NewDivider, { key: `${row.key}:new` }))
     if (pause) out.push(h('div', { key: `${row.key}:clock`, className: 'bt-time-sep', role: 'separator' }, clockLabel(row.time)))
-    out.push(node)
+    out.push(anchored)
     return out
   })
 }
