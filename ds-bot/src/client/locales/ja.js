@@ -3942,5 +3942,8 @@ Object.assign(JA, {
   "Mention a teammate in a comment, or add one here.": "コメントでチームメイトに @ するか、ここで追加してください。",
   "Add a participant": "参加者を追加",
   "{provider} did not accept the current API key.": "{provider} は現在の API キーを受け付けませんでした。",
-  "{provider} did not accept the current API key ({status}).": "{provider} は現在の API キーを受け付けませんでした（{status}）。"
+  "{provider} did not accept the current API key ({status}).": "{provider} は現在の API キーを受け付けませんでした（{status}）。",
+  "Turn navigation": "ターン移動",
+  "Jump to turn {turn}": "ターン {turn} へ移動",
+  "Turn {turn}": "ターン {turn}"
 })

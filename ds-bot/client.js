@@ -8252,7 +8252,10 @@ var init_ja = __esm({
       "Mention a teammate in a comment, or add one here.": "コメントでチームメイトに @ するか、ここで追加してください。",
       "Add a participant": "参加者を追加",
       "{provider} did not accept the current API key.": "{provider} は現在の API キーを受け付けませんでした。",
-      "{provider} did not accept the current API key ({status}).": "{provider} は現在の API キーを受け付けませんでした（{status}）。"
+      "{provider} did not accept the current API key ({status}).": "{provider} は現在の API キーを受け付けませんでした（{status}）。",
+      "Turn navigation": "ターン移動",
+      "Jump to turn {turn}": "ターン {turn} へ移動",
+      "Turn {turn}": "ターン {turn}"
     });
   }
 });
@@ -12249,7 +12252,10 @@ var init_ko = __esm({
       "Mention a teammate in a comment, or add one here.": "댓글에서 팀원을 멘션하거나 여기에서 추가하세요.",
       "Add a participant": "참여자 추가",
       "{provider} did not accept the current API key.": "{provider}이(가) 현재 API 키를 거부했습니다.",
-      "{provider} did not accept the current API key ({status}).": "{provider}이(가) 현재 API 키를 거부했습니다({status})."
+      "{provider} did not accept the current API key ({status}).": "{provider}이(가) 현재 API 키를 거부했습니다({status}).",
+      "Turn navigation": "턴 탐색",
+      "Jump to turn {turn}": "턴 {turn}(으)로 이동",
+      "Turn {turn}": "턴 {turn}"
     });
   }
 });
@@ -16246,7 +16252,10 @@ var init_es = __esm({
       "Mention a teammate in a comment, or add one here.": "Menciona a un compañero en un comentario o añádelo aquí.",
       "Add a participant": "Añadir participante",
       "{provider} did not accept the current API key.": "{provider} no aceptó la clave de API actual.",
-      "{provider} did not accept the current API key ({status}).": "{provider} no aceptó la clave de API actual ({status})."
+      "{provider} did not accept the current API key ({status}).": "{provider} no aceptó la clave de API actual ({status}).",
+      "Turn navigation": "Navegación de turnos",
+      "Jump to turn {turn}": "Ir al turno {turn}",
+      "Turn {turn}": "Turno {turn}"
     });
   }
 });
@@ -20198,7 +20207,10 @@ var init_fr = __esm({
       "Mention a teammate in a comment, or add one here.": "Mentionnez un coéquipier dans un commentaire ou ajoutez-le ici.",
       "Add a participant": "Ajouter un participant",
       "{provider} did not accept the current API key.": "{provider} n'a pas accepté la clé API actuelle.",
-      "{provider} did not accept the current API key ({status}).": "{provider} n'a pas accepté la clé API actuelle ({status})."
+      "{provider} did not accept the current API key ({status}).": "{provider} n'a pas accepté la clé API actuelle ({status}).",
+      "Turn navigation": "Navigation des tours",
+      "Jump to turn {turn}": "Aller au tour {turn}",
+      "Turn {turn}": "Tour {turn}"
     });
   }
 });
@@ -24195,7 +24207,10 @@ var init_de = __esm({
       "Mention a teammate in a comment, or add one here.": "Erwähne ein Teammitglied in einem Kommentar oder füge es hier hinzu.",
       "Add a participant": "Teilnehmende hinzufügen",
       "{provider} did not accept the current API key.": "{provider} akzeptierte den aktuellen API-Schlüssel nicht.",
-      "{provider} did not accept the current API key ({status}).": "{provider} akzeptierte den aktuellen API-Schlüssel nicht ({status})."
+      "{provider} did not accept the current API key ({status}).": "{provider} akzeptierte den aktuellen API-Schlüssel nicht ({status}).",
+      "Turn navigation": "Zugnavigation",
+      "Jump to turn {turn}": "Zu Zug {turn} springen",
+      "Turn {turn}": "Zug {turn}"
     });
   }
 });
@@ -33181,6 +33196,8 @@ function teamActions({ call: call2, after, partFor, roster, ui, live, cards, hel
     stopRoomWork: (roomId) => after(call2("stop-room-work", { roomId })),
     goalDraft: (roomId, text) => after(call2("goal-draft", { roomId, text })),
     goalControl: (roomId, goalId, action, stopWork) => after(call2("goal-control", { roomId, goalId, action, ...stopWork ? { stopWork: true } : {} })),
+    refreshTeam: () => after(Promise.resolve()),
+    currentRoomGoal: (roomId) => roster.getSnapshot().roomsById?.[roomId]?.goal,
     goalReviewResolve: (roomId, goalId, reviewId, evidence) => after(call2("goal-control", {
       roomId,
       goalId,
@@ -53804,7 +53821,7 @@ function ChatRows({ items, sessionId, roster, actions, useUi = NOOP_UI, clock: c
     const showSpeaker = row.kind !== "bot" || pause || prevBotRun === null || (row.sessionId ?? null) !== prevBotRun.sessionId || row.turn !== void 0 && prevBotRun.turn !== void 0 && row.turn !== prevBotRun.turn;
     prevBotRun = row.kind === "bot" ? { sessionId: row.sessionId ?? null, turn: row.turn } : null;
     const shown = chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, claimedPostKeys, showSpeaker, openFile, onBtwDelete, renderUserAttachments, renderUserText, wrapBotReply, locale });
-    const anchored = turnAnchors ? (0, import_react39.createElement)("div", { key: `${key}:turn`, className: "dsb-turn-anchor", "data-chat-turn": ++anchorSeq }, shown) : shown;
+    const anchored = turnAnchors ? (0, import_react39.createElement)("div", { key: `${key}:turn`, className: "dsb-turn-anchor", "data-bt-chat-turn": ++anchorSeq }, shown) : shown;
     const showNew = clock5 && !newShown && unseenSince(visit, row.time);
     if (showNew) newShown = true;
     const out = [];

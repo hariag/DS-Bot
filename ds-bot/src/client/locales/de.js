@@ -3977,5 +3977,8 @@ Object.assign(DE, {
   "Mention a teammate in a comment, or add one here.": "Erwähne ein Teammitglied in einem Kommentar oder füge es hier hinzu.",
   "Add a participant": "Teilnehmende hinzufügen",
   "{provider} did not accept the current API key.": "{provider} akzeptierte den aktuellen API-Schlüssel nicht.",
-  "{provider} did not accept the current API key ({status}).": "{provider} akzeptierte den aktuellen API-Schlüssel nicht ({status})."
+  "{provider} did not accept the current API key ({status}).": "{provider} akzeptierte den aktuellen API-Schlüssel nicht ({status}).",
+  "Turn navigation": "Zugnavigation",
+  "Jump to turn {turn}": "Zu Zug {turn} springen",
+  "Turn {turn}": "Zug {turn}"
 })

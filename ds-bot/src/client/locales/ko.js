@@ -3977,5 +3977,8 @@ Object.assign(KO, {
   "Mention a teammate in a comment, or add one here.": "댓글에서 팀원을 멘션하거나 여기에서 추가하세요.",
   "Add a participant": "참여자 추가",
   "{provider} did not accept the current API key.": "{provider}이(가) 현재 API 키를 거부했습니다.",
-  "{provider} did not accept the current API key ({status}).": "{provider}이(가) 현재 API 키를 거부했습니다({status})."
+  "{provider} did not accept the current API key ({status}).": "{provider}이(가) 현재 API 키를 거부했습니다({status}).",
+  "Turn navigation": "턴 탐색",
+  "Jump to turn {turn}": "턴 {turn}(으)로 이동",
+  "Turn {turn}": "턴 {turn}"
 })

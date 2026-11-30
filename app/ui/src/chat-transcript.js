@@ -390,11 +390,11 @@ function TurnRail({ scroller, revision, resetKey }) {
   useLayoutEffect(() => {
     const element = scroller.current
     if (!element || typeof element.querySelector !== 'function') { setItems(EMPTY_LIST); return }
-    const flow = element.querySelector('[data-bt-flow], [data-chat-flow]')
+    const flow = element.querySelector('[data-bt-flow]')
     if (!flow) { setItems(EMPTY_LIST); return }
     const grouped = new Map()
-    for (const anchor of flow.querySelectorAll('[data-chat-turn]')) {
-      const turn = Number(anchor.getAttribute('data-chat-turn'))
+    for (const anchor of flow.querySelectorAll('[data-bt-chat-turn]')) {
+      const turn = Number(anchor.getAttribute('data-bt-chat-turn'))
       if (!Number.isInteger(turn) || turn < 0) continue
       const text = String(anchor.textContent ?? '').replace(/\s+/g, ' ').trim().slice(0, 240)
       const item = grouped.get(turn) ?? { turn, prompt: '', response: '' }
@@ -409,15 +409,15 @@ function TurnRail({ scroller, revision, resetKey }) {
     const element = scroller.current
     if (!element || typeof element.querySelectorAll !== 'function' || marks.length < 2) return undefined
     const update = () => {
-      const nodes = [...element.querySelectorAll('[data-chat-turn]')]
+      const nodes = [...element.querySelectorAll('[data-bt-chat-turn]')]
       const anchor = element.getBoundingClientRect().top + 96
       let current = null
       for (const node of nodes) {
         const box = (node.firstElementChild ?? node).getBoundingClientRect()
         if (box.top > anchor) break
-        current = Number(node.getAttribute('data-chat-turn'))
+        current = Number(node.getAttribute('data-bt-chat-turn'))
       }
-      if (!Number.isInteger(current) && nodes.length) current = Number(nodes[0].getAttribute('data-chat-turn'))
+      if (!Number.isInteger(current) && nodes.length) current = Number(nodes[0].getAttribute('data-bt-chat-turn'))
       setActive(Number.isInteger(current) ? current : null)
     }
     update()
@@ -426,7 +426,7 @@ function TurnRail({ scroller, revision, resetKey }) {
   }, [scroller, marks.length])
   if (marks.length < 2) return null
   const jump = (item) => {
-    const target = scroller.current?.querySelector?.(`[data-chat-turn="${item.turn}"]`)
+    const target = scroller.current?.querySelector?.(`[data-bt-chat-turn="${item.turn}"]`)
     if (!target) return
     ;(target.firstElementChild ?? target).scrollIntoView({ block: 'center', behavior: 'smooth' })
     setActive(item.turn)

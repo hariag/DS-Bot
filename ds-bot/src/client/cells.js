@@ -1315,7 +1315,7 @@ export function ChatRows({ items, sessionId, roster, actions, useUi = NOOP_UI, c
     prevBotRun = row.kind === 'bot' ? { sessionId: row.sessionId ?? null, turn: row.turn } : null
     const shown = chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, claimedPostKeys, showSpeaker, openFile, onBtwDelete, renderUserAttachments, renderUserText, wrapBotReply, locale })
     const anchored = turnAnchors
-      ? h('div', { key: `${key}:turn`, className: 'dsb-turn-anchor', 'data-chat-turn': ++anchorSeq }, shown)
+      ? h('div', { key: `${key}:turn`, className: 'dsb-turn-anchor', 'data-bt-chat-turn': ++anchorSeq }, shown)
       : shown
     const showNew = clock && !newShown && unseenSince(visit, row.time)
     if (showNew) newShown = true

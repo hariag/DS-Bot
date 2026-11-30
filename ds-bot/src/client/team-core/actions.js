@@ -392,6 +392,8 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     stopRoomWork: roomId => after(call('stop-room-work', { roomId })),
     goalDraft: (roomId, text) => after(call('goal-draft', { roomId, text })),
     goalControl: (roomId, goalId, action, stopWork) => after(call('goal-control', { roomId, goalId, action, ...(stopWork ? { stopWork: true } : {}) })),
+    refreshTeam: () => after(Promise.resolve()),
+    currentRoomGoal: roomId => roster.getSnapshot().roomsById?.[roomId]?.goal,
     goalReviewResolve: (roomId, goalId, reviewId, evidence) => after(call('goal-control', {
       roomId,
       goalId,
