@@ -1349,6 +1349,22 @@ export function install(rt) {
     }
   }
 
+  // Stops every bot-handoff task bound to a coordination work. Cancelling the work
+  // must settle the task record too, or the Bot's task list keeps a `running` entry
+  // forever (orphaned handoff after the work was stopped or rebound).
+  async function stopTasksForWork(botId, workId, reason = 'work stopped') {
+    if (typeof botId !== 'string' || botId === '' || typeof workId !== 'string' || workId === '') return 0
+    const bot = rt.botOf(botId)
+    if (bot === undefined) return 0
+    let stopped = 0
+    for (const task of [...(bot.tasks ?? [])]) {
+      if (task?.origin !== 'bot-handoff') continue
+      if (task.exchangeId !== workId && task.workId !== workId) continue
+      if (await stopTask(bot, task, reason, { notifyForeground: false })) stopped += 1
+    }
+    return stopped
+  }
+
   // Stable-ID direct delivery for task_send and v0.4.0 event-driven subscriptions.
   async function deliverToTask(taskId, { text, role = 'task-followup', note, steer = true } = {}) {
     const found = findTaskGlobal(taskId)
@@ -4033,6 +4049,7 @@ export function install(rt) {
       return stopped
     },
     stopAllTasksOfBot,
+    stopTasksForWork,
     hasRoomTasks,
     activeRoomTasks,
     stopMemberRoomTasks,

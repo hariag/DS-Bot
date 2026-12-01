@@ -678,6 +678,28 @@ test('P0 #2: bot-handoff background task stays waiting_work on ask_back and rece
   assert.match(textOf(taskAnswer[1].content), /\[Work #W1 · Chief answered your question/)
 })
 
+test('P0 #2b: cancelling the work stops its bot-handoff task record instead of leaving it running', async (t) => {
+  const { rt, emit, tool, stop } = await start()
+  t.after(stop)
+
+  // Writer's foreground chat is busy, so the delegation spawns a bot-handoff task.
+  emit('b', 'turn/start', { turn: 1 })
+  emit('b', 'user/message', { content: textBlock('用户正在和 Writer 聊天'), source: { kind: 'user' } })
+  emit('b', 'tool/call', { callId: 'fg-bash', name: 'bash', arguments: '{"command":"ls"}' })
+
+  const delegated = await tool('delegate_work', { to: 'Writer', goal: '整理部署清单' }, 'a')
+  assert.match(delegated, /background task/)
+  const task = rt.state.bots.b.tasks.find(item => item.origin === 'bot-handoff')
+  assert.ok(task, 'bot-handoff task created')
+  assert.notEqual(task.status, 'stopped')
+
+  await tool('cancel_work', { target: 'Writer', reason: '改派给其他 Bot' }, 'a')
+  await delay(80)
+
+  assert.equal(task.status, 'stopped', 'cancelled work must settle its bot-handoff task record')
+  assert.ok(task.endedAt !== undefined, 'stopped task records its end time')
+})
+
 test('P0 #4: concurrent resumePausedWork dispatches once, cancel_work/stop_bot wake waiting parent, and cancelled joined request is not re-delivered', async (t) => {
   const { rt, agentOf, emit, tool, stop } = await start()
   t.after(stop)

@@ -1511,6 +1511,8 @@ export function install(rt) {
       if (existing) {
         sessionId ??= rt.resolveLogicalSession?.(existing.logicalAddress) ?? existing.sessionId
         settledResult = coordDb.stopWork(workId, { reason, by, cascadeChildren })
+        // Settle the bot-handoff task bound to this work too (see bot-tasks.js).
+        void rt.stopTasksForWork?.(existing.botId, workId, reason)?.catch?.(() => {})
         if (settledResult.settled) emitWorkSettled({ outcome: 'stopped', ...settledResult })
       }
     }

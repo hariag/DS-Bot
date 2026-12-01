@@ -742,6 +742,9 @@ export function install(rt) {
       },
     })
     whole.delete(work.workId)
+    // A bot-handoff task bound to this work must settle with it; otherwise the
+    // Bot's task list keeps a `running` entry that will never start or finish.
+    void rt.stopTasksForWork?.(work.botId, work.workId, cleanReason)?.catch?.(() => {})
     if (res.wokenParents?.length > 0 || res.wokenAskers?.length > 0) {
       void rt.kickScheduler?.().catch(() => {})
     }
