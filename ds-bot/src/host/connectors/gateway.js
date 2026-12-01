@@ -68,7 +68,7 @@ const readAll = stream => new Promise((resolve, reject) => {
   stream.on('error', reject)
 })
 
-export function createGateway({ credential, readOnly, onUnauthorized, needsSignIn = () => true, log = () => {}, request: requestImpl, retryDelayMs = PRE_CONNECT_RETRY_DELAY_MS }) {
+export function createGateway({ credential, readOnly, onUnauthorized, sessionRecovery, log = () => {} }) {
   const nonce = randomBytes(24).toString('base64url')
   let server = null
   let port = 0
@@ -76,6 +76,7 @@ export function createGateway({ credential, readOnly, onUnauthorized, needsSignI
   let closing = null
   // Tool annotations seen in tools/list answers, per connector, for read-only checks.
   const annotations = new Map()
+  const sessions = new Map()
   const active = new Set()
 
   const toolReadOnly = (id, name) => {
@@ -214,22 +215,24 @@ export function createGateway({ credential, readOnly, onUnauthorized, needsSignI
     const suffix = req.url.slice(`/c/${id}`.length)
     const path = suffix === '' ? '/' : suffix
     const limited = readOnly(id) === true
+    const session = sessions.get(id)
+    const recover = req.method === 'POST' && session !== undefined && req.headers['mcp-session-id'] === session.id
+      ? sessionRecovery?.(id) : undefined
     const body = req.method === 'GET' || req.method === 'HEAD' ? undefined : await readAll(req)
     let rpc
     if (req.method === 'POST' && body !== undefined) {
-      try { rpc = JSON.parse(body.toString('utf8')) } catch { /* upstream validates JSON-RPC */ }
+      try { rpc = JSON.parse(body.toString('utf8')) } catch { /* not JSON-RPC */ }
     }
-    // Keep read-only decisions tied to the same method and tool name the server receives.
-    const wireMethod = req.headers['mcp-method']
-    const wireName = req.headers['mcp-name']
-    if (limited && ((wireMethod !== undefined && wireMethod !== rpc?.method) ||
-      (rpc?.method === 'tools/call' && wireName !== undefined && !mirroredNameMatches(wireName, rpc.params?.name)))) {
-      res.writeHead(400, { 'content-type': 'application/json' })
-      res.end(JSON.stringify({ error: 'MCP headers do not match the read-only request' }))
-      return
+    const send = async (target) => {
+      const upstream = await sendUpstream(id, target, req.method, path, req.headers, body, abort.signal)
+      if (upstream.statusCode === 404 && recover !== undefined) {
+        // Deliver the failed call's response before asking the engine to dispose the client.
+        res.once('finish', () => recover(() => sessions.get(id) === session))
+      }
+      return upstream
     }
     // Read-only: a write tools/call never reaches the server.
-    if (limited && req.method === 'POST') {
+    if (limited && req.method === 'POST' && body !== undefined) {
       if (Array.isArray(rpc)) {
         // A batch could hide a write call, so read-only refuses them outright.
         res.writeHead(200, { 'content-type': 'application/json' })
@@ -242,8 +245,24 @@ export function createGateway({ credential, readOnly, onUnauthorized, needsSignI
         return
       }
       if (rpc?.method === 'tools/list') {
-        const upstream = await sendWithRefresh(id, entry, req, path, body, abort.signal)
-        if (upstream.statusCode === 401 && replyToUnauthorized(id, rpc, upstream, res)) return
+        let upstream = await send(entry)
+        if (upstream.statusCode === 401) {
+          let retried = false
+          try {
+            retried = await onUnauthorized(id) === true
+          } catch (error) {
+            upstream.destroy()
+            throw error
+          }
+          if (retried) {
+            upstream.resume()
+            upstream = await send(credential(id) ?? entry)
+          } else if (abort.signal.aborted) {
+            upstream.destroy()
+            return
+          }
+        }
+        if (upstream.statusCode === 401 && signInAgain(id, body, upstream, res)) return
         const raw = await readAll(upstream)
         const isSse = String(upstream.headers['content-type'] ?? '').includes('text/event-stream')
         const payload = isSse ? sseMessage(raw.toString('utf8')) : raw.toString('utf8')
@@ -271,7 +290,24 @@ export function createGateway({ credential, readOnly, onUnauthorized, needsSignI
     }
     let upstream
     try {
-      upstream = await sendWithRefresh(id, entry, req, path, body, abort.signal)
+      upstream = await send(entry)
+      // One refresh + retry when the answer is still unsent.
+      if (upstream.statusCode === 401) {
+        let retried = false
+        try {
+          retried = await onUnauthorized(id) === true
+        } catch (error) {
+          upstream.destroy()
+          throw error
+        }
+        if (retried) {
+          upstream.resume()
+          upstream = await send(credential(id) ?? entry)
+        } else if (abort.signal.aborted) {
+          upstream.destroy()
+          return
+        }
+      }
       if (upstream.errored) throw upstream.errored
     } catch (error) {
       upstream?.destroy?.()
@@ -282,7 +318,12 @@ export function createGateway({ credential, readOnly, onUnauthorized, needsSignI
       }
       return
     }
-    if (upstream.statusCode === 401 && replyToUnauthorized(id, rpc, upstream, res)) return
+    if (upstream.statusCode === 401 && req.method === 'POST' && signInAgain(id, body, upstream, res)) return
+    if (rpc?.method === 'initialize' && req.headers['mcp-session-id'] === undefined && upstream.statusCode === 200) {
+      const idHeader = upstream.headers['mcp-session-id']
+      if (typeof idHeader === 'string' && idHeader !== '') sessions.set(id, { id: idHeader })
+      else sessions.delete(id)
+    }
     // tools/list without the read-only filter still feeds the annotation cache.
     const isList = rpc?.method === 'tools/list'
     const heads = {}
@@ -321,11 +362,10 @@ export function createGateway({ credential, readOnly, onUnauthorized, needsSignI
     get nonce() { return nonce },
     urlFor(id) { return `http://127.0.0.1:${port}/c/${id}` },
     headers() { return { Authorization: `Bearer ${nonce}` } },
-    forget(id) { annotations.delete(id) },
-    listen() {
-      if (closing !== null) return Promise.reject(new Error('Connector gateway is closed'))
-      if (listening !== null) return listening
-      const current = createServer((req, res) => {
+    forget(id) { annotations.delete(id); sessions.delete(id) },
+    async listen() {
+      if (server !== null) return
+      server = createServer((req, res) => {
         req.on('error', () => res.destroy())
         res.on('error', () => req.destroy())
         const found = /^\/c\/([A-Za-z0-9_-]{1,32})/.exec(req.url ?? '')
@@ -357,21 +397,17 @@ export function createGateway({ credential, readOnly, onUnauthorized, needsSignI
       })
       return listening
     },
-    close() {
-      closing ??= (async () => {
-        for (const controller of active) controller.abort()
-        active.clear()
-        await listening?.catch(() => {})
-        const current = server
-        server = null
-        port = 0
-        if (current !== null) await new Promise((resolve) => {
-          current.closeAllConnections?.()
-          current.close(resolve)
-        })
-        annotations.clear()
-      })()
-      return closing
+    async close() {
+      for (const controller of active) controller.abort()
+      active.clear()
+      const closing = server
+      server = null
+      if (closing !== null) {
+        closing.closeAllConnections?.()
+        await new Promise(resolve => closing.close(resolve))
+      }
+      annotations.clear()
+      sessions.clear()
     },
   }
 }
