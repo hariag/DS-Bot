@@ -64,7 +64,6 @@ export function install(rt) {
   const connectionEpochs = new Map()
   const connectorMutations = new Map()
   const gateways = { gw: null }
-  let mcpClient
 
   const loadMcpPlugin = async () => {
     pluginP.p ??= (async () => {
@@ -289,9 +288,9 @@ export function install(rt) {
     })
   }
 
-  async function mountOne(id, force = false) {
+  async function mountOne(id) {
     const fp = await fingerprint(id)
-    if (!force && mounts.get(id)?.fp === fp) return
+    if (mounts.get(id)?.fp === fp) return
     await unmount(id)
     statuses.set(id, { state: 'connecting', owner: 'mount' })
     try {
@@ -347,27 +346,22 @@ export function install(rt) {
     }
   }
 
-  async function reconcile(remount = false) {
+  async function reconcile(force = false) {
     await resolveConnectorSecrets()
-    // `remount` is true (every connector), one connector id (a fresh sign-in
-    // rewrites only that mount), or false (mount what is missing and unmount
-    // what lost its credential). The v0.4.5 merge reduced it to a boolean and
-    // every `sync(id)` call silently remounted all connectors.
-    const forceAll = remount === true
     for (const id of mounts.keys()) {
       const missing = !hasCredential(id)
-      if (missing) await unmount(id, { invalidate: true })
+      if (force || missing) await unmount(id, { invalidate: missing })
     }
     for (const entry of entries()) {
       if (entry.id === 'mail' || !hasCredential(entry.id)) continue
-      await mountOne(entry.id, forceAll || remount === entry.id)
+      await mountOne(entry.id)
     }
   }
   const enqueue = (work) => {
     queue = queue.then(work).catch(error => rt.warn('ds-bot: connectors: %s', reason(error)))
     return queue
   }
-  const sync = (remount = false) => enqueue(() => reconcile(remount))
+  const sync = (force = false) => enqueue(() => reconcile(force))
 
   async function restartMount(id) {
     await unmount(id)
@@ -1000,7 +994,6 @@ export function install(rt) {
   // --- view & endpoints ---------------------------------------------------
 
   const rowFor = (entry) => {
-    const mount = mounts.get(entry.id)
     const saved = state.connectors?.[entry.id]
     const { state: state_, error } = connectorState(entry.id)
     const connected = hasCredential(entry.id)
@@ -1127,7 +1120,7 @@ export function install(rt) {
           }
           await saveState(entry.id, { account, ...(entry.id === 'github' ? { login: account } : {}), connectedAt: Date.now(), oauth: undefined, tokenExpiresAt: undefined })
         })
-        await sync()
+        await sync(retry ? entry.id : undefined)
         return connectorsView()
       }
       if (entry.id === 'github' && (entry.auth.client?.id ?? '') === '') throw new Error('Paste a token first')
