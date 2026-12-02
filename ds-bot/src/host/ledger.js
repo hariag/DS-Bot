@@ -30,7 +30,6 @@ const GROUP_TERMS_MAX = 8
 const GROUP_QUERY_MAX = 200
 const MAX_BOOKS = 32
 const MAX_BYTES = 32 * 1024 * 1024
-const DEFAULT_MAX_ACTIVE_RECORDS = 2_000
 const LEDGER_CONCURRENCY = 8
 // `bookFile()` hashes non-plain book ids into 32-char lowercase hex stems; directory-scan
 // `preload()` skips those stems so it never caches a file under its hash instead of its real id.
@@ -297,9 +296,6 @@ export function install(rt) {
   const shardsDirOf = book => `${pathOf(book)}.shards`
   const writes = () => rt.readOnly?.() === undefined
 
-  const maxActiveRecords = rt.config?.ledgerMaxActiveRecords ?? DEFAULT_MAX_ACTIVE_RECORDS
-  const defaultTail = maxActiveRecords >= 2 ? Math.max(1, Math.min(500, Math.floor(maxActiveRecords / 4))) : 1
-
   const pool = createShardPool({ maxOpen: 4 })
   // A DSH can keep reading after another instance takes the team lock. Windows
   // blocks removal as long as either instance holds a shard open.
@@ -371,9 +367,6 @@ export function install(rt) {
     entry.records.forEach((record, at) => note(view, record, at))
     entry.view = view
     return view
-  }
-  const statFile = (filePath) => {
-    try { return statSync(filePath) } catch { return null }
   }
   const statOf = (book) => {
     try {
@@ -474,7 +467,7 @@ export function install(rt) {
       pool.closeUnder(shardsDir)
     }
 
-    const { manifest, skipLines } = recoverPendingTrim(hotPath, shardsDir, { writable: canWrite })
+    const { manifest } = recoverPendingTrim(hotPath, shardsDir, { writable: canWrite })
     const shards = manifest?.shards ?? []
     const mStamp = manifestStamp(shardsDir)
 
@@ -1040,7 +1033,6 @@ export function install(rt) {
     }
     entry.pendingPrepends = [...added, ...(entry.pendingPrepends ?? [])]
     const included = new Set(entry.records)
-    let wasTorn = false
     let deltaBytes = 0
     const run = (writing.get(book) ?? Promise.resolve()).then(async () => {
       if (entry.pendingImport !== undefined) {
@@ -1053,7 +1045,6 @@ export function install(rt) {
         }
         entry.pendingImport = undefined
       }
-      wasTorn = entry.torn
       const snapshot = entry.records.filter(record => included.has(record)).map(record => `${JSON.stringify(record)}\n`).join('')
       entry.torn = false
       const nextBytes = Buffer.byteLength(snapshot)

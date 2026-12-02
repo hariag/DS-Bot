@@ -9,7 +9,6 @@
 import { threadCurrentOfPart, threadOfPart } from './threads.js'
 import { createRoomScheduleRegistry } from './room-schedule-registry.mjs'
 import { createPersonalBoardSchedule } from './personal-board-schedule.mjs'
-import { scheduleChangeId } from './room-schedule-delivery.js'
 
 const MAX_TITLE = 120
 

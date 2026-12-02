@@ -5107,7 +5107,7 @@ export function install(rt) {
       ...(latestTurn !== undefined ? { latestTurn } : {}),
     })
   }
-  const fillTail = async (sessionId, signal) => {
+  const fillTail = async (sessionId) => {
     // Newest page back until both a previewable row and the latest turn number are known;
     // chats almost always find both on page one, and a long tool turn that splits across
     // the 60-event boundary keeps walking until it recovers its turn number.

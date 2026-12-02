@@ -1465,10 +1465,6 @@ export function install(rt) {
   // The Bot a Session speaks for: its own chat, one of its group Sessions, or an
   // earlier segment of either.
   const selfOf = id => chatOwners.get(id) ?? groupOwners.get(id)?.botId ?? pastOwners.get(id)?.botId
-  // A private receipt needs an unambiguous live origin even when old roster
-  // data also assigns that Session to a group, an archive, or another Bot.
-  const privateChatOwner = id => conflictingChatOwners.has(id) || groupOwners.has(id) || roomOwners.has(id) || pastOwners.has(id)
-    ? undefined : chatOwners.get(id)
   // A Session where the Bot speaks now, as opposed to an archived segment.
   const isBotSession = id => chatOwners.has(id) || groupOwners.has(id)
   // Any Session owned by the team (current or archived): Bot chats, active or settled tasks,

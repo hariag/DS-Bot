@@ -592,18 +592,6 @@ export function install(rt) {
     shard.scopes = db.prepare('SELECT DISTINCT scope FROM rows WHERE scope IS NOT NULL').all().map(r => r.scope)
   }
 
-  function hasRowIdInShards(path, id) {
-    if (typeof id !== 'string' || id === '') return false
-    const shardsDir = journalShardsDir(path)
-    const manifest = readManifest(shardsDir)
-    const shards = manifest?.shards ?? []
-    for (let i = shards.length - 1; i >= 0; i -= 1) {
-      const db = journalPool.getReadOnly(join(shardsDir, shards[i].file))
-      if (db.prepare('SELECT 1 FROM rows WHERE id = ? LIMIT 1').get(id) !== undefined) return true
-    }
-    return false
-  }
-
   function maybeRotateJournal(path) {
     let st
     try { st = statSync(path) } catch { return }
@@ -3534,20 +3522,6 @@ export function install(rt) {
       }
     }
     return undefined
-  }
-
-  function isRowRestoredInJournalPaths(paths, keys, id) {
-    for (const path of paths) {
-      if (journalRows(path).some(row => keys.has(row.scope) && row.restored === id)) return true
-      const shardsDir = journalShardsDir(path)
-      const shards = readManifest(shardsDir)?.shards ?? []
-      for (let i = shards.length - 1; i >= 0; i -= 1) {
-        const db = journalPool.getReadOnly(join(shardsDir, shards[i].file))
-        const found = db.prepare('SELECT scope FROM rows WHERE restored = ? LIMIT 1').get(id)
-        if (found !== undefined && keys.has(found.scope)) return true
-      }
-    }
-    return false
   }
 
   function shardedHistoryPage(panel, before) {

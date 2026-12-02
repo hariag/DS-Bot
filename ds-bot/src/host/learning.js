@@ -11,7 +11,6 @@ import { dirname, join } from 'node:path'
 import { replaceFile } from './files.js'
 import { looksLikeKey, looksSecret, writtenIn } from './memory.js'
 import { validateCapabilityName } from './capabilities.js'
-import { manualDirectory } from './manual-skills.js'
 
 export const LEARNING = {
   minTurnMs: 3 * 60_000,
