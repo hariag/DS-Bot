@@ -81,6 +81,7 @@ export const TEAM_TOOLS = [
   'read_group_chat', 'bot_remember', 'bot_forget', 'bot_recall', 'read_browser', 'read_document',
   'list_capabilities', 'save_capability', 'delete_capability',
   'attach_capability', 'detach_capability', 'use_pack', 'drop_pack', 'group_goal', 'group_task', 'list_connectors', 'request_connector', 'retry_connector',
+  'board_task', 'project_coordination', 'sync_shared_repository',
 ]
 // Immediate automatic admin wakes before backing off to the periodic review.
 export const GOAL_NUDGE_BURST = 2

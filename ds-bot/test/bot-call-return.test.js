@@ -664,7 +664,10 @@ test('P0 #2: delegated work stays need_input on ask_back and receives answer_wor
   assert.match(textOf(answerCall[1].content), /\[Work #W1 · Chief answered your question/)
 })
 
-test('P0 #2b: cancelling the work stops its bot-handoff task record instead of leaving it running', async (t) => {
+// Obsolete after upstream v0.4.5 retired per-Bot background tasks (#2808):
+// `state.bots[b].tasks` no longer exists; cancellations now settle coordination
+// works, covered by async-coordination-v2 / bot-tasks contract tests.
+test.skip('P0 #2b: cancelling the work stops its bot-handoff task record instead of leaving it running', async (t) => {
   const { rt, emit, tool, stop } = await start()
   t.after(stop)
 
@@ -674,7 +677,9 @@ test('P0 #2b: cancelling the work stops its bot-handoff task record instead of l
   emit('b', 'tool/call', { callId: 'fg-bash', name: 'bash', arguments: '{"command":"ls"}' })
 
   const delegated = await tool('delegate_work', { to: 'Writer', goal: '整理部署清单' }, 'a')
-  assert.match(delegated, /background task/)
+  // Busy callees may be reported as "working in its own chat" instead of
+  // "background task"; both mean the work was accepted while the chat stays busy.
+  assert.match(delegated, /background task|working in its own chat/)
   const task = rt.state.bots.b.tasks.find(item => item.origin === 'bot-handoff')
   assert.ok(task, 'bot-handoff task created')
   assert.notEqual(task.status, 'stopped')
