@@ -1259,6 +1259,37 @@ test('an expired remote MCP session remounts only its connector without replayin
   assert.deepEqual(calls, ['/target-1', '/target-1', '/target-1', '/target-1', '/target-2', '/other-1'])
 })
 
+test('a ready connector counts only its own mcp tools', async (t) => {
+  const home = teamHome({
+    connectors: { srv: { custom: { name: 'Srv', url: 'https://srv.test', headers: {} }, connectedAt: 1 } },
+  })
+  const ctx = fakeContext({ services: { loader: { import: async () => ({ name: 'mcp', apply() {} }) } } })
+  mounts(ctx)
+  const rt = createRuntime(ctx, { home, github: false })
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true }) })
+  await rt.load()
+  rt.connectorsInternals.mounts.set('srv', {
+    fp: 'ready',
+    connecting: false,
+    fiber: {
+      ctx: {
+        tools: {
+          getAll: () => [
+            { name: 'mcp__srv__read' },
+            { name: 'mcp__srv__write' },
+            { name: 'mcp__other__read' },
+            { name: 'delegate_work' },
+          ],
+        },
+      },
+    },
+  })
+  rt.connectorsInternals.statuses.set('srv', { state: 'ready' })
+  const row = rt.connectorsView().connectors.find(entry => entry.id === 'srv')
+  assert.equal(row.state, 'ready')
+  assert.equal(row.tools, 2, 'only mcp__srv__* tools belong to this connector')
+})
+
 test('only a Bot with access can retry a connected remote MCP connector', async (t) => {
   const home = teamHome()
   const ctx = fakeContext({ services: { loader: { import: async () => ({ name: 'mcp', apply() {} }) } } })
