@@ -58137,7 +58137,7 @@ function chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, c
       return null;
   }
 }
-function ChatRows({ items, sessionId, roster, actions, useUi = NOOP_UI, clock: clock5 = false, openFile, onBtwDelete, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply }) {
+function ChatRows({ items, sessionId, roster, actions, useUi = NOOP_UI, clock: clock5 = false, turnAnchors = false, openFile, onBtwDelete, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply }) {
   const selfId = roster?.byId?.[sessionId]?.id;
   const hasUi = typeof useUi === "function" && useUi !== NOOP_UI;
   const visit = useUi((state) => state?.visits?.[sessionId]);
@@ -58260,12 +58260,13 @@ function ChatRows({ items, sessionId, roster, actions, useUi = NOOP_UI, clock: c
     const showSpeaker = row.kind !== "bot" || pause || prevBotRun === null || (row.sessionId ?? null) !== prevBotRun.sessionId || row.turn !== void 0 && prevBotRun.turn !== void 0 && row.turn !== prevBotRun.turn;
     prevBotRun = row.kind === "bot" ? { sessionId: row.sessionId ?? null, turn: row.turn } : null;
     const shown = chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, claimedPostKeys, showSpeaker, openFile, onBtwDelete, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply, locale });
+    const anchored = turnAnchors && shown !== null && shown !== void 0 ? (0, import_react43.createElement)("div", { key: `${key}:turn`, className: "dsb-turn-anchor", "data-bt-chat-turn": ++anchorSeq }, shown) : shown;
     const showNew = clock5 && !newShown && unseenSince(visit, row.time);
     if (showNew) newShown = true;
     const out = [];
     if (showNew) out.push((0, import_react43.createElement)(NewDivider, { key: `${key}:new` }));
     if (pause) out.push((0, import_react43.createElement)("div", { key: `${key}:clock`, className: "bt-time-sep", role: "separator" }, clockLabel(row.time)));
-    out.push(shown);
+    out.push(anchored);
     return out;
   });
 }

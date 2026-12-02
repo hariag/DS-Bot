@@ -131,34 +131,34 @@ async function taskByTitle(title) {
 
 const zh = {
   board: /^(任务看板|Task board)$/,
-  addCard: /^(Add card|添加卡片|添加任务|创建任务)$/,
+  addCard: /^(Add card|添加卡片|添加任务卡|添加任务|创建任务)$/,
   createCard: /^(Create card|创建卡片|提交提案|Submit proposal)$/,
-  createDialog: /^(Create card|创建卡片|创建任务)$/,
+  createDialog: /^(Create card|创建卡片|创建任务|创建任务卡|新建卡片)$/,
   title: /^(标题|Title)$/,
   owner: /^(负责人|Owner ID|Owner)$/,
-  reviewer: /^(Independent reviewer|独立验收人)/,
-  acceptance: /^(验收条件|Acceptance criteria)$/,
+  reviewer: /^(Independent reviewer|独立验收人|独立审查人)/,
+  acceptance: /^(验收条件|验收标准|Acceptance criteria)$/,
   save: /^(保存|Save)$/,
   add: /^(添加|Add)$/,
-  edit: /^(编辑|Edit)$/,
+  edit: /^(编辑|编辑评论|Edit|Edit comment)$/,
   description: /^(说明|Description|Description \(optional\))$/,
-  descriptionOpen: /^(Add a more detailed description|添加更详细的说明|添加)$/,
-  checklistNew: /^(新清单项|New checklist item)$/,
+  descriptionOpen: /^(Add a more detailed description|添加更详细的说明|添加详细说明|添加)$/,
+  checklistNew: /^(新清单项|新建检查项|New checklist item|New checklist entry)$/,
   addItem: /^(添加项目|Add item)$/,
   labelNew: /^(添加标签|Add a label)$/,
   dueDate: /^(截止日期|Due date)$/,
   dueTime: /^(Due time|截止时间)$/,
   dueCompleteMark: /^(Mark due date complete|标记截止日期已完成)$/,
   comment: /^(添加评论|Add a comment)$/,
-  postComment: /^(发表评论|Post comment)$/,
+  postComment: /^(发表评论|发布评论|Post comment)$/,
   deleteComment: /^(删除|Delete)$/,
   confirmDelete: /^(确认删除|Confirm delete)$/,
   chooseImages: /^(选择图片|Choose images)$/,
   chooseFiles: /^(选择文件|Choose files)$/,
   setCover: /^(Set as cover|Set cover|设为封面)$/,
-  draft: /^(Save as draft|保存起草|保存为起草)$/,
-  cancelCard: /^(Cancel card|取消卡片)$/,
-  restoreCard: /^(Restore card|恢复卡片)$/,
+  draft: /^(Save as draft|保存起草|保存为起草|保存为草稿)$/,
+  cancelCard: /^(Cancel card|取消卡片|取消任务卡)$/,
+  restoreCard: /^(Restore card|恢复卡片|恢复任务卡)$/,
   closeCard: /^(关闭卡片|Close card)$/,
   refresh: /^(Refresh|刷新)$/,
 }
@@ -500,10 +500,9 @@ async function main() {
         await ensureBoard()
         await page.getByRole('button', { name: zh.refresh }).first().click()
         await page.waitForTimeout(800)
-        const releaseTab = page.getByRole('button', { name: /^(Release|发布)$/ }).first()
+        const releaseTab = page.getByRole('button', { name: /^(Release|发布|版本发布)$/ }).first()
         await releaseTab.click()
-        const releaseSection = page.locator('.bt-board-section[aria-label="Releases"], .bt-board-section[aria-label="发布"]').first()
-        await releaseSection.waitFor({ state: 'visible', timeout: 10_000 })
+        await page.locator('.bt-board-lane[data-kind="release"]').first().waitFor({ state: 'visible', timeout: 10_000 })
         const releaseLanes = await page.locator('.bt-board-lane[data-kind="release"]').count()
         if (releaseLanes < 2) throw new StepError('release lanes are missing', { releaseLanes })
         await page.getByRole('button', { name: /^(Status|状态|运行状态)$/ }).first().click()
