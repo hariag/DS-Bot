@@ -289,9 +289,9 @@ export function install(rt) {
     })
   }
 
-  async function mountOne(id) {
+  async function mountOne(id, force = false) {
     const fp = await fingerprint(id)
-    if (mounts.get(id)?.fp === fp) return
+    if (!force && mounts.get(id)?.fp === fp) return
     await unmount(id)
     statuses.set(id, { state: 'connecting', owner: 'mount' })
     try {
@@ -347,22 +347,27 @@ export function install(rt) {
     }
   }
 
-  async function reconcile(force = false) {
+  async function reconcile(remount = false) {
     await resolveConnectorSecrets()
+    // `remount` is true (every connector), one connector id (a fresh sign-in
+    // rewrites only that mount), or false (mount what is missing and unmount
+    // what lost its credential). The v0.4.5 merge reduced it to a boolean and
+    // every `sync(id)` call silently remounted all connectors.
+    const forceAll = remount === true
     for (const id of mounts.keys()) {
       const missing = !hasCredential(id)
-      if (force || missing) await unmount(id, { invalidate: missing })
+      if (missing) await unmount(id, { invalidate: true })
     }
     for (const entry of entries()) {
       if (entry.id === 'mail' || !hasCredential(entry.id)) continue
-      await mountOne(entry.id)
+      await mountOne(entry.id, forceAll || remount === entry.id)
     }
   }
   const enqueue = (work) => {
     queue = queue.then(work).catch(error => rt.warn('ds-bot: connectors: %s', reason(error)))
     return queue
   }
-  const sync = (force = false) => enqueue(() => reconcile(force))
+  const sync = (remount = false) => enqueue(() => reconcile(remount))
 
   async function restartMount(id) {
     await unmount(id)
@@ -1014,7 +1019,10 @@ export function install(rt) {
       // entry with no sign-in keeps the switch off.
       ...(remote && connected && (entry.auth.kind === 'oauth' || entry.auth.kind === 'key' || (entry.custom !== undefined && entry.auth.kind === 'custom')) ? { readOnly: saved?.readOnly === true } : {}),
       offFor: saved?.offFor ?? [],
-      tools: state_ === 'ready' ? mount?.state.tools ?? gateways.gw?.toolCount?.(entry.id) ?? 0 : 0,
+      // The v0.4.5 mount model keeps status in the Fiber (no `mount.state`); the
+      // legacy field survived the merge and made every ready connector throw
+      // here, flooding diagnostics and breaking the connector inbox source.
+      tools: state_ === 'ready' ? gateways.gw?.toolCount?.(entry.id) ?? 0 : 0,
       ...(entry.custom !== undefined ? { custom: true } : {}),
       ...(pendings.has(entry.id) ? { pending: pendings.get(entry.id).row } : {}),
       // The client form shows this address: the service's app must answer on it.

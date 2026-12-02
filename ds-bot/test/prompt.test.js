@@ -129,6 +129,17 @@ test('Main Bot is told to give a new Bot a short role label, not a two-to-four c
   assert.doesNotMatch(main, /two-to-four/i)
 })
 
+// a5a0f87c0 was lost when the fork merged upstream v0.4.5 ("upstream wins on
+// conflicts"); the Chinese rule survived but the English one did not.
+test('only the Main Bot is told it owns proactive project momentum', (t) => {
+  const { ctx, prompt } = start()
+  t.after(() => ctx.dispose())
+  const rule = '- You own the project\'s forward momentum: do not wait for the user to chase you or for the PM to report.'
+  assert.equal(prompt('main').split(rule).length - 1, 1)
+  assert.doesNotMatch(prompt('worker'), /forward momentum/)
+  assert.doesNotMatch(prompt('group-worker'), /forward momentum/)
+})
+
 test('ordinary Bot prompts never direct calls to team-admin tools', (t) => {
   const { ctx, prompt } = start()
   t.after(() => ctx.dispose())

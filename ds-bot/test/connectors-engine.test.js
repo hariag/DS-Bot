@@ -1,6 +1,7 @@
 // Engine-level connector tests: OAuth pieces on fake fetches, the gateway on a
 // real node:http upstream, and mail on fake transports. No network leaves the
 // test process (fakes listen on 127.0.0.1 or answer in memory).
+import { Context } from '@deepseek-ai/cordis'
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { createServer } from 'node:http'
@@ -662,7 +663,11 @@ test('forced remount, retry_connector, and mount failure during a rotating OAuth
   assert.match(listedFailed, /Notion \(notion\)[^\n]*— error/, 'Bots do not misread a fiberless failed mount as connected')
   // Clicking Try again (connector-retry) recovers using the rotated token.
   const recovered = await rt.connectorEndpoint('connector-retry', { id: 'notion' })
-  assert.equal(recovered.connectors.find(c => c.id === 'notion').state, 'ready')
+  const recoveredRow = recovered.connectors.find(c => c.id === 'notion')
+  assert.equal(recoveredRow.state, 'ready')
+  // Regression: the merged v0.4.5 mount model has no `mount.state`; reading it
+  // here made every ready connector throw and flood diagnostics.
+  assert.equal(typeof recoveredRow.tools, 'number')
   assert.notEqual(rt.connectorsInternals.mounts.get('notion')?.fiber, undefined)
   assert.equal(rt.connectorsInternals.upstreamOf('notion')?.headers.Authorization, 'Bearer AT-4')
   assert.match(String(await listConnectors.execute({}, { agent: { id: 'm1' } })), /Notion \(notion\)[^\n]*— connected/)
@@ -1152,15 +1157,26 @@ test('an expired remote MCP session remounts only its connector without replayin
     const disposers = []
     const fiber = { uid: 1 }
     const child = {
-      root: ctx, fiber, get() {}, logger: ctx.logger, on() {}, inject() {},
-      effect(fn) { disposers.push(fn()) },
+      root: ctx, fiber, [Context.root]: ctx, get() {}, logger: ctx.logger, on() {}, inject() {},
+      effect(fn) {
+        // Cordis effects may be generator functions (yield a disposer-producing
+        // call); drive them the way the real runtime does.
+        if (fn.constructor?.name === 'GeneratorFunction') {
+          const iterator = fn()
+          let step = iterator.next()
+          while (!step.done) step = iterator.next(step.value)
+          if (typeof step.value === 'function') disposers.push(step.value)
+          return
+        }
+        disposers.push(fn())
+      },
       tools: { register(tool) { tools.set(tool.name, tool); return () => tools.delete(tool.name) } },
     }
     const startup = mounted.apply(child, mounted.Config(config))
     ready.set(config.serverName, startup)
     return {
       await: () => startup,
-      async dispose() { fiber.uid = null; for (const dispose of disposers.reverse()) await dispose() },
+      async dispose() { fiber.uid = null; for (const dispose of disposers) { if (typeof dispose === 'function') await dispose(); else await dispose } },
     }
   }
   const sessions = new Map()
@@ -1234,11 +1250,13 @@ test('an expired remote MCP session remounts only its connector without replayin
   assert.equal(stale.status, 404)
   await stale.text()
   assert.equal((await probe('target')).content[0].text, '/target-2')
-  assert.equal((await probe('other')).content[0].text, '/other-2')
+  // The fork keeps adding/signing in one connector from rebuilding the others;
+  // `other` must stay on its original mount and session.
+  assert.equal((await probe('other')).content[0].text, '/other-1')
   assert.equal(rt.connectorsInternals.mounts.get('other'), otherMount)
-  assert.deepEqual([...sessions], [['/other', 2], ['/target', 2]])
-  assert.equal(discoverCount, 4)
-  assert.deepEqual(calls, ['/target-1', '/target-1', '/target-1', '/target-1', '/target-2', '/other-2'])
+  assert.deepEqual([...sessions], [['/other', 1], ['/target', 2]])
+  assert.equal(discoverCount, 3)
+  assert.deepEqual(calls, ['/target-1', '/target-1', '/target-1', '/target-1', '/target-2', '/other-1'])
 })
 
 test('only a Bot with access can retry a connected remote MCP connector', async (t) => {
