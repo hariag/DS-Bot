@@ -15,6 +15,30 @@ const loadUndici = () => undici ??= import('undici')
 const FORWARD_HEADERS = ['mcp-session-id', 'mcp-protocol-version', 'mcp-method', 'mcp-name', 'last-event-id', 'accept', 'content-type']
 const RETURN_HEADERS = ['content-type', 'mcp-session-id', 'mcp-protocol-version']
 const RETRYABLE = new Set(['GET', 'POST', 'DELETE'])
+const PRE_CONNECT_RETRY_DELAY_MS = 250
+const isPreConnectTransient = (error) => {
+  const code = error?.code ?? error?.cause?.code
+  if (code === 'UND_ERR_CONNECT_TIMEOUT') return true
+  return /before secure TLS connection was established/i.test(String(error?.message ?? ''))
+    || /before secure TLS connection was established/i.test(String(error?.cause?.message ?? ''))
+}
+const waitRetry = (ms, signal) => {
+  if (signal?.aborted) return Promise.resolve(false)
+  if (ms <= 0) return Promise.resolve(true)
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve(true)
+    }, ms)
+    function onAbort() {
+      clearTimeout(timer)
+      resolve(false)
+    }
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
+}
+const mirroredNameMatches = (header, name) => typeof name === 'string' &&
+  (header === name || header === `=?base64?${Buffer.from(name).toString('base64')}?=`)
 const nonceMatches = (header, nonce) => {
   const given = /^Bearer\s+(.+)$/i.exec(String(header ?? ''))?.[1] ?? ''
   const a = Buffer.from(given)
@@ -43,10 +67,12 @@ const readAll = stream => new Promise((resolve, reject) => {
   stream.on('error', reject)
 })
 
-export function createGateway({ credential, readOnly, onUnauthorized, sessionRecovery, log = () => {} }) {
+export function createGateway({ credential, readOnly, onUnauthorized, sessionRecovery, needsSignIn = () => true, log = () => {}, request: requestImpl, retryDelayMs = PRE_CONNECT_RETRY_DELAY_MS }) {
   const nonce = randomBytes(24).toString('base64url')
   let server = null
   let port = 0
+  let listening = null
+  let closing = null
   // Tool annotations seen in tools/list answers, per connector, for read-only checks.
   const annotations = new Map()
   const sessions = new Map()
@@ -74,9 +100,15 @@ export function createGateway({ credential, readOnly, onUnauthorized, sessionRec
     error: { code: -32600, message: `The ${id} connector is read-only: this tool can change things, so it is off. Turn off the read-only switch in Settings → Connectors to use it.` },
   })
 
-  const signInAgain = (id, body, upstream, res) => {
-    let rpc
-    try { rpc = JSON.parse(body?.toString('utf8') ?? '') } catch { return false }
+  // Mark a transient refresh outage as retryable. For a rejected credential,
+  // answer the JSON-RPC request with the action the Bot can ask the user to take.
+  const replyToUnauthorized = (id, rpc, upstream, res) => {
+    if (needsSignIn(id) === false) {
+      upstream.resume()
+      res.writeHead(503, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ error: 'Connector authorization refresh is temporarily unavailable' }))
+      return true
+    }
     if (rpc === null || typeof rpc !== 'object' || Array.isArray(rpc) || rpc.id === undefined) return false
     upstream.resume()
     res.writeHead(200, { 'content-type': 'application/json' })
@@ -98,7 +130,7 @@ export function createGateway({ credential, readOnly, onUnauthorized, sessionRec
   // old client spoke HTTP/1.1 only, so that is kept. The answer is a stream and is never buffered
   // here. `signal` ends the call when the client leaves.
   async function sendUpstream(id, entry, method, path, headers, body, signal) {
-    const { request: performRequest } = await loadUndici()
+    const performRequest = requestImpl ?? (await loadUndici()).request
     const target = new URL(entry.url)
     const suffix = new URL(path, 'http://x')
     if (suffix.pathname !== '/') {
@@ -121,7 +153,20 @@ export function createGateway({ credential, readOnly, onUnauthorized, sessionRec
       target.username = ''
       target.password = ''
     }
-    const response = await performRequest(target, { method, headers: outgoing, body, signal, headersTimeout: 0, bodyTimeout: 0, allowH2: false })
+    let response
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        response = await performRequest(target, { method, headers: outgoing, body, signal, headersTimeout: 0, bodyTimeout: 0, allowH2: false })
+        break
+      } catch (error) {
+        if (attempt === 0 && !signal?.aborted && isPreConnectTransient(error)) {
+          log('ds-bot: connector gateway %s pre-connect error (%s); retrying once', id, error?.message ?? error)
+          if (!await waitRetry(retryDelayMs, signal)) throw signal?.reason ?? error
+          continue
+        }
+        throw error
+      }
+    }
     const upstream = response.body
     // This listener must exist before refresh awaits: the response can fail
     // before the handler starts consuming it.
@@ -163,6 +208,15 @@ export function createGateway({ credential, readOnly, onUnauthorized, sessionRec
     if (req.method === 'POST' && body !== undefined) {
       try { rpc = JSON.parse(body.toString('utf8')) } catch { /* not JSON-RPC */ }
     }
+    // Keep read-only decisions tied to the same method and tool name the server receives.
+    const wireMethod = req.headers['mcp-method']
+    const wireName = req.headers['mcp-name']
+    if (limited && ((wireMethod !== undefined && wireMethod !== rpc?.method) ||
+      (rpc?.method === 'tools/call' && wireName !== undefined && !mirroredNameMatches(wireName, rpc.params?.name)))) {
+      res.writeHead(400, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ error: 'MCP headers do not match the read-only request' }))
+      return
+    }
     const send = async (target) => {
       const upstream = await sendUpstream(id, target, req.method, path, req.headers, body, abort.signal)
       if (upstream.statusCode === 404 && recover !== undefined) {
@@ -202,7 +256,7 @@ export function createGateway({ credential, readOnly, onUnauthorized, sessionRec
             return
           }
         }
-        if (upstream.statusCode === 401 && signInAgain(id, body, upstream, res)) return
+        if (upstream.statusCode === 401 && replyToUnauthorized(id, rpc, upstream, res)) return
         const raw = await readAll(upstream)
         const isSse = String(upstream.headers['content-type'] ?? '').includes('text/event-stream')
         const payload = isSse ? sseMessage(raw.toString('utf8')) : raw.toString('utf8')
@@ -258,7 +312,7 @@ export function createGateway({ credential, readOnly, onUnauthorized, sessionRec
       }
       return
     }
-    if (upstream.statusCode === 401 && req.method === 'POST' && signInAgain(id, body, upstream, res)) return
+    if (upstream.statusCode === 401 && req.method === 'POST' && replyToUnauthorized(id, rpc, upstream, res)) return
     if (rpc?.method === 'initialize' && req.headers['mcp-session-id'] === undefined && upstream.statusCode === 200) {
       const idHeader = upstream.headers['mcp-session-id']
       if (typeof idHeader === 'string' && idHeader !== '') sessions.set(id, { id: idHeader })
@@ -303,9 +357,10 @@ export function createGateway({ credential, readOnly, onUnauthorized, sessionRec
     urlFor(id) { return `http://127.0.0.1:${port}/c/${id}` },
     headers() { return { Authorization: `Bearer ${nonce}` } },
     forget(id) { annotations.delete(id); sessions.delete(id) },
-    async listen() {
-      if (server !== null) return
-      server = createServer((req, res) => {
+    listen() {
+      if (closing !== null) return Promise.reject(new Error('Connector gateway is closed'))
+      if (listening !== null) return listening
+      const current = createServer((req, res) => {
         req.on('error', () => res.destroy())
         res.on('error', () => req.destroy())
         const found = /^\/c\/([A-Za-z0-9_-]{1,32})/.exec(req.url ?? '')
@@ -320,24 +375,41 @@ export function createGateway({ credential, readOnly, onUnauthorized, sessionRec
           else { res.writeHead(502); res.end() }
         })
       })
-      server.on('error', error => log('ds-bot: connector gateway server failed: %s', error?.code ?? 'error'))
-      await new Promise((resolve, reject) => {
-        server.once('error', reject)
-        server.listen(0, '127.0.0.1', resolve)
+      server = current
+      current.on('error', error => log('ds-bot: connector gateway server failed: %s', error?.code ?? 'error'))
+      // All callers share one bind: returning as soon as `server` exists would
+      // let them read port 0 before the port is assigned.
+      listening = new Promise((resolve, reject) => {
+        current.once('error', reject)
+        current.listen(0, '127.0.0.1', () => {
+          current.off('error', reject)
+          resolve()
+        })
+      }).then(() => {
+        port = current.address().port
+      }, (error) => {
+        server = null
+        listening = null
+        throw error
       })
-      port = server.address().port
+      return listening
     },
-    async close() {
-      for (const controller of active) controller.abort()
-      active.clear()
-      const closing = server
-      server = null
-      if (closing !== null) {
-        closing.closeAllConnections?.()
-        await new Promise(resolve => closing.close(resolve))
-      }
-      annotations.clear()
-      sessions.clear()
+    close() {
+      closing ??= (async () => {
+        for (const controller of active) controller.abort()
+        active.clear()
+        await listening?.catch(() => {})
+        const current = server
+        server = null
+        port = 0
+        if (current !== null) await new Promise((resolve) => {
+          current.closeAllConnections?.()
+          current.close(resolve)
+        })
+        annotations.clear()
+        sessions.clear()
+      })()
+      return closing
     },
   }
 }

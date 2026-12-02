@@ -23,6 +23,8 @@ const MCP_CLIENT = '@deepseek-ai/dsh-mcp-client'
 const CHECK_TIMEOUT_MS = 15_000
 const SIGN_IN_TIMEOUT_MS = 10 * 60_000
 const BOT_RETRY_COOLDOWN_MS = 5_000
+const REMOUNT_DELAY_MS = 1_000
+const MAX_REMOUNT_DELAY_MS = 60_000
 const SECRET_REF = /\$DSH_SECRET_([A-Z][A-Z0-9_]*)/g
 const MAX_REQUESTS = 20
 const GITHUB_API = 'https://api.github.com'
@@ -174,6 +176,7 @@ export function install(rt) {
       credential: upstreamOf,
       readOnly: id => state.connectors?.[id]?.readOnly === true,
       onUnauthorized: id => refreshConnector(id),
+      needsSignIn: id => statuses.get(id)?.transientRefreshFailure !== true,
       sessionRecovery: id => {
         const mount = mounts.get(id)
         if (mount?.fiber === undefined || mount.connecting === true || statuses.has(id)) return undefined
@@ -278,6 +281,7 @@ export function install(rt) {
     return mutateConnector(id, async () => {
       const mount = mounts.get(id)
       mounts.delete(id)
+      if (mount?.retry !== undefined) clearTimeout(mount.retry)
       if (invalidate && statuses.get(id)?.owner !== 'sign-in') statuses.delete(id)
       if (mount?.fiber !== undefined) await Promise.resolve().then(() => mount.fiber.dispose()).catch(() => {})
       // The gateway's per-connector session state (handshake replay, dead-session
@@ -291,6 +295,7 @@ export function install(rt) {
   async function mountOne(id) {
     const fp = await fingerprint(id)
     if (mounts.get(id)?.fp === fp) return
+    const failures = (mounts.get(id)?.failures ?? 0) + 1
     await unmount(id)
     statuses.set(id, { state: 'connecting', owner: 'mount' })
     try {
@@ -310,12 +315,29 @@ export function install(rt) {
       await unmount(id)
       if (stopped || !hasCredential(id)) return
       const message = reason(error)
-      mounts.set(id, { fp, error: message })
+      const failed = { fp, error: message, failures }
+      mounts.set(id, failed)
       if (statuses.get(id)?.state !== 'needs-sign-in') {
         statuses.set(id, { state: 'error', error: message, owner: 'mount' })
       }
+      retryMount(id, failed)
       rt.warn('ds-bot: connector %s failed: %s', id, message)
     }
+  }
+
+  // A transient startup failure from this host is retried with bounded backoff:
+  // the v0.4.5 mount model still needs the engine to remount after a failed
+  // `fiber.await()`, because the MCP client's own reconnect policy only starts
+  // once an initial connection exists.
+  function retryMount(id, mount) {
+    if (stopped || mount.retry !== undefined || statuses.get(id)?.state === 'needs-sign-in') return
+    const delay = Math.min(MAX_REMOUNT_DELAY_MS, REMOUNT_DELAY_MS * 2 ** Math.max(0, mount.failures - 1))
+    mount.retry = setTimeout(() => {
+      mount.retry = undefined
+      if (stopped || mounts.get(id) !== mount || statuses.get(id)?.state === 'needs-sign-in') return
+      void remount(id, () => mounts.get(id) === mount)
+    }, delay)
+    mount.retry.unref?.()
   }
 
   function referencedConnectorSecrets(id) {
@@ -716,7 +738,10 @@ export function install(rt) {
               rt.warn('ds-bot: connector %s token refresh discarded: the connection changed while it was being written', id)
               return false
             }
-            throw error
+            // Everything inside this mutation is a local write: a failure here
+            // is persistence, not the transient network outage the gateway
+            // answers with 503.
+            throw Object.assign(error, { refreshPersistence: true })
           }
         })
       } catch (error) {
@@ -725,7 +750,10 @@ export function install(rt) {
           return false
         }
         if (oauth.invalidGrant(error)) statuses.set(id, { state: 'needs-sign-in', error: 'Sign in again', owner: 'refresh' })
-        else statuses.set(id, { state: 'error', error: reason(error), owner: 'refresh' })
+        else statuses.set(id, {
+          state: 'error', error: reason(error), owner: 'refresh',
+          ...(error?.refreshPersistence === true ? {} : { transientRefreshFailure: true }),
+        })
         rt.warn('ds-bot: connector %s token refresh failed (client: %s; %s)', id, path, oauth.invalidGrant(error) ? 'invalid_grant' : 'refresh error')
         return false
       }

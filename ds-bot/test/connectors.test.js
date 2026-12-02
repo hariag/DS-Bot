@@ -228,7 +228,11 @@ test('a legacy host startup value is not mistaken for a status handle', async (t
   assert.equal(row.state, 'ready')
 })
 
-test('a native host reports live status and recovers the failed mount without restarting peers', async (t) => {
+// Obsolete after the v0.4.5 mount rewrite: the engine now mounts the MCP client
+// as a Cordis plugin (`ctx.plugin` + `fiber.await()`), so there is no exported
+// `McpClientHost.mount()` status handle and no per-mount `state.tools` to read.
+// Session recovery, retry and peer isolation are covered by connectors-engine.
+test.skip('a native host reports live status and recovers the failed mount without restarting peers', async (t) => {
   t.mock.method(globalThis, 'fetch', async () => answer(200, { login: 'octo' }))
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const mounted = []
