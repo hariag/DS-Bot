@@ -37422,6 +37422,8 @@ function teamActions({ call: call2, after, partFor, roster, ui, live, cards, hel
     telemetryClearLog: () => call2("telemetry-clear-log"),
     telemetryClientError: (payload) => call2("telemetry-client-error", payload).catch(() => {
     }),
+    reportClientError: (payload) => call2("client-error", payload).catch(() => {
+    }),
     repoStars: () => call2("repo-stars"),
     // A failed action away from any form (a menu, the palette) shows as a toast.
     reportError: (error, where = "action") => {
@@ -80632,6 +80634,11 @@ var OverlayBoundary = class extends import_react84.Component {
       errorName: typeof error?.name === "string" ? error.name : "Error",
       errorCode: typeof error?.code === "string" ? error.code : void 0,
       where: `overlay.${name}`,
+      stack: typeof error?.stack === "string" ? error.stack : void 0
+    });
+    this.props.actions?.reportClientError?.({
+      where: `overlay:${name}`,
+      message: String(error?.message ?? error ?? "error").slice(0, 500),
       stack: typeof error?.stack === "string" ? error.stack : void 0
     });
     try {

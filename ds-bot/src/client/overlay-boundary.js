@@ -36,6 +36,13 @@ export class OverlayBoundary extends Component {
       where: `overlay.${name}`,
       stack: typeof error?.stack === 'string' ? error.stack : undefined,
     })
+    // Persist the overlay name and message in the host diagnostics log too: the
+    // telemetry switch can be off, and then the only copy lived in renderer memory.
+    this.props.actions?.reportClientError?.({
+      where: `overlay:${name}`,
+      message: String(error?.message ?? error ?? 'error').slice(0, 500),
+      stack: typeof error?.stack === 'string' ? error.stack : undefined,
+    })
     try {
       this.props.onDismiss?.()
     } catch (failure) {

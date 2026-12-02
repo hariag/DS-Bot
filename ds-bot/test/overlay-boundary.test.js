@@ -301,6 +301,21 @@ test('OverlayBoundary isolates a crashing NewChat, dismisses it, notifies the us
   assert.equal(collect(reopened, n => n.props?.className === 'bt-newchat-ok').length, 1, 'reopening via + works immediately')
 })
 
+test('a crashed overlay reports its name to the host diagnostics sink', () => {
+  const { react, render } = createRuntime()
+  const { OverlayBoundary } = loadModule(react)
+  let reported
+  function Boom() {
+    throw new Error('details boom')
+  }
+  render(react.createElement(OverlayBoundary, {
+    name: 'panel',
+    actions: { reportClientError: payload => { reported = payload }, notice() {} },
+  }, react.createElement(Boom)))
+  assert.equal(reported.where, 'overlay:panel')
+  assert.match(reported.message, /details boom/)
+})
+
 test('OverlayBoundary stays quiet during linger after a crash and resets only on explicit reopen', () => {
   const { react, render } = createRuntime()
   const { OverlayBoundary, clearClientErrors } = loadModule(react)
