@@ -103,6 +103,24 @@ test('warnings are kept, cleaned, written to the log, and read back after a rest
   quiet.mock.restore()
 })
 
+test('noteFailure with source client keeps an overlay name and stack', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-diag-client-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  t.mock.method(console, 'error', () => {})
+  const rt = host(home)
+  rt.noteFailure({
+    level: 'error',
+    source: 'client',
+    text: 'overlay:panel: details boom',
+    stack: 'Error: details boom\n    at Details',
+  })
+  const [entry] = await rt.diagnostics.entries()
+  assert.equal(entry.level, 'error')
+  assert.equal(entry.source, 'client')
+  assert.match(entry.text, /overlay:panel: details boom/)
+  assert.match(entry.stack, /at Details/)
+})
+
 test('reports hide private Bot and group names, custom provider ids, and workspace paths', async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'ds-bot-diag-private-'))
   t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
