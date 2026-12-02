@@ -1021,6 +1021,21 @@ export function install(rt) {
 
   // --- view & endpoints ---------------------------------------------------
 
+  // Count the tools this connector's fiber registered. Upstream v0.4.5 reads
+  // `gateways.gw.toolCount`, but this fork's gateway does not expose it; the
+  // fiber's tool registry is the live source and does not depend on a legacy
+  // `mount.state` snapshot.
+  const mountedToolCount = (id) => {
+    try {
+      const all = mounts.get(id)?.fiber?.ctx?.tools?.getAll?.()
+      if (!Array.isArray(all)) return 0
+      const prefix = `mcp__${id}__`
+      return all.filter(tool => typeof tool?.name === 'string' && tool.name.startsWith(prefix)).length
+    } catch {
+      return 0
+    }
+  }
+
   const rowFor = (entry) => {
     const saved = state.connectors?.[entry.id]
     const { state: state_, error } = connectorState(entry.id)
@@ -1043,7 +1058,7 @@ export function install(rt) {
       // The v0.4.5 mount model keeps status in the Fiber (no `mount.state`); the
       // legacy field survived the merge and made every ready connector throw
       // here, flooding diagnostics and breaking the connector inbox source.
-      tools: state_ === 'ready' ? gateways.gw?.toolCount?.(entry.id) ?? 0 : 0,
+      tools: state_ === 'ready' ? mountedToolCount(entry.id) : 0,
       ...(entry.custom !== undefined ? { custom: true } : {}),
       ...(pendings.has(entry.id) ? { pending: pendings.get(entry.id).row } : {}),
       // The client form shows this address: the service's app must answer on it.
