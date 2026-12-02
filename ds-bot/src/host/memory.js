@@ -3439,19 +3439,6 @@ export function install(rt) {
     return paths.some(path => (readManifest(journalShardsDir(path))?.shards?.length ?? 0) > 0)
   }
 
-  // Every change the owner's scopes made, oldest first across the logs they
-  // landed in. A row outside those scopes is not the owner's to see or undo.
-  async function ownerRowsAsync(panel) {
-    const keys = new Set(Object.values(panel.scopes).map(scopeKey))
-    const paths = await journalPathsOfAsync(panel)
-    const lists = await Promise.all(paths.map(path => journalRowsAsync(path)))
-    const rows = []
-    for (const list of lists) {
-      for (const row of list) if (keys.has(row.scope)) rows.push(row)
-    }
-    return rows.sort((a, b) => String(a.time).localeCompare(String(b.time)))
-  }
-
   // Reads a change log backwards in bounded 64 KB byte chunks asynchronously so
   // paging history never loads a large append-only journal synchronously into memory.
   async function* reverseJournalChunksAsync(path, chunkBytes = JOURNAL_TAIL_BYTES) {
@@ -3504,6 +3491,20 @@ export function install(rt) {
 
   const HISTORY_PAGE = 50
   const cmpTime = (a, b) => (a < b ? -1 : a > b ? 1 : 0)
+
+  function isRowRestoredInJournalPaths(paths, keys, id) {
+    for (const path of paths) {
+      if (journalRows(path).some(row => keys.has(row.scope) && row.restored === id)) return true
+      const shardsDir = journalShardsDir(path)
+      const shards = readManifest(shardsDir)?.shards ?? []
+      for (let i = shards.length - 1; i >= 0; i -= 1) {
+        const db = journalPool.getReadOnly(join(shardsDir, shards[i].file))
+        const found = db.prepare('SELECT scope FROM rows WHERE restored = ? LIMIT 1').get(id)
+        if (found !== undefined && keys.has(found.scope)) return true
+      }
+    }
+    return false
+  }
 
   function findRowByIdInJournalPaths(paths, keys, id) {
     for (const path of paths) {
@@ -3711,11 +3712,12 @@ export function install(rt) {
     await queued(async () => {
       await recoverPending()
       // Only a change the owner's own scopes made can be undone: the row comes
-      // from the same logs memory-history reads.
-      const rows = await ownerRowsAsync(panel)
-      const row = rows.find(record => record.id === id)
+      // from the same logs memory-history reads, including rotated shards.
+      const paths = journalPathsOf(panel)
+      const keys = new Set(Object.values(panel.scopes).map(scopeKey))
+      const row = findRowByIdInJournalPaths(paths, keys, id)
       if (row === undefined) throw new Error('That change is not in the change log of this memory.')
-      const alreadyRestored = rows.some(record => record.restored === id)
+      const alreadyRestored = isRowRestoredInJournalPaths(paths, keys, id)
       if (alreadyRestored) throw new Error('That change is already restored.')
       const scope = journalScope(row.scope)
       if (scope === undefined || !flatFile(row.file)) {
