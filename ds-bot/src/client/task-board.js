@@ -3341,6 +3341,8 @@ export function TaskBoard(props) {
 function ScopedTaskBoard({ scope, title, close, request = call, goal, resolveReview, refreshGoal, currentRoomGoal, initialReview = false, initialCardId, initialProject, visitSource, visitRetired, backToPersonal = false, instanceId }) {
   const [visible, setVisible] = useState(true)
   const [snapshot, setData] = useState(null)
+  const snapshotRef = useRef(null)
+  snapshotRef.current = snapshot
   const [error, setError] = useState('')
   const [search, setSearch] = useState('')
   const [filtersOpen, setFiltersOpen] = useState(false)
@@ -3491,6 +3493,15 @@ function ScopedTaskBoard({ scope, title, close, request = call, goal, resolveRev
     window.addEventListener('focus', refresh)
     return () => { clearInterval(timer); window.removeEventListener('focus', refresh) }
   }, [key, selectedCard, createFor, visible])
+  useEffect(() => {
+    if (!visible) return undefined
+    const timer = setTimeout(() => {
+      if (snapshotRef.current !== null) return
+      setError(t('Unable to load board'))
+      void request('client-error', { where: 'overlay:task-board', message: 'board-list watchdog timeout' }).catch(() => {})
+    }, BOARD_LIST_TIMEOUT_MS + 5_000)
+    return () => clearTimeout(timer)
+  }, [key, visible])
   const settle = async (id, result, epoch) => {
     if (!current(epoch) || pendingRef.current !== id) return
     if (!finalOperation(result?.state)) { setError(t('Action outcome is unknown; check it before making another change.')); return }

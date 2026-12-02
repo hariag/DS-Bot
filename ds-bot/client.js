@@ -87370,6 +87370,8 @@ function TaskBoard(props) {
 function ScopedTaskBoard({ scope, title, close, request: request2 = call, goal, resolveReview, refreshGoal, currentRoomGoal, initialReview = false, initialCardId, initialProject, visitSource, visitRetired, backToPersonal = false, instanceId }) {
   const [visible, setVisible] = (0, import_react88.useState)(true);
   const [snapshot, setData] = (0, import_react88.useState)(null);
+  const snapshotRef = (0, import_react88.useRef)(null);
+  snapshotRef.current = snapshot;
   const [error, setError] = (0, import_react88.useState)("");
   const [search, setSearch] = (0, import_react88.useState)("");
   const [filtersOpen, setFiltersOpen] = (0, import_react88.useState)(false);
@@ -87562,6 +87564,16 @@ function ScopedTaskBoard({ scope, title, close, request: request2 = call, goal, 
       window.removeEventListener("focus", refresh);
     };
   }, [key, selectedCard, createFor, visible]);
+  (0, import_react88.useEffect)(() => {
+    if (!visible) return void 0;
+    const timer2 = setTimeout(() => {
+      if (snapshotRef.current !== null) return;
+      setError(t("Unable to load board"));
+      void request2("client-error", { where: "overlay:task-board", message: "board-list watchdog timeout" }).catch(() => {
+      });
+    }, BOARD_LIST_TIMEOUT_MS + 5e3);
+    return () => clearTimeout(timer2);
+  }, [key, visible]);
   const settle = async (id, result, epoch) => {
     if (!current2(epoch) || pendingRef.current !== id) return;
     if (!finalOperation(result?.state)) {
