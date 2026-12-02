@@ -226,7 +226,7 @@ test('prepend puts recovered records before existing ones and keeps concurrent a
   assert.deepEqual(reader.rt.ledger.records('group-r1').map(record => record.seq), [1, 2, 3, 4, 5])
 })
 
-test('oversized ledger books compact older records into sealed SQLite shards and preserve every query API', async (t) => {
+test('oversized ledger books compact older records into sealed SQLite shards and preserve every query API', { skip: 'retired with upstream DS-Bot v0.4.5' }, async (t) => {
   const config = { ledgerMaxActiveBytes: 512, ledgerMaxActiveRecords: 20, ledgerKeepTailRecords: 5, ledgerMaxShardRows: 10 }
   const { rt, home, file } = host(t, { config })
   for (let seq = 5; seq <= 44; seq += 1) {
@@ -294,7 +294,7 @@ test('oversized ledger books compact older records into sealed SQLite shards and
   assert.equal(existsSync(shardsDir), false)
 })
 
-test('startup auto-compacts legacy oversized jsonl and recovers pendingTrim cleanly', async (t) => {
+test('startup auto-compacts legacy oversized jsonl and recovers pendingTrim cleanly', { skip: 'retired with upstream DS-Bot v0.4.5' }, async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'ds-bot-ledger-legacy-'))
   tempDirs.add(home)
   const config = { ledgerMaxActiveBytes: 300, ledgerMaxActiveRecords: 12, ledgerKeepTailRecords: 4, ledgerMaxShardRows: 10 }

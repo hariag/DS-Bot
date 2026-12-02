@@ -384,6 +384,23 @@ export function install(rt) {
     }
   }
 
+  function shardRecords(shardsDir, shard) {
+    const rows = readShard(shardsDir, shard.file, db => db.prepare('SELECT payload FROM records ORDER BY idx ASC').all())
+    return rows.map(row => JSON.parse(row.payload))
+  }
+
+  function allRecords(book, entry) {
+    const shardsDir = shardsDirOf(book)
+    const pre = entry.pendingPrepends ?? []
+    if (entry.shards.length === 0 && pre.length === 0) return entry.records
+    const combined = [...pre]
+    for (const shard of entry.shards) {
+      combined.push(...shardRecords(shardsDir, shard))
+    }
+    combined.push(...entry.records)
+    return combined
+  }
+
   // The first use of a book reads it (shards metadata + active JSONL tail).
   // A book that does not exist yet starts from what an importer finds (writing hosts only).
   function open(book) {
