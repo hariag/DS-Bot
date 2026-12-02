@@ -646,7 +646,7 @@ export function install(rt) {
         senderAddress: opts.senderAddress,
         senderBotId: opts.senderBotId,
         bodyPreview: opts.bodyPreview ?? renderedText.slice(0, 400),
-        payload: { ...(opts.payload ?? {}), renderedText },
+        payload: { ...opts.payload, renderedText },
         dshIdempotencyKey: idempotencyKey,
         wake: false,
       })

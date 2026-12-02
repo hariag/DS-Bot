@@ -1216,7 +1216,7 @@ const releaseIsDone = release => {
     listStates(scope) {
       if (!validId(scope)) throw new Error('invalid scope')
       const saved = new Map(getAllBoardObjects('state').filter(state => state.scope === scope).map(state => [state.status, state]))
-      return Object.entries(STATE_DEFAULTS).map(([status, fallback]) => ({ kind:'state', id:status, scope, status, revision:0, ...fallback, ...(saved.get(status) ?? {}) }))
+      return Object.entries(STATE_DEFAULTS).map(([status, fallback]) => ({ kind:'state', id:status, scope, status, revision:0, ...fallback, ...saved.get(status) }))
     },
     updateState({ operationId, actor, scope, stateId, expectedRevision, value }) {
       requireId(actor, 'actor')

@@ -1309,7 +1309,7 @@ export function install(rt) {
   ctx.effect(() => () => {
     stopped = true
     clearTimeout(waitingForSchedules)
-    return Promise.allSettled([writing, retiring, sweeping, rt.stopRetiringTasks?.(), ...noteOps.values(), ...activePreloads, ...noteReads.values()]).finally(() => lock.release())
+    return Promise.allSettled([writing, retiring, sweeping, rt.stopRetiringTasks?.(), ...noteOps.values(), ...activePreloads, ...noteReads.values(), ...[...homeDrains].map(drain => Promise.resolve().then(drain))]).finally(() => lock.release())
   }, 'ds-bot: state lock')
 
   const botOf = id => (id === undefined ? undefined : own(state.bots, id))
@@ -1581,7 +1581,7 @@ export function install(rt) {
   Object.assign(rt, {
     state, load, save, refresh, readOnly, hasLoaded, hasExistingTeamData, retireParts, isRetiring, syncReadOnly, own, onSaved, onAdopted, closeCard,
     readSegmentNote, readSegmentNoteAsync, preloadSegmentNotes, writeSegmentNote, deleteSegmentNotes,
-    teamWriteAccess,
+    teamWriteAccess, requireHomeLock, onHomeDrain,
     botOf, roomOf, isMain, chatOf, sessionOfRoom, selfOf, isBotSession, isTeamSession,
     chatOwners, taskOwners, groupOwners, roomOwners, pastOwners,
     cacheAffinityOf, setCacheAffinity, forgetCacheAffinity,

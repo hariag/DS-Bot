@@ -3010,7 +3010,7 @@ export function install(rt) {
         timer = setTimeout(resolve, left)
         timer.unref?.()
       })
-      await Promise.race([Promise.allSettled([...outboundWork]), timeout])
+      await Promise.race([Promise.allSettled(outboundWork), timeout])
       clearTimeout(timer)
     }
   }

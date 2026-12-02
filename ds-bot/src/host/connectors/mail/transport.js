@@ -297,7 +297,7 @@ export function connectGmail(account, deps = {}) {
     const response = await (deps.fetch ?? fetch)(`https://gmail.googleapis.com/gmail/v1/users/me${path}`, {
       ...init,
       signal: init.signal ?? AbortSignal.timeout(30_000),
-      headers: { Authorization: `Bearer ${deps.token()}`, 'Content-Type': 'application/json', ...(init.headers ?? {}) },
+      headers: { Authorization: `Bearer ${deps.token()}`, 'Content-Type': 'application/json', ...init.headers },
     })
     if (response.status === 401 && !retried && deps.refresh) {
       await response.body?.cancel?.().catch(() => {})

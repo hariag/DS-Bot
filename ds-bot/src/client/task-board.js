@@ -2216,8 +2216,8 @@ function StatesView({ states, disabled, onUpdate }) {
     h('div', { className:'bt-board-section-heading' }, h('h3', null, t('States')), h('p', null, t('Customize the labels and colors of the fixed workflow states.'))),
     h('div', { className:'bt-planning-grid' }, states.map(state => h('article', { key:state.status, className:'bt-planning-card' },
       h('header', null, h('strong', null, t(STATUS_LABELS[state.status] ?? state.status)), h('span', { className:'bt-work-status' }, state.group ?? '')),
-      h('label', { className:'bt-field' }, h('span', null, t('Label')), h('input', { value:draft[state.status]?.label ?? '', disabled:disabled || busy === state.status, 'aria-label':t('Label'), onChange:event => setDraft(current => ({ ...current, [state.status]:{ ...(current[state.status] ?? {}), label:event.target.value } })) })),
-      h('label', { className:'bt-field' }, h('span', null, t('Color')), h('input', { type:'color', value:draft[state.status]?.color ?? '#94a3b8', disabled:disabled || busy === state.status, 'aria-label':t('Color'), onChange:event => setDraft(current => ({ ...current, [state.status]:{ ...(current[state.status] ?? {}), color:event.target.value } })) })),
+      h('label', { className:'bt-field' }, h('span', null, t('Label')), h('input', { value:draft[state.status]?.label ?? '', disabled:disabled || busy === state.status, 'aria-label':t('Label'), onChange:event => setDraft(current => ({ ...current, [state.status]:{ ...current[state.status], label:event.target.value } })) })),
+      h('label', { className:'bt-field' }, h('span', null, t('Color')), h('input', { type:'color', value:draft[state.status]?.color ?? '#94a3b8', disabled:disabled || busy === state.status, 'aria-label':t('Color'), onChange:event => setDraft(current => ({ ...current, [state.status]:{ ...current[state.status], color:event.target.value } })) })),
       h('button', { type:'button', className:'bt-card-mini', disabled:disabled || busy === state.status, onClick:() => void save(state) }, t('Save'))))),
     error ? h('p', { className:'bt-form-error', role:'alert' }, error) : null)
 }

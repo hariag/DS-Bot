@@ -1179,7 +1179,7 @@ export function install(rt) {
       blocked = flat.includes('board-v1') || flat.includes('tasks.sqlite')
         // The Bot's private home stays closed even when nested quoting hides the
         // word from the tokenizer ($HOME may appear inside an awk program).
-        || /\$(?:HOME|\{HOME\})[^\s"\'`]*\.dsh\b/.test(flat) || /(?:^|[\s"\'`(=])\.dsh\/bot\b/.test(flat)
+        || /\$(?:HOME|\{HOME\})[^\s"'`]*\.dsh\b/.test(flat) || /(?:^|[\s"'`(=])\.dsh\/bot\b/.test(flat)
       // A path to the ordinary workspace may share rt.home with board-v1.
       // Resolve individual shell words (including symlinks) instead of blocking
       // every command that mentions that home. Check directory arguments too.
@@ -1225,7 +1225,7 @@ export function install(rt) {
             path = path.replace(/^\$(?:HOME|\{HOME\})(?=\/|$)/, homedir())
             path = path.replace(/^\$(?:PWD|\{PWD\})(?=\/|$)/, folder ?? base ?? process.cwd())
             if (path === '~' || path.startsWith('~/')) path = homedir() + path.slice(1)
-            return path.replace(/[*?\[].*$/, '')
+            return path.replace(/[*?[].*$/, '')
           }
           const requested = typeof args.cwd === 'string' ? args.cwd : typeof args.workdir === 'string' ? args.workdir : undefined
           const requestedPath = requested === undefined ? undefined : expand(requested, base)

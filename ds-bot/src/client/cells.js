@@ -1410,7 +1410,7 @@ export function ChatRows({ items, sessionId, roster, actions, useUi = NOOP_UI, c
     const out = []
     if (showNew) out.push(h(NewDivider, { key: `${key}:new` }))
     if (pause) out.push(h('div', { key: `${key}:clock`, className: 'bt-time-sep', role: 'separator' }, clockLabel(row.time)))
-    out.push(anchored)
+    out.push(shown)
     return out
   })
 }

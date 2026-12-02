@@ -446,9 +446,7 @@ test('aligned raw messages preserve the trusted order without ledger duplication
   groupEvents.set('relay-current', events)
   rt.groupLinesAfter = async () => texts.map((text, index) => ({ who: 'User', text, seq: index + 1, eventSeq: 41 + index, messageId: 'm-' + index, eventSession: 'relay-current' }))
   const context = await reviewContext(rt, { roomId: 'r', ownerSessionId: 'g', sessionId: 'g' })
-  assert.deepEqual(context.filter(line => line.source !== 'snapshot'), [
-    ...texts.map((text, index) => ({ source: 'user', text, id: 'u' + (41 + index) })),
-  ], 'each verified event takes its ledger position exactly once; corroboration adds no separate entry')
+  assert.deepEqual(context.filter(line => line.source !== 'snapshot'), texts.map((text, index) => ({ source: 'user', text, id: 'u' + (41 + index) })), 'each verified event takes its ledger position exactly once; corroboration adds no separate entry')
 })
 
 test('group chat references require manual review', async t => {

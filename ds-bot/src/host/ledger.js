@@ -19,13 +19,9 @@ import { replaceFile } from './files.js'
 import { pidAlive } from './home-lock.js'
 import { searchTextFor } from './search-text.js'
 import {
-  compactRecordsToShards,
   createShardPool,
   manifestStamp,
-  prependRecordsToShards,
   recoverPendingTrim,
-  scanJsonLines,
-  sliceAfterLines,
 } from './sqlite-shard-store.mjs'
 
 const SEARCH_MAX = 20
@@ -34,6 +30,7 @@ const GROUP_TERMS_MAX = 8
 const GROUP_QUERY_MAX = 200
 const MAX_BOOKS = 32
 const MAX_BYTES = 32 * 1024 * 1024
+const DEFAULT_MAX_ACTIVE_RECORDS = 2_000
 const LEDGER_CONCURRENCY = 8
 // `bookFile()` hashes non-plain book ids into 32-char lowercase hex stems; directory-scan
 // `preload()` skips those stems so it never caches a file under its hash instead of its real id.
@@ -300,12 +297,8 @@ export function install(rt) {
   const shardsDirOf = book => `${pathOf(book)}.shards`
   const writes = () => rt.readOnly?.() === undefined
 
-  const maxActiveBytes = rt.config?.ledgerMaxActiveBytes ?? DEFAULT_MAX_ACTIVE_BYTES
   const maxActiveRecords = rt.config?.ledgerMaxActiveRecords ?? DEFAULT_MAX_ACTIVE_RECORDS
   const defaultTail = maxActiveRecords >= 2 ? Math.max(1, Math.min(500, Math.floor(maxActiveRecords / 4))) : 1
-  const keepTailRecords = rt.config?.ledgerKeepTailRecords ?? defaultTail
-  const maxShardBytes = rt.config?.ledgerMaxShardBytes ?? DEFAULT_MAX_SHARD_BYTES
-  const maxShardRows = rt.config?.ledgerMaxShardRows ?? DEFAULT_MAX_SHARD_ROWS
 
   const pool = createShardPool({ maxOpen: 4 })
   // A DSH can keep reading after another instance takes the team lock. Windows
@@ -389,109 +382,6 @@ export function install(rt) {
     } catch {
       return undefined
     }
-  }
-
-  function insertLedgerRows(db, batch) {
-    const stmt = db.prepare('INSERT INTO records(seq, event, record_id, anchor_id, anchor_from, time, text_lower, payload) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-    for (const record of batch) {
-      stmt.run(
-        Number.isInteger(record.seq) ? record.seq : null,
-        typeof record.event === 'string' ? record.event : null,
-        typeof record.id === 'string' && record.event === undefined ? record.id : null,
-        record.event === 'anchor' && typeof record.id === 'string' ? record.id : null,
-        record.event === 'anchor' && Number.isInteger(record.from) ? record.from : null,
-        typeof record.time === 'number' && Number.isFinite(record.time) ? Math.trunc(record.time) : null,
-        typeof record.text === 'string' ? record.text.toLowerCase() : '',
-        JSON.stringify(record),
-      )
-    }
-  }
-
-  function updateLedgerShardMeta(db, shard, batch) {
-    shard.count += batch.length
-    const stats = db.prepare('SELECT MIN(seq) AS minSeq, MAX(seq) AS maxSeq, MIN(time) AS minTime, MAX(time) AS maxTime FROM records').get()
-    shard.minSeq = stats?.minSeq ?? null
-    shard.maxSeq = stats?.maxSeq ?? null
-    shard.minTime = stats?.minTime ?? null
-    shard.maxTime = stats?.maxTime ?? null
-    const anchorRows = db.prepare("SELECT idx, anchor_id, anchor_from FROM records WHERE event = 'anchor' ORDER BY idx ASC").all()
-    if (anchorRows.length === 0) {
-      shard.anchors = []
-      return
-    }
-    const idxOffset = new Map()
-    const allIdx = db.prepare('SELECT idx FROM records ORDER BY idx ASC').all()
-    allIdx.forEach((row, offset) => idxOffset.set(row.idx, offset))
-    shard.anchors = anchorRows.map(row => ({
-      id: row.anchor_id,
-      ...(row.anchor_from !== null ? { from: row.anchor_from } : {}),
-      offset: idxOffset.get(row.idx) ?? 0,
-    }))
-  }
-
-  function shouldCompact(entry) {
-    return (entry.size >= maxActiveBytes || entry.records.length >= maxActiveRecords)
-      && entry.records.length > keepTailRecords
-  }
-
-  function compactBookSync(book, entry) {
-    const hotPath = pathOf(book)
-    const shardsDir = shardsDirOf(book)
-    const st = statFile(hotPath)
-    if (!st) return
-    const rawText = readFileSync(hotPath, 'utf8')
-    const scanned = scanJsonLines(rawText)
-    if (scanned.length <= keepTailRecords) return
-    const splitAt = scanned.length - keepTailRecords
-    const splitItem = scanned[splitAt]
-    const remainingTailText = rawText.slice(splitItem.startChar)
-    const prefixRecords = scanned.slice(0, splitAt).map(item => item.record)
-    const manifest = compactRecordsToShards({
-      hotPath,
-      shardsDir,
-      prefixRecords,
-      prefixRawLines: splitItem.startLine,
-      remainingTailText,
-      oldInode: st.ino,
-      maxShardBytes,
-      maxShardRows,
-      schemaSql: LEDGER_SCHEMA_SQL,
-      tableName: 'records',
-      insertRows: insertLedgerRows,
-      updateMeta: updateLedgerShardMeta,
-      pool,
-    })
-    const tailRecords = scanned.slice(splitAt).map(item => item.record)
-    entry.records = tailRecords
-    entry.bySeq = index(tailRecords)
-    entry.view = undefined
-    entry.torn = remainingTailText !== '' && !remainingTailText.endsWith('\n')
-    const nextStat = statFile(hotPath)
-    entry.size = nextStat ? nextStat.size : Buffer.byteLength(remainingTailText)
-    const nextBytes = Math.max(entry.size, 0)
-    if (books.get(book) === entry) totalBytes += nextBytes - (entry.bytes ?? 0)
-    entry.bytes = nextBytes
-    entry.ino = nextStat?.ino ?? 0
-    entry.dev = nextStat?.dev ?? entry.dev ?? 0
-    entry.shards = manifest?.shards ?? []
-    entry.mStamp = manifestStamp(shardsDir)
-  }
-
-  function shardRecords(shardsDir, shard) {
-    const rows = readShard(shardsDir, shard.file, db => db.prepare('SELECT payload FROM records ORDER BY idx ASC').all())
-    return rows.map(row => JSON.parse(row.payload))
-  }
-
-  function allRecords(book, entry) {
-    const shardsDir = shardsDirOf(book)
-    const pre = entry.pendingPrepends ?? []
-    if (entry.shards.length === 0 && pre.length === 0) return entry.records
-    const combined = [...pre]
-    for (const shard of entry.shards) {
-      combined.push(...shardRecords(shardsDir, shard))
-    }
-    combined.push(...entry.records)
-    return combined
   }
 
   // The first use of a book reads it (shards metadata + active JSONL tail).
@@ -1132,6 +1022,9 @@ export function install(rt) {
       return added.length
     }
     entry.pendingPrepends = [...added, ...(entry.pendingPrepends ?? [])]
+    const included = new Set(entry.records)
+    let wasTorn = false
+    let deltaBytes = 0
     const run = (writing.get(book) ?? Promise.resolve()).then(async () => {
       if (entry.pendingImport !== undefined) {
         await mkdir(dir, { recursive: true })

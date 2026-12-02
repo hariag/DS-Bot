@@ -511,7 +511,6 @@ export function install(rt) {
       efforts: (info.reasoning.efforts ?? []).map(effort => ({ id: effort.id, name: effort.name ?? effort.id, ...(effort.description ? { description: effort.description } : {}) })),
       ...(info.reasoning.defaultEffort === undefined ? {} : { defaultEffort: info.reasoning.defaultEffort }),
     }
-    if (generation !== catalogGeneration) return value
     const at = Date.now()
     for (const [key, entry] of reasoningCache) {
       if (at - entry.at >= CATALOG_TTL_MS) reasoningCache.delete(key)
@@ -554,13 +553,13 @@ export function install(rt) {
     for (const entry of entries) if (missing.has(entry.provider)) entry.needsKey = true
     // A key can arrive without an event (an environment variable at the next start), so
     // a provider listed with its key again lifts what its missing key blocked.
-    if (generation === catalogGeneration) rt.unblockBots?.({ keyed: new Set(entries.filter(entry => !entry.needsKey).map(entry => entry.provider)) })
+    rt.unblockBots?.({ keyed: new Set(entries.filter(entry => !entry.needsKey).map(entry => entry.provider)) })
     const used = new Set(Object.values(state.bots ?? {}).flatMap(bot => [bot.model, bot.appliedModel].filter(Boolean)))
     if (!localReasoning) {
       for (const ref of used) if (isLocal(ref)) used.delete(ref)
     }
     await Promise.all(entries.filter(entry => used.has(entry.ref)).map(async (entry) => {
-      const reasoning = await reasoningOf(entry.ref, generation)
+      const reasoning = await reasoningOf(entry.ref)
       if (reasoning !== undefined) entry.reasoning = reasoning
     }))
     if (localReasoning) catalogCache = { at: Date.now(), value: entries }
@@ -804,6 +803,23 @@ export function install(rt) {
   function withSessionModelScope(provider, model, scope, select) {
     const scoped = workspaceModels(`${provider}/${model}`, scope)
     return scoped === undefined ? select() : rt.withLocalAgentWorkspaceModels(provider, scoped, select)
+  }
+
+  async function restoreDefaultSelection(defaults, before) {
+    const delays = rt.config?.defaultModelRestoreDelaysMs ?? DEFAULT_MODEL_RESTORE_DELAYS_MS
+    for (let attempt = 0; ; attempt += 1) {
+      if (llm() === undefined) return
+      try {
+        await defaults.saveSelection(before)
+        return
+      } catch (error) {
+        if (!isNestedHmrError(error) || attempt >= delays.length || llm() === undefined) {
+          rt.warn('ds-bot: the default model was not restored: %s', error)
+          return
+        }
+        await new Promise(resolve => setTimeout(resolve, delays[attempt]))
+      }
+    }
   }
 
   function selectSessionModel(sessionId, { provider, model, reasoningEffort }, { force = false, modelScope } = {}) {

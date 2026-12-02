@@ -617,7 +617,7 @@ export function install(rt) {
     for (const rootWatch of [...rootWatches.values()]) closeRootWatch(rootWatch)
     watchSessions.clear()
     if (inFlightWatchOps.size > 0) {
-      await Promise.allSettled([...inFlightWatchOps])
+      await Promise.allSettled(inFlightWatchOps)
     }
     for (const rootWatch of [...rootWatches.values()]) closeRootWatch(rootWatch)
     watchSessions.clear()

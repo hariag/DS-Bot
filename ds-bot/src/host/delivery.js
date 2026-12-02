@@ -334,7 +334,7 @@ export function install(rt) {
     coordThroughSeq,
     coordExactSeq,
     shouldEnqueue,
-  }) {
+  }, { beforeAdmission, afterAdmission, onNotAdmitted, preparedMessage } = {}) {
     const from = rt.botOf(fromId)
     const to = rt.botOf(toId)
     if (to === undefined) throw Object.assign(new Error(`Unknown Bot ${toId}`), { delivered: false })

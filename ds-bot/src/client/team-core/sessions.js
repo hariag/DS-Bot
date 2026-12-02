@@ -393,7 +393,7 @@ export function createSessionStore({
           [sessionId]: {
             ...row,
             replyCount: row.replyCount ?? 0,
-            projectionValues: { ...(row.projectionValues ?? {}), turnOutline: nextOutline },
+            projectionValues: { ...row.projectionValues, turnOutline: nextOutline },
           },
         },
       }

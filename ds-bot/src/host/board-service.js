@@ -1443,7 +1443,7 @@ export function install(rt) {
     for (const waiter of uploadWaiters.splice(0)) waiter.reject(new Error('Board service is closing'))
     for (const reader of readers) void reader.cancel().catch(() => {})
     for (const worker of workers) void worker.terminate()
-    await Promise.allSettled([...active])
+    await Promise.allSettled(active)
     await instance?.driver.close()
     botWorkflow.close(); instance?.store.close(); instance = undefined
   })()

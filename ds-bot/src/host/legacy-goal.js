@@ -65,7 +65,7 @@ export function legacyGoalCards({ scope, principal, rooms = {}, bots = {}, pendi
       const overlay=validSaved && saved ? saved : undefined
       const isCurrent=!retired && goal===room.goal && stageIndex===goal.current && ['active','paused'].includes(goal.status)
       const position=retired || goal!==room.goal?'archived':stageIndex<goal.current?'previous':stageIndex>goal.current?'future':isCurrent?'current':'closed'
-      const details={...(task.boardDetails??{}),...(overlay?.details??{})}
+      const details={...task.boardDetails,...overlay?.details}
       const hidden=Array.isArray(overlay?.hiddenImages)?overlay.hiddenImages:[]
       const images=[...(Array.isArray(task.boardImages)?task.boardImages:[]),...(Array.isArray(overlay?.images)?overlay.images:[])]
         .filter(image=>image && typeof image.id==='string' && !hidden.includes(image.id))

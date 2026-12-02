@@ -15,6 +15,7 @@ import { UserMessageText } from './user-text.js'
 // The chat follows its end while the user is this close to it.
 const FOLLOW_PX = 80
 const scrollEnd = node => Math.max(0, node.scrollHeight - node.clientHeight)
+const EMPTY_LIST = Object.freeze([])
 const EMPTY_OBJ = {}
 const EMPTY_WORK = { bots: {}, approvals: [] }
 const EMPTY_SESSIONS = { ids: [], byId: {} }
@@ -398,7 +399,8 @@ function TurnRail({ scroller, revision, resetKey }) {
     const flow = element.querySelector('[data-bt-flow]')
     if (!flow) { setItems(EMPTY_LIST); return }
     const grouped = new Map()
-    for (const anchor of flow.querySelectorAll('[data-bt-chat-turn]')) {
+    const anchors = typeof flow.querySelectorAll === 'function' ? [...flow.querySelectorAll('[data-bt-chat-turn]')] : []
+    for (const anchor of anchors) {
       if (!anchor.firstElementChild) continue
       const turn = Number(anchor.getAttribute('data-bt-chat-turn'))
       if (!Number.isInteger(turn) || turn < 0) continue

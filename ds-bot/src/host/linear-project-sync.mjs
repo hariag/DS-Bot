@@ -71,7 +71,7 @@ function buildCommentBody(task, kind, operationId) {
 
 export function mapBoardTransitionToLinear(before, after, options = {}) {
   if (!after || typeof after !== 'object') return null
-  const states = { ...DEFAULT_STATES, ...(options.stateMap ?? {}) }
+  const states = { ...DEFAULT_STATES, ...options.stateMap }
   const syncCancelled = options.syncCancelled !== false
   const prevStatus = before?.status ?? null
   const nextStatus = after.status

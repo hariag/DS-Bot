@@ -21,9 +21,6 @@ import { output } from '../tools.js'
 export const GITHUB_SECRET = 'GITHUB_TOKEN'
 const MCP_CLIENT = '@deepseek-ai/dsh-mcp-client'
 const CHECK_TIMEOUT_MS = 15_000
-const MCP_STARTUP_TIMEOUT_MS = 20_000
-const REMOUNT_DELAY_MS = 1_000
-const MAX_REMOUNT_DELAY_MS = 60_000
 const SIGN_IN_TIMEOUT_MS = 10 * 60_000
 const BOT_RETRY_COOLDOWN_MS = 5_000
 const SECRET_REF = /\$DSH_SECRET_([A-Z][A-Z0-9_]*)/g
@@ -59,12 +56,25 @@ export function install(rt) {
   const botRetries = new Map()
   const botRetryCooldowns = new WeakMap()
   const statuses = new Map()
+  const alertSince = new Map()
+  let lastConnectorInboxSig = ''
+  const pluginP = {}
   const pendings = new Map()
   const refreshes = new Map()
   const connectionEpochs = new Map()
   const connectorMutations = new Map()
   const gateways = { gw: null }
   let mcpClient
+
+  const loadMcpPlugin = async () => {
+    pluginP.p ??= (async () => {
+      const loader = ctx.get?.('loader')
+      if (typeof loader?.import !== 'function') throw new Error('This DSH cannot load connectors')
+      const mod = await loader.import(MCP_CLIENT)
+      return loader.unwrapExports?.(mod) ?? mod?.default ?? mod
+    })()
+    return pluginP.p
+  }
 
   // An added remote server that signs in with OAuth takes the same shape as a
   // catalog OAuth entry, so credentials, mounts, refresh, and rows need no
@@ -75,7 +85,7 @@ export function install(rt) {
     return { ...added, auth: { kind: 'oauth' }, remote: { url: custom.url } }
   }
   const entries = () => {
-    const list = [...CATALOG.filter(entry => entry.id !== 'github' || options !== null)]
+    const list = CATALOG.filter(entry => entry.id !== 'github' || options !== null)
     for (const [id, saved] of Object.entries(state.connectors ?? {})) {
       if (saved?.custom) list.push(customEntry(id, saved.custom))
     }
@@ -139,7 +149,7 @@ export function install(rt) {
     if (entry === undefined || !hasCredential(id)) return undefined
     let url = entry.custom?.url ?? entry.remote?.url
     if (url === undefined) return undefined
-    const headers = { ...(entry.headers ?? {}) }
+    const headers = { ...entry.headers }
     // An added server keeps the headers the user typed; its sign-in token goes on top.
     for (const [name, raw] of Object.entries(entry.custom?.headers ?? {})) {
       headers[name] = String(raw).replace(SECRET_REF, (_m, n) => rt.secretValue(n) ?? '')
@@ -177,28 +187,6 @@ export function install(rt) {
     await gw.listen()
     if (stopped || gateways.gw !== gw) throw new Error('Connector gateway is closed')
     return gw
-  }
-
-  const loadMcpClient = () => {
-    mcpClient ??= (async () => {
-      const loader = ctx.get?.('loader')
-      if (typeof loader?.import !== 'function') throw new Error('This DSH cannot load connectors')
-      const mod = await loader.import(MCP_CLIENT)
-      const plugin = loader.unwrapExports?.(mod) ?? mod?.default ?? mod
-      const Host = mod?.McpClientHost ?? plugin?.McpClientHost
-      if (stopped) return undefined
-      if (typeof Host === 'function') {
-        const host = new Host(ctx.isolate?.('mcpClientHost') ?? ctx)
-        return config => host.mount(host.validate(config, ['ds-bot', 'connectors', config.serverName]))
-      }
-      // Older DSH versions report only startup readiness through the plugin fiber;
-      // whatever the fiber resolves to is not a status handle.
-      return config => {
-        const fiber = ctx.plugin(plugin, { ...config, failOnStartupError: true })
-        return { ready: fiber.await().then(() => undefined), dispose: () => fiber.dispose() }
-      }
-    })().catch(error => { mcpClient = undefined; throw error })
-    return mcpClient
   }
 
   const resolveRefs = (value) => String(value).replace(SECRET_REF, (_m, name) => rt.secretValue(name) ?? '')
@@ -404,7 +392,7 @@ export function install(rt) {
     }
   }
   const saveState = async (id, patch) => {
-    state.connectors = { ...(state.connectors ?? {}), [id]: { ...state.connectors?.[id], ...patch } }
+    state.connectors = { ...state.connectors, [id]: { ...state.connectors?.[id], ...patch } }
     await rt.save()
   }
 
@@ -1007,6 +995,7 @@ export function install(rt) {
   // --- view & endpoints ---------------------------------------------------
 
   const rowFor = (entry) => {
+    const mount = mounts.get(entry.id)
     const saved = state.connectors?.[entry.id]
     const { state: state_, error } = connectorState(entry.id)
     const connected = hasCredential(entry.id)

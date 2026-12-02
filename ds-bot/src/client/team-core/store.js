@@ -85,7 +85,7 @@ export function createTeamStore({
     inbox: false,
     chatCovered: false,
     messageJump: null,
-    ...(extraUi ?? {}),
+    ...extraUi,
   })
 
   let sidebarSaved = readSidebar(storage)
@@ -97,7 +97,7 @@ export function createTeamStore({
     collapsedWidth: 0,
     collapsed: false,
   })
-  const surface = createSource({ mode: readMode(), ...(surfaceExtra ?? {}) })
+  const surface = createSource({ mode: readMode(), ...surfaceExtra })
 
   const activity = createSource({})
   const work = createSource(NO_WORK)

@@ -178,7 +178,7 @@ export function createGoalBoardEditor(rt) {
       const changed=cardDetails(value,effective)
       before=Object.fromEntries(Object.keys(value).map(key=>[key,effective[key]]))
       after=Object.fromEntries(Object.keys(value).map(key=>[key,changed[key]]))
-      next.details={...(next.details??{}),...after}
+      next.details={...next.details,...after}
     } else if(kind==='comment') {
       if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).some(key=>key!=='text')||typeof value.text!=='string'||!value.text.trim()||Buffer.byteLength(value.text)>2048)throw invalid('Invalid card comment')
       if(card.comments.filter(comment=>!comment.workflowAction).length>=100)throw invalid('Card comment limit reached')
@@ -201,7 +201,7 @@ export function createGoalBoardEditor(rt) {
     next.revision+=1
     const again=lookup(scope,payload.taskId,payload.expectedRevision,payload.expectedBoardRevision,payload.expectedPosition)
     if(again.room!==room||again.goal!==goal||again.stage!==stage||again.task!==task)throw invalid('Goal task changed; refresh the board')
-    goal.boardCards={...(table??{}),[card.id]:next}
+    goal.boardCards={...table,[card.id]:next}
     snapshots.set(payload.operationId,{taskId:card.id,previous:saved})
     return {taskId:card.id,revision:goal.revision,boardRevision:next.revision}
   }

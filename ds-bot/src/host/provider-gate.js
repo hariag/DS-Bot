@@ -20,7 +20,6 @@ const GATE_STORES_KEY = Symbol.for('ds-bot:provider-gate-stores')
 const gateStores = () => (globalThis[GATE_STORES_KEY] ??= new WeakMap())
 
 function storeKeyOf(ctx) {
-  if (ctx?.root !== undefined && typeof ctx.root === 'object' && ctx.root !== null) return ctx.root
   const llm = serviceOf(ctx, 'llm')
   if (llm !== undefined && typeof llm === 'object' && llm !== null) return llm
   return typeof ctx === 'object' && ctx !== null ? ctx : undefined

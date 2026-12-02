@@ -3670,7 +3670,7 @@ export function install(rt) {
         if (turns.size === 0 && !round.slots.some(slot => slot.status === 'waiting') && (round.kickoff || waitingLines(agent).length === 0)) break
       }
       round.closed = true
-      await Promise.allSettled([...turns])
+      await Promise.allSettled(turns)
     } finally {
       signal.removeEventListener('abort', onAbort)
       delete round.nudge

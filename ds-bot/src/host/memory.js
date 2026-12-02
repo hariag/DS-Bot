@@ -25,7 +25,7 @@
 // provider's prefix cache holds; a fresh part, or a checkpoint (which breaks the cache
 // anyway), freezes it anew.
 import { createHash, randomUUID } from 'node:crypto'
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, statSync, unlinkSync, watch, writeFileSync } from 'node:fs'
 import { appendFile, mkdir, open as openFile, readdir, readFile, rename, stat, truncate, unlink, writeFile } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { setImmediate as yieldToLoop } from 'node:timers/promises'
@@ -3389,6 +3389,41 @@ export function install(rt) {
 
   // The logs a panel's scopes write to: the shared log, plus a private Bot's own
   // (or legacy per-Bot journal left from before toggling Private -> Public) read-only.
+  const journalPathsOf = (panel) => {
+    const paths = new Set()
+    for (const scope of Object.values(panel.scopes)) {
+      paths.add(journalFor(scopeKey(scope), 'restore').path)
+      if (scope.kind === 'bot') {
+        const ownLog = join(dirOf(scope), 'journal.jsonl')
+        if (existsSync(ownLog)) paths.add(ownLog)
+      }
+    }
+    return [...paths]
+  }
+
+  const readJournal = (path) => {
+    try {
+      return readFileSync(path, 'utf8')
+    } catch (error) {
+      if (error?.code === 'ENOENT') return ''
+      unreadable(path, error)
+    }
+  }
+
+  const journalRows = (path) => {
+    const shardsDir = journalShardsDir(path)
+    const { skipLines } = recoverPendingTrim(path, shardsDir, { writable: rt.readOnly?.() === undefined })
+    const raw = skipLines > 0 ? sliceAfterLines(readJournal(path), skipLines) : readJournal(path)
+    const rows = []
+    for (const line of raw.split('\n')) {
+      try {
+        const row = JSON.parse(line)
+        if (row !== null && typeof row === 'object') rows.push(row)
+      } catch { /* a half-written or foreign line is not a row */ }
+    }
+    return rows
+  }
+
   const journalPathsOfAsync = async (panel) => {
     const paths = new Set()
     for (const scope of Object.values(panel.scopes)) {
@@ -3706,6 +3741,7 @@ export function install(rt) {
       const rows = await ownerRowsAsync(panel)
       const row = rows.find(record => record.id === id)
       if (row === undefined) throw new Error('That change is not in the change log of this memory.')
+      const alreadyRestored = rows.some(record => record.restored === id)
       if (alreadyRestored) throw new Error('That change is already restored.')
       const scope = journalScope(row.scope)
       if (scope === undefined || !flatFile(row.file)) {

@@ -1,6 +1,6 @@
 {
   "name": "ds-bot",
-  "version": "0.4.5",
+  "version": "0.4.5+aios.20261202.1",
   "description": "DS Bot: a team of long-lived Bots for DeepSeek Harness, with Main Bots, Bot-to-Bot messages and group chats",
   "keywords": [
     "dsh-plugin",
@@ -133,9 +133,9 @@
     "ds-bot-mcp": "./bin/ds-bot-mcp.mjs"
   },
   "dsBot": {
-    "build": "aios-20261130.11",
+    "build": "aios-20261202.1",
     "fork": "hariag/DS-Bot",
-    "upstreamCommit": "5a9dc8d3dc9e2dc22679a97e7028476ace62640c",
+    "upstreamCommit": "eafb1caa20a3861c831c54733ba784d9d2138def",
     "changes": [
       "upstream-v0.4.3",
       "upstream-v0.4.3-board-adaptation",
@@ -184,7 +184,8 @@
       "task-board-inbox-my-board-localization",
       "turn-rail-i18n-parity",
       "windows-task-board-inbox-layout",
-      "windows-empty-queue-dock"
+      "windows-empty-queue-dock",
+      "upstream-v0.4.5"
     ],
     "forkCommit": "cf181a7c46326142edb503800c4a310d9620d746"
   }

@@ -862,7 +862,7 @@ export function install(rt) {
     try { def = ctx.tools?.get?.(exec.name, exec.agent) } catch { return }
     const props = def?.inputSchema?.properties ?? def?.parameters?.properties ?? def?.schema?.properties
     if (props === null || typeof props !== 'object' || !('session' in props)) return
-    exec.arguments = { ...(exec.arguments ?? {}), session: driverSessionOf(botId) }
+    exec.arguments = { ...exec.arguments, session: driverSessionOf(botId) }
   }
   // Driver sessions end after five idle minutes and ordinary calls never revive
   // them (#1821): a Bot back after a pause starts the session its call will use,

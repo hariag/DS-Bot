@@ -3,7 +3,6 @@
 import { randomUUID } from 'node:crypto'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { defineTool } from '@deepseek-ai/dsh-tools'
-import { hasToolSchemaReader, toolSchemas } from './dsh-tools-compat.js'
 import { readAvatar } from './avatar.js'
 import { carryPrefixReusableCompaction } from './cache-prefix.js'
 import {

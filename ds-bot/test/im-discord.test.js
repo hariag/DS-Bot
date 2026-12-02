@@ -140,7 +140,7 @@ test('a conversation is titled by its channel, a DM by the person', async (t) =>
   assert.equal(byId('23').chat.title, 'general', 'a channel read once keeps its name')
   assert.equal(byId('21').chat.kind, 'group')
   assert.equal(byId('20').chat.kind, 'direct')
-  const lookups = fake.calls.filter(call => call.method === 'GET' && /channels\/g1$/.test(call.path))
+  const lookups = fake.calls.filter(call => call.method === 'GET' && call.path.endsWith('channels/g1'))
   assert.equal(lookups.length, 1, 'the channel name is read once per connection')
 })
 
@@ -163,14 +163,14 @@ test('send chunks long text, buttons go on the last chunk, edit patches', async 
   t.after(() => { handle.stop(); fake.close() })
   await until(() => fake.sockets[0])
   const { messageId } = await handle.send({ key: 'dm1', kind: 'direct' }, { text: 'x'.repeat(4500), buttons: [{ data: 'q:q1:0', label: 'yes' }, { data: 'q:q1:1', label: 'no' }] })
-  const posts = fake.calls.filter(call => /messages$/.test(call.path) && call.method === 'POST')
+  const posts = fake.calls.filter(call => call.path.endsWith('messages') && call.method === 'POST')
   assert.equal(posts.length, 3)
   assert.ok(posts.every(call => call.params.content.length <= 2000))
   assert.equal(posts[0].params.components.length, 0)
   assert.equal(posts[2].params.components[0].components.length, 2)
   assert.equal(messageId, '900')
   await handle.edit({ key: 'dm1', kind: 'direct' }, '55', { text: 'done', buttons: [] })
-  assert.ok(fake.calls.some(call => call.method === 'PATCH' && /messages\/55$/.test(call.path)))
+  assert.ok(fake.calls.some(call => call.method === 'PATCH' && call.path.endsWith('messages/55')))
 })
 
 test('a chunk of emoji fits Discord\'s 2000-unit limit', async (t) => {
@@ -184,7 +184,7 @@ test('a chunk of emoji fits Discord\'s 2000-unit limit', async (t) => {
   const text = `a${'\u{1F600}'.repeat(1200)}`
   assert.ok(text.length > 2000, `fixture is ${text.length} units`)
   await handle.send({ key: 'dm1', kind: 'direct' }, { text })
-  const posts = fake.calls.filter(call => /messages$/.test(call.path) && call.method === 'POST')
+  const posts = fake.calls.filter(call => call.path.endsWith('messages') && call.method === 'POST')
   assert.ok(posts.length > 1, 'the reply spans several messages')
   for (const post of posts) {
     const content = post.params.content
@@ -218,7 +218,7 @@ test('edit keeps the Markdown send put in the message', async (t) => {
   await until(() => fake.sockets[0])
   const text = '**Status:** pending\n\n```js\nconst a = 1\n```'
   await handle.edit({ key: 'dm1', kind: 'direct' }, '55', { text, buttons: [] })
-  const patch = fake.calls.find(call => call.method === 'PATCH' && /messages\/55$/.test(call.path))
+  const patch = fake.calls.find(call => call.method === 'PATCH' && call.path.endsWith('messages/55'))
   assert.ok(patch, 'PATCH called')
   assert.equal(patch.params.content, text)
   assert.equal(patch.params.components.length, 0)
