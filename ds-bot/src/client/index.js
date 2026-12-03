@@ -85,6 +85,7 @@ import { ABOUT_CSS } from './about.js'
 import { INBOX_CSS } from './inbox.js'
 import { MEMBER_CSS, MemberDock } from './member-status.js'
 import { DELEGATIONS_CSS } from './group-delegations.js'
+import { TASK_CSS } from './group-task-board.js'
 import { IM_CSS } from './im-page.js'
 import { GOAL_CSS } from './goal.js'
 import { BotMention, USER_MESSAGE_CSS, UserMessageCell, canDrawUserMessages, installUserBubble } from './user-message.js'
@@ -1089,6 +1090,7 @@ export function apply(ctx) {
     [ABOUT_CSS, 'about'],
     [MEMBER_CSS, 'members'],
     [TASK_BOARD_CSS, 'task-board'],
+    [TASK_CSS, 'tasks'],
     [DELEGATIONS_CSS, 'delegations'],
     [PASTE_CSS + DSH_PASTE_CSS, 'paste'],
     [OPENING_CSS, 'opening'],

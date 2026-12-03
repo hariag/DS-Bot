@@ -41,7 +41,8 @@ import { linesFor } from './steward.js'
 import { estimateTokens, splitRef, textOf, unquote } from './text.js'
 import { EMPTY_MAIN, GONE, DENIED, MAIN, MEMORY_LIMITS, NO_MATCH, RECENT_REMOVAL, REFUSED, ROUTED, addLink, bodySize, cleanDay, cleanEntry, cleanTopic, entryId, fitWindow, formatEntry, insertEntry, isEmptyTopic, isExpired, isPinned, joinLines, looksSecret, matchEntries, newEntryId, parseAsk, parseMemory, promptEntry, readdMatch, TEAM_SHARED, removeLink, splitMeta, squash, topicAbout, WINDOW_SHARE, wordsOf } from './memory-entries.js'
 import { entryWords, pickRecalled, rankEntries } from './memory-search.js'
-import { GROUP_HEADING, GROUP_MEMORY_SOURCE, GROUP_REVIEW_SOURCE, MEMORY_RECALL_SOURCE, MEMORY_UPDATE_SOURCE, OWN_HEADING, OWN_MEMORY_SOURCE, RECALL_HEADING, RECALL_NOTE, SUMMARY_SYSTEM, UPDATE_HEADING, UPDATE_NOTE, askRequest, askSystem, groupNote, groupSummaryRequest, memoryRules, summaryRequest, teamRule } from './memory-copy.js'
+import { GROUP_HEADING, GROUP_MEMORY_SOURCE, GROUP_REVIEW_SOURCE, MEMORY_RECALL_SOURCE, MEMORY_UPDATE_SOURCE, OWN_HEADING, OWN_MEMORY_SOURCE, RECALL_HEADING, RECALL_NOTE, SUMMARY_SYSTEM, UPDATE_HEADING, UPDATE_NOTE, askRequest, askSystem, groupNote, groupSummaryRequest, memoryPromptZh, memoryRules, summaryRequest, teamRule } from './memory-copy.js'
+import { chineseRolePrompt } from './prompt-language.mjs'
 import { install as ensureContextRuntime } from './context-runtime.js'
 import { installReview } from './memory-review.js'
 import { installTidy } from './memory-tidy.js'
@@ -2224,7 +2225,7 @@ export function install(rt) {
       if (!text) return text
       const bot = rt.botOf(rt.selfOf(sessionId))
       return chineseRolePrompt(bot?.instructions)
-        ? memoryPromptZh(text, reviewOn, rt.isMain(bot.id), writesTeam(bot.id), rt.isPrivate(bot.id))
+        ? memoryPromptZh(text, reviewOn(), rt.isMain(bot.id), writesTeam(bot.id), rt.isPrivate(bot.id))
         : text
     },
   }), 'ds-bot: memory section')

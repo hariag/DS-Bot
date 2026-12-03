@@ -53,11 +53,18 @@ test('approval context reads full group messages through the ledger interface', 
 // Listeners run in registration order; the team tools are not in this list
 // because they are registered per Bot session scope, not globally.
 test('apply registers core listeners and effects in dependency order', (t) => {
-  const { ctx, stop } = start()
+  const { ctx, rt, stop } = start()
   t.after(stop)
+  assert.equal(typeof rt.userRedoReserved, 'function')
+  assert.equal(typeof rt.legacyReviewCall, 'function')
+  assert.ok(rt.teamTools.some(tool => tool.name === 'sync_shared_repository'))
   assert.deepEqual(ctx.calls, [
     'effect ds-bot: diagnostics log',
     'effect ds-bot: state lock',
+    'effect ds-bot: board streaming upload',
+    'route POST /api/bot-board-upload',
+    'effect ds-bot: board service',
+    'effect ds-bot: legacy reviews',
     'effect ds-bot: session recovery',
     'on workspace/session-archived',
     'on workspace/session-unarchiving',
@@ -79,7 +86,6 @@ test('apply registers core listeners and effects in dependency order', (t) => {
     'effect ds-bot: auxiliary llm retry',
     'effect ds-bot: cancel Fanttec quota retries',
     'on agent/request-error (prepend)',
-    'tools guard',
     'on tools/pre-execute (prepend)',
     'on subagent/start',
     'on subagent/end',
@@ -103,6 +109,7 @@ test('apply registers core listeners and effects in dependency order', (t) => {
     'effect ds-bot: privacy cache',
     'on tools/execute',
     'on session-manager/session-deleted',
+    'tools guard',
     'effect ds-bot: identity section',
     'prompt bot-team-rules 640',
     'prompt bot-identity 10300',
@@ -145,6 +152,7 @@ test('apply registers core listeners and effects in dependency order', (t) => {
     'prompt bot-extra-folders 10315',
     'effect ds-bot: resume lifecycle',
     'on session/event',
+    'effect ds-bot: memory journal pool',
     'effect ds-bot: memory recovery',
     'effect ds-bot: memory section',
     'prompt bot-memory 10320',
@@ -198,6 +206,9 @@ test('apply registers core listeners and effects in dependency order', (t) => {
     'on tools/pre-execute',
     'on tools/execute',
     'on agent/inbox/inserted',
+    'on schedule/resolve-agent (prepend)',
+    'effect ds-bot: managed room schedule retries',
+    'on agent/pre-step (prepend)',
     'on agent/status',
     'on agent/created',
     'on agent/disposed',
@@ -259,7 +270,6 @@ test('apply registers core listeners and effects in dependency order', (t) => {
     'route POST /api/bot',
     'effect ds-bot: load state',
     'effect ds-bot: local agents',
-    'effect ds-bot: stopping',
   ])
 })
 

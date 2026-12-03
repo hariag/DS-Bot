@@ -108,7 +108,11 @@ function cell({ code, message = '', turn = 3, blocked, model = models[0].ref, la
   const roster = { ready: true, byId, roomsById: {}, models: catalog, defaultModel, exchangeTurns: asked ? { [sessionId]: asked === true ? [turn] : asked } : {} }
   const ops = account ? { hooks: { account: { subscribe: () => () => {}, getSnapshot: () => ({ view: account }) } } } : {}
   const actions = {
-    resume: async (id) => { calls.push(['resume', id]); if (actions.failResume) throw new Error(actions.failResume) },
+    resume: async (id, sid, failedTurn) => {
+      calls.push(['resume', id, sid, failedTurn])
+      if (actions.failResume) throw new Error(actions.failResume)
+      return actions.resumeAccepted ?? true
+    },
     newPart: async (id, sid) => { calls.push(['newPart', id, sid]); if (actions.failNewPart) throw new Error(actions.failNewPart) },
     updateBot: async (id, patch) => { calls.push(['updateBot', id, { ...patch }]); if (actions.failUpdate) throw new Error(actions.failUpdate) },
     signIn: () => calls.push(['signIn']),
@@ -134,7 +138,7 @@ function cell({ code, message = '', turn = 3, blocked, model = models[0].ref, la
   }
   const buttons = tree => walk(tree, node => node.type === 'button' || node.type === 'a').map(node => ({ node, label: textOf(node), primary: String(node.props.className).includes('bt-send') }))
   const tech = tree => walk(tree, node => node.type === 'dd').map(textOf)
-  return { render, buttons, tech, calls, actions, bot, roster }
+  return { render, buttons, tech, calls, actions, bot, roster, props }
 }
 const labels = list => list.filter(entry => !entry.node.props.className?.includes('bt-fail-copy')).map(entry => entry.label)
 
@@ -192,7 +196,9 @@ test('once the host no longer holds the failure, Retry leads and asks the Bot to
   const [again] = side.buttons(side.render())
   assert.equal(again.label, 'Retrying…')
   assert.equal(again.node.props.disabled, true)
-  assert.deepEqual(side.calls, [['resume', 'chief']])
+  assert.deepEqual(side.calls, [['resume', 'chief', 'chief-part', 3]])
+  side.props.node.data.turn = 4
+  assert.equal(side.buttons(side.render())[0].label, 'Retry')
 })
 
 test('a failed retry says why and can be tried again', async () => {
@@ -202,6 +208,16 @@ test('a failed retry says why and can be tried again', async () => {
   await tick()
   const tree = side.render()
   assert.match(textOf(walk(tree, node => node.props?.className === 'bt-fail-error')[0]), /still loading/)
+  assert.equal(side.buttons(tree)[0].node.props.disabled, false)
+})
+
+test('a retry the host did not start returns to an enabled button', async () => {
+  const side = cell({ code: 'SERVER' })
+  side.actions.resumeAccepted = false
+  side.buttons(side.render())[0].node.props.onClick()
+  await tick()
+  const tree = side.render()
+  assert.equal(textOf(walk(tree, node => node.props?.role === 'alert')[0]), 'The retry did not start. Try again.')
   assert.equal(side.buttons(tree)[0].node.props.disabled, false)
 })
 

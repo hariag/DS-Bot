@@ -181,7 +181,7 @@ export function FailureCell({ node, sessionId, useRoster, useTurnClock, actions 
   const signedIn = account?.status === 'credential-stored'
   const topUp = topUpOf(account)
   const [keying, setKeying] = useState(false)
-  const [retry, setRetry] = useState('idle')
+  const [retry, setRetry] = useState(null)
   const [switching, setSwitching] = useState('idle')
   const [error, setError] = useState('')
   // A sign-in started here to leave a failing key route, with the model the Bot was on.
@@ -249,11 +249,16 @@ export function FailureCell({ node, sessionId, useRoster, useTurnClock, actions 
   const retrying = !asked && typeof actions.resume === 'function' && retryShown(data.code, blocked)
   // Once a credential failure is fixed, going on is the next step.
   const retryFirst = retrying && (fixes.length === 0 || CREDENTIAL_CODES.has(data.code))
+  const retryTarget = `${sessionId}:${data.turn}`
+  const retryError = retry?.target === retryTarget ? retry.error : undefined
+  const retryPending = retry?.target === retryTarget && retryError === undefined
   const resume = () => {
-    setRetry('busy')
+    setRetry({ target: retryTarget })
     setError('')
-    void Promise.resolve(actions.resume(bot.id))
-      .then(() => setRetry('sent'), (failure) => { setRetry('idle'); setError(hostText(failure?.message ?? String(failure))) })
+    const failRetry = message => setRetry(state => state?.target === retryTarget ? { target: retryTarget, error: message } : state)
+    void Promise.resolve().then(() => actions.resume(bot.id, sessionId, data.turn))
+      .then(started => { if (started === false) failRetry(t('The retry did not start. Try again.')) })
+      .catch(failure => failRetry(hostText(failure?.message ?? String(failure))))
   }
   const button = (fix, primary) => {
     const className = primary ? 'bt-send bt-fail-go' : 'bt-soft bt-soft-sm'
@@ -267,7 +272,7 @@ export function FailureCell({ node, sessionId, useRoster, useTurnClock, actions 
     return h('button', { key: fix, type: 'button', className, 'aria-expanded': toggles ? keying : undefined, onClick: () => runs[fix]() }, FIX_LABELS[fix](signedIn))
   }
   const paused = PAUSED_CODES.has(data.code)
-  const retryButton = primary => h('button', { key: 'retry', type: 'button', className: primary ? 'bt-send bt-fail-go' : 'bt-soft bt-soft-sm', disabled: retry !== 'idle', onClick: resume }, retry === 'idle' ? (paused ? t('Continue') : t('Retry')) : (paused ? t('Continuing…') : t('Retrying…')))
+  const retryButton = primary => h('button', { key: 'retry', type: 'button', className: primary ? 'bt-send bt-fail-go' : 'bt-soft bt-soft-sm', disabled: retryPending, onClick: resume }, retryPending ? (paused ? t('Continuing…') : t('Retrying…')) : (paused ? t('Continue') : t('Retry')))
   const row = retryFirst
     ? [retryButton(true), ...fixes.map(fix => button(fix, false))]
     : [...fixes.map((fix, index) => button(fix, index === 0)), retrying ? retryButton(false) : null]
@@ -277,7 +282,7 @@ export function FailureCell({ node, sessionId, useRoster, useTurnClock, actions 
     h('div', { className: 'bt-fail-head' }, h('span', { className: 'bt-fail-dot', 'aria-hidden': true }), h('span', { className: 'bt-fail-text' }, text)),
     h('div', { className: 'bt-fail-actions' }, row),
     keying && keyHere ? h(ModelKeyCard, { model: { provider, providerName: providerName(roster, provider) }, actions, onSaved: () => setKeying(false) }) : null,
-    error ? h('div', { className: 'bt-fail-error', role: 'alert' }, error) : null,
+    error || retryError ? h('div', { className: 'bt-fail-error', role: 'alert' }, error || retryError) : null,
     h(TechnicalDetails, { facts }))
 }
 

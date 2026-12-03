@@ -126,11 +126,13 @@ function decide(body) {
     .some(value => value.includes('[Background task ·'))
   const system = systemText(body.system) + '\n' + (body.messages ?? []).filter(m => m.role === 'system').map(m => textOf(m.content)).join('\n')
   const tools = new Set((body.tools ?? []).map(entry => entry.name))
-  // Clock snapshots and conversation-layer memory snapshots/updates are context, not a new scripted user command.
+  // DSH can batch a schedule-change notice with the command that opened the turn.
+  // Keep the command visible to the mock, just as with clock and memory context.
   const messages = (body.messages ?? []).filter(m => m.role !== 'system').map(message => {
     if (message.role !== 'user') return message
     const isContext = value => value.startsWith('Current time: ')
       || value.startsWith('Time sampled while preparing turn ')
+      || value.startsWith('[SCHEDULE CHANGE]\n')
       || value.startsWith('## Group memory, shared by the members of this group chat')
       || value.startsWith('## Your memory (MEMORY.md)')
       || value.startsWith('## Memory update')

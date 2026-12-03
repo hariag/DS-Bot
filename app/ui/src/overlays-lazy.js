@@ -5,15 +5,17 @@ import { createElement as h, Fragment, Suspense, useEffect, useRef, useState } f
 import { createPortal } from 'react-dom'
 import { NotificationWatcher } from '../../../ds-bot/src/client/notification-watcher.js'
 import { frameLayout, FALLBACK_SIDEBAR_WIDTH } from '../../../ds-bot/src/client/frame-layout.js'
+import { t } from '../../../ds-bot/src/client/i18n.js'
 import { reducedMotion, useLinger } from '../../../ds-bot/src/client/motion.js'
 import { openingModel } from '../../../ds-bot/src/client/opening-model.js'
 import { OverlayBoundary } from '../../../ds-bot/src/client/overlay-boundary.js'
 import { settingsOwnsKeyboard } from '../../../ds-bot/src/client/overlay-hooks.js'
+import { TaskBoard } from '../../../ds-bot/src/client/task-board.js'
 import { SettingsDialog } from './settings-entry-lazy.js'
 import { createChunkLoader, createRetryableLazy } from './retryable-lazy.js'
 
 // Matches browser-pane.js PANEL_LINGER_MS (kept inline so browser-pane.js stays lazy).
-const PANEL_LINGER_MS = 220
+const PANEL_LINGER_MS = 300
 const DIALOG_EXIT_MS = 160
 const MENU_EXIT_MS = 120
 
@@ -110,6 +112,13 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
     previous.current = current
     if (current) actions.followPanel?.(current)
   }, [current])
+  // A transient empty main view during a shell remount does not switch chats.
+  const boardSession = useRef(current)
+  useEffect(() => {
+    if (!current || boardSession.current === current) return
+    if (boardSession.current && ui.personalBoard === true) actions.closePersonalBoard?.()
+    boardSession.current = current
+  }, [current])
 
   const open = ui.details ? { id: ui.details, view: ui.view ?? 'details', renaming: ui.renaming, tab: ui.tab, side: ui.side, task: ui.task } : null
   const layout = frameLayout({
@@ -117,7 +126,7 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
     pref, drawer: ui.leftDrawer === true,
     panel: open ? { view: open.view, yielded: ui.panelYield === true } : null,
   })
-  const shown = open
+  const shown = open !== null && layout.panel !== 'folded' ? open : null
   const [kept, setKept] = useState(shown)
   useEffect(() => {
     if (shown) { setKept(shown); return undefined }
@@ -254,6 +263,9 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
 
   const paletteToken = ui.palette?.token
   const groupSearchToken = ui.groupSearch?.token
+  const boardScope = ui.personalBoard === true ? { kind: 'personal', id: 'user' } : ui.personalBoard
+  const boardRoom = boardScope?.kind === 'room' ? roster.roomsById?.[boardScope.id] : undefined
+  const boardTitle = boardRoom?.name ?? roster.byId[boardScope?.id]?.name ?? t('My task board')
   const wrap = node => h(Suspense, { fallback: null }, node)
 
   return h(Fragment, null,
@@ -261,6 +273,15 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
       h(NotificationWatcher, { useSessions, useSessionStatus, useRoster, actions })),
     opening ? h(OverlayBoundary, { name: 'opening', reset: opening.id, notify: false },
       createPortal(wrap(h(LazyOpeningCover, { model: opening, column: layout.column, onNewSession: actions?.recoverOpening, onRetry: actions?.retryOpening })), document.body)) : null,
+    boardScope ? h(OverlayBoundary, {
+      name: 'task-board', reset: `${boardScope.kind}:${boardScope.id}`,
+      onDismiss: actions.closePersonalBoard, actions,
+    }, h(TaskBoard, {
+      scope: boardScope, title: boardTitle, goal: boardRoom?.goal, refreshGoal: actions.refreshTeam,
+      currentRoomGoal: actions.currentRoomGoal,
+      resolveReview: boardRoom ? (goalId, reviewId, evidence) => actions.goalReviewResolve(boardRoom.id, goalId, reviewId, evidence) : undefined,
+      close: actions.closePersonalBoard,
+    })) : null,
     pane ? h(OverlayBoundary, {
       name: 'panel', active: shown !== null, notify: shown !== null,
       reset: `${roster.byId[pane.id]?.id ?? roster.roomsById[pane.id]?.id ?? pane.id}:${pane.view}:${pane.tab ?? ''}:${pane.side ?? ''}:${pane.task?.botId ?? ''}:${pane.task?.taskId ?? ''}:${workspace?.active ?? ''}`,

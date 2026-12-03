@@ -545,7 +545,7 @@ export function install(rt) {
         ...room.goal, ownerReview: { ...room.goal.ownerReview, checks: Object.fromEntries(Object.entries(room.goal.ownerReview.checks).map(([id, check]) => [id, check?.scopedQueueVersion === undefined ? check : { ...check, unresolved: true }])) },
       } : room.goal)
       const lastBody = last ? (last.text || (Array.isArray(last.presented) ? last.presented.map(file => presentedFileName(file.path)).join(', ') : '')) : ''
-      return { ...room, sessionId: rt.sessionOfRoom(room), ownParts: (ownParts ?? []).map(segment => segment.sessionId), parts, ...cleanPartsView(archived), ...(last ? { lastAt: last.time, preview: last.who === 'User' ? lastBody : `${last.who}：${lastBody}` } : {}) }
+      return { ...room, ...(goal === undefined ? {} : { goal }), sessionId: rt.sessionOfRoom(room), ownParts: (ownParts ?? []).map(segment => segment.sessionId), parts, ...cleanPartsView(archived), ...(last ? { lastAt: last.time, preview: last.who === 'User' ? lastBody : `${last.who}：${lastBody}` } : {}) }
     }),
     // Deleted private Bots whose folder, memory and chats stay closed to the others.
     privateArchives: rt.archivesView(),
@@ -1266,8 +1266,7 @@ export function install(rt) {
           await rt.load()
           const bot = rt.botOf(String(body.botId ?? ''))
           if (bot === undefined) return fail('Unknown Bot', 'bot/not-found')
-          await rt.resumeBot(bot, body.sessionId, body.turn)
-          return ok(true)
+          return ok(await rt.resumeBot(bot, body.sessionId, body.turn))
         }
         // Recovery after an unrecoverable overflow or recognized input-content block.
         case 'new-part': {
@@ -2130,6 +2129,42 @@ export function install(rt) {
       return threadCurrentOfPart(bot, ref) ?? rt.chatOf(past.botId)
     }
     return undefined
+  }
+
+  // Group reply routing: the UI quotes the replied message into the composer as '> ' lines
+  // (the composer has no message-id metadata), so locate the quoted bot message in the
+  // room book and return its author. Exact-prefix match only; ambiguous quotes are ignored.
+  function quotedReplyTarget(room, text) {
+    const raw = String(text ?? '')
+    if (!raw.startsWith('> ')) return undefined
+    const quoteLines = []
+    for (const line of raw.split('\n')) {
+      if (!line.startsWith('> ')) break
+      quoteLines.push(line.slice(2))
+    }
+    const quote = quoteLines.join('\n').replace(/\s+/g, ' ').trim()
+    if (quote.length < 8) return undefined
+    let rows = []
+    try {
+      const seq = Number(room.seq)
+      if (!Number.isFinite(seq) || seq < 1) return undefined
+      rows = rt.ledger.range('group-' + room.id, Math.max(1, seq - 400), seq)
+    } catch { return undefined }
+    const normalized = value => String(value ?? '').replace(/\s+/g, ' ').trim()
+    const head = quote.slice(0, 200)
+    const matches = []
+    for (const row of rows) {
+      if (typeof row?.botId !== 'string' || row.botId === '') continue
+      const body = normalized(row.text)
+      if (body === '' || !body.startsWith(head)) continue
+      // The quote may be the whole message, or a truncated excerpt of a longer one.
+      if (body.length < quote.length * 0.6) continue
+      matches.push({ botId: row.botId, name: row.who, text: row.text, seq: row.seq })
+    }
+    if (matches.length === 0) return undefined
+    const authors = new Set(matches.map(match => match.botId))
+    if (authors.size !== 1) return undefined
+    return matches.sort((a, b) => (b.seq ?? 0) - (a.seq ?? 0))[0]
   }
 
   async function sendUser({ sessionId: ref, content, files = [], requestId: providedRequestId, mode = 'queue', ownerComposer = false, checkFileDispatch, beforePrompt, dispatchSignal, fileReceipts }) {

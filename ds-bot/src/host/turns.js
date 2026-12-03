@@ -238,7 +238,7 @@ export function install(rt) {
   // The retry goes where the turn's trigger came from: a group round's waiter or a
   // Bot's request keeps its exchange; anything else is a nudge in the Bot's own chat.
   const retryTurn = (id, info, note, text, { retryDeliveryKey } = {}) => {
-    const keeps = info !== undefined && (info.role === 'room' || info.role === 'reply' || info.role === 'ask_back' || expectsReply(info))
+    const keeps = info !== undefined && (info.role === 'room' || info.role === 'reply' || info.role === 'ask_back' || requestRole(info))
     const hasCoordWork = typeof info?.coordWorkId === 'string' && info.coordWorkId !== ''
     const hasCoordClaim = hasCoordClaimOnInfo(info)
     const nextCoordKey = hasCoordClaim && typeof retryDeliveryKey === 'string' && retryDeliveryKey !== ''
@@ -1379,22 +1379,53 @@ export function install(rt) {
     }
   }
 
-  // The repair card's Retry. A greeting that failed goes out again; otherwise the Bot
-  // answers the user's last message, which is not sent again. A greeting on its way, or
-  // a turn under way in the Bot's chat, answers already: a turn on top answers twice.
-  async function resumeBot(bot) {    const currentId = rt.chatOf(bot.id)
-    clearRunawayGuard(currentId)
-    rt.clearAutoSwitchChain?.(currentId)
-    rt.clearToolHistoryRecovery?.(currentId)
-    const released = await rt.releaseKickoff(bot)    if (released) return
-    if (rt.greetingOut?.(bot.id) || live.get(currentId)?.turn !== undefined) return    const code = bot.blocked?.code ?? bot.failures?.[currentId]?.code
-    const text = PAUSED_CODES.has(code)
-      ? 'Your last turn was automatically paused to prevent a runaway loop, and the user clicked Continue. Re-evaluate your approach before repeating the same tool calls, then carry on.'
-      : `Your last turn failed${code ? ` (${code})` : ''} and the user has fixed it. Answer the user's last unanswered message.`    await rt.stopChat?.(bot.id)?.catch?.(() => {})    if (typeof rt.sendUser === 'function') {
-      await rt.sendUser({ sessionId: currentId, content: [{ type: 'text', text }], mode: 'queue' })
-    } else {
-      await rt.deliver({ toId: bot.id, role: 'continue', text })
-    }  }
+  const resumingChats = new Set()
+
+  // A failed greeting goes out again. Otherwise a continuation answers the user's last message.
+  async function resumeBot(bot, sessionId, turn) {
+    const currentId = rt.chatOf(bot.id)
+    if (currentId === undefined || (sessionId !== undefined && sessionId !== currentId)
+      || (turn !== undefined && !Number.isSafeInteger(turn)) || resumingChats.has(currentId)) return false
+    const failedTurn = turn ?? bot.failures?.[currentId]?.turn
+    const canResume = () => {
+      const failure = bot.failures?.[currentId]
+      if (rt.chatOf(bot.id) !== currentId || failure?.code === INPUT_CONTENT_BLOCKED) return false
+      if (failedTurn !== undefined && ((latestTurns.get(currentId) ?? 0) > failedTurn
+        || (failure !== undefined && failure.turn !== failedTurn))) return false
+      const active = live.get(currentId)?.turn
+      const status = rt.liveAgent?.(currentId)?.status
+      // A finished failure can still be marked live. Only ignore that marker when the Agent is idle.
+      return active === undefined ? status !== 'running'
+        : active === failedTurn && failure?.turn === failedTurn && status === 'idle'
+    }
+    if (!canResume()) return false
+    resumingChats.add(currentId)
+    try {
+      clearRunawayGuard(currentId)
+      rt.clearAutoSwitchChain?.(currentId)
+      rt.clearToolHistoryRecovery?.(currentId)
+      if (await rt.releaseKickoff(bot) || rt.greetingOut?.(bot.id)) return true
+      if (!canResume()) return false
+      const exchangeId = failedTurn === undefined ? undefined : `continue:${currentId}:${failedTurn}`
+      if (rt.unreadOf?.(currentId)?.some(entry => entry.role === 'continue'
+        && (exchangeId === undefined || entry.exchangeId === exchangeId))) return true
+      const code = bot.blocked?.code ?? bot.failures?.[currentId]?.code
+      const text = PAUSED_CODES.has(code)
+        ? 'Your last turn was automatically paused to prevent a runaway loop, and the user clicked Continue. Re-evaluate your approach before repeating the same tool calls, then carry on.'
+        : `Your last turn failed${code ? ` (${code})` : ''} and the user has fixed it. Answer the user's last unanswered message.`
+      let accepted = true
+      await rt.deliver({
+        toId: bot.id, sessionId: currentId, role: 'continue', text, exchangeId,
+        shouldEnqueue() {
+          accepted = canResume() && !rt.greetingOut?.(bot.id)
+          return accepted
+        },
+      })
+      return accepted
+    } finally {
+      resumingChats.delete(currentId)
+    }
+  }
   ctx.on?.('subagent/start', function (info) {
     const childId = info?.id
     if (typeof childId !== 'string' || childId === '' || stoppedSubagents.has(childId)) return
