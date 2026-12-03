@@ -131,7 +131,7 @@ export function install(rt) {
   let configMtime = 0
   let lastNudge = {}
   try { if (existsSync(nudgesPath)) lastNudge = JSON.parse(readFileSync(nudgesPath, 'utf8')) } catch {}
-  const status = { enabled: config.enabled, mode: config.mode, lastTickAt: null, lastPlaneOkAt: null, lastError: null, open: 0, ready: 0, dispatched: 0, followups: 0, skipped: [] }
+  const status = { enabled: config.enabled, mode: config.mode, lastTickAt: null, lastPlaneOkAt: null, lastError: null, lastErrorAt: null, open: 0, ready: 0, dispatched: 0, followups: 0, skipped: [] }
   let timer = null
   let stopped = false
   let lastPollAt = 0
@@ -223,6 +223,7 @@ export function install(rt) {
         lastPollAt = Date.now()
         await refreshPlane()
       }
+      status.lastError = null
       const { ready, skipped, active } = computeReady(cache.items, cache.states, config, todayUtc())
       status.ready = ready.length
       status.skipped = skipped.slice(0, 20)
@@ -290,6 +291,7 @@ export function install(rt) {
       saveStatus()
     } catch (error) {
       status.lastError = error?.message ?? String(error)
+      status.lastErrorAt = new Date().toISOString()
       log({ at: status.lastTickAt, error: status.lastError })
       saveStatus()
     }
