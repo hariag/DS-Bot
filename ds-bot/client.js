@@ -98073,7 +98073,7 @@ function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useActivity
     drawer: ui.leftDrawer === true,
     panel: open ? { view: open.view, yielded: ui.panelYield === true } : null
   });
-  const shown = open !== null && layout.panel !== "folded" ? open : null;
+  const shown = open;
   const [kept, setKept] = (0, import_react107.useState)(shown);
   (0, import_react107.useEffect)(() => {
     if (shown) {

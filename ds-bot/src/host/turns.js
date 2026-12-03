@@ -1382,23 +1382,19 @@ export function install(rt) {
   // The repair card's Retry. A greeting that failed goes out again; otherwise the Bot
   // answers the user's last message, which is not sent again. A greeting on its way, or
   // a turn under way in the Bot's chat, answers already: a turn on top answers twice.
-  async function resumeBot(bot) {
-    const currentId = rt.chatOf(bot.id)
+  async function resumeBot(bot) {    const currentId = rt.chatOf(bot.id)
     clearRunawayGuard(currentId)
     rt.clearAutoSwitchChain?.(currentId)
     rt.clearToolHistoryRecovery?.(currentId)
-    if (await rt.releaseKickoff(bot)) return
-    if (rt.greetingOut?.(bot.id) || live.get(currentId)?.turn !== undefined) return
-    const code = bot.blocked?.code ?? bot.failures?.[currentId]?.code
+    const released = await rt.releaseKickoff(bot)    if (released) return
+    if (rt.greetingOut?.(bot.id) || live.get(currentId)?.turn !== undefined) return    const code = bot.blocked?.code ?? bot.failures?.[currentId]?.code
     const text = PAUSED_CODES.has(code)
       ? 'Your last turn was automatically paused to prevent a runaway loop, and the user clicked Continue. Re-evaluate your approach before repeating the same tool calls, then carry on.'
-      : `Your last turn failed${code ? ` (${code})` : ''} and the user has fixed it. Answer the user's last unanswered message.`
-    await rt.deliver({
-      toId: bot.id,
-      role: 'continue',
-      text,
-    })
-  }
+      : `Your last turn failed${code ? ` (${code})` : ''} and the user has fixed it. Answer the user's last unanswered message.`    await rt.stopChat?.(bot.id)?.catch?.(() => {})    if (typeof rt.sendUser === 'function') {
+      await rt.sendUser({ sessionId: currentId, content: [{ type: 'text', text }], mode: 'queue' })
+    } else {
+      await rt.deliver({ toId: bot.id, role: 'continue', text })
+    }  }
   ctx.on?.('subagent/start', function (info) {
     const childId = info?.id
     if (typeof childId !== 'string' || childId === '' || stoppedSubagents.has(childId)) return

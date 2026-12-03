@@ -117,7 +117,7 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
     pref, drawer: ui.leftDrawer === true,
     panel: open ? { view: open.view, yielded: ui.panelYield === true } : null,
   })
-  const shown = open !== null && layout.panel !== 'folded' ? open : null
+  const shown = open
   const [kept, setKept] = useState(shown)
   useEffect(() => {
     if (shown) { setKept(shown); return undefined }

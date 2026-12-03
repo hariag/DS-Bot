@@ -15,6 +15,12 @@ export function install(rt) {
   const { ctx, state } = rt
 
   const resolveAgent = async (sessionId) => {
+    const live = ctx.get?.('agents')?.get?.(sessionId)
+    if (live !== undefined) {
+      rt.clearCorruptSession?.(sessionId)
+      rt.hideBotUnusedTools?.(live)
+      return live
+    }
     if (ctx.fiber?.uid === null || ctx.sessionController === undefined) {
       throw Object.assign(new Error('Plugin context is inactive'), { code: 'plugin/disposed' })
     }
