@@ -471,6 +471,76 @@ const TRANSCRIPT_ROSTER_FIELDS = [
   'btwCards', 'browser', 'computer', 'readOnly', 'ready',
 ]
 
+function TurnRail({ scroller, revision, resetKey }) {
+  const [items, setItems] = useState(EMPTY_LIST)
+  const [active, setActive] = useState(null)
+  const [previewTurn, setPreviewTurn] = useState(null)
+  const marks = useMemo(() => items.filter(item => Number.isInteger(item?.turn) && item.turn >= 0), [items])
+  const preview = marks.find(item => item.turn === previewTurn)
+  useLayoutEffect(() => {
+    const element = scroller.current
+    if (!element || typeof element.querySelector !== 'function') { setItems(EMPTY_LIST); return }
+    const flow = element.querySelector('[data-bt-flow]')
+    if (!flow) { setItems(EMPTY_LIST); return }
+    const grouped = new Map()
+    const anchors = typeof flow.querySelectorAll === 'function' ? [...flow.querySelectorAll('[data-bt-chat-turn]')] : []
+    for (const anchor of anchors) {
+      if (!anchor.firstElementChild) continue
+      const turn = Number(anchor.getAttribute('data-bt-chat-turn'))
+      if (!Number.isInteger(turn) || turn < 0) continue
+      const text = String(anchor.textContent ?? '').replace(/\s+/g, ' ').trim().slice(0, 240)
+      const item = grouped.get(turn) ?? { turn, prompt: '', response: '' }
+      if (item.prompt === '') item.prompt = text
+      else item.response = text
+      grouped.set(turn, item)
+    }
+    setItems(Object.freeze([...grouped.values()].sort((left, right) => left.turn - right.turn)))
+    setPreviewTurn(null)
+  }, [scroller, revision, resetKey])
+  useEffect(() => {
+    const element = scroller.current
+    if (!element || typeof element.querySelectorAll !== 'function' || marks.length < 2) return undefined
+    const update = () => {
+      const nodes = [...element.querySelectorAll('[data-bt-chat-turn]')].filter(node => node.firstElementChild)
+      const anchor = element.getBoundingClientRect().top + 96
+      let current = null
+      for (const node of nodes) {
+        const box = node.firstElementChild.getBoundingClientRect()
+        if (box.top > anchor) break
+        current = Number(node.getAttribute('data-bt-chat-turn'))
+      }
+      if (!Number.isInteger(current) && nodes.length) current = Number(nodes[0].getAttribute('data-bt-chat-turn'))
+      setActive(Number.isInteger(current) ? current : null)
+    }
+    update()
+    element.addEventListener('scroll', update, { passive: true })
+    return () => element.removeEventListener('scroll', update)
+  }, [scroller, marks.length])
+  if (marks.length < 2) return null
+  const jump = (item) => {
+    const target = [...(scroller.current?.querySelectorAll?.(`[data-bt-chat-turn="${item.turn}"]`) ?? [])].find(node => node.firstElementChild)
+    if (!target) return
+    target.firstElementChild.scrollIntoView({ block: 'center', behavior: 'smooth' })
+    setActive(item.turn)
+  }
+  return h('nav', { className: 'dsb-turn-rail', 'aria-label': t('Turn navigation') },
+    h('div', { className: 'dsb-turn-rail-marks' }, marks.map(item => h('button', {
+      key: item.turn,
+      type: 'button',
+      className: 'dsb-turn-mark',
+      'data-turn': item.turn,
+      'aria-label': t('Jump to turn {turn}', { turn: item.turn }),
+      'aria-current': active === item.turn ? 'true' : undefined,
+      onMouseEnter: () => setPreviewTurn(item.turn),
+      onMouseLeave: () => setPreviewTurn(current => (current === item.turn ? null : current)),
+      onFocus: () => setPreviewTurn(item.turn),
+      onBlur: () => setPreviewTurn(null),
+      onClick: () => jump(item),
+    }))),
+    preview ? h('div', { className: 'dsb-turn-preview', role: 'tooltip' },
+      h('strong', null, preview.prompt || t('Turn {turn}', { turn: preview.turn })),
+      preview.response ? h('span', null, preview.response) : null) : null)
+}
 // Scrollable conversation transcript that owns the live streaming subscription
 // (`useSessionFollow` for DM / Classic / Subagent sessions and `useRoomChat` for group chats).
 export const Transcript = memo(function Transcript({
@@ -1023,7 +1093,7 @@ export const Transcript = memo(function Transcript({
         h('div', { className: 'dsb-flow', 'data-bt-flow': '', role: 'feed', 'aria-label': name, 'aria-busy': busy },
           !isRoom && dmChat.historyReloaded ? h('div', { key: 'history-reloaded', className: 'bt-time-sep', role: 'separator' }, t('Conversation history was reloaded')) : null,
           isRoom
-            ? h(MemoChatRows, { items: visibleRoomItems, sessionId, roster, actions, useUi: hooks.useUi, clock: true, renderUserAttachments: renderRoomUserAttachments, renderUserText: renderRoomUserText })
+            ? h(MemoChatRows, { items: visibleRoomItems, sessionId, roster, actions, useUi: hooks.useUi, clock: true, turnAnchors: true, renderUserAttachments: renderRoomUserAttachments, renderUserText: renderRoomUserText })
             : h(SessionTranscript, {
               log: dmChat.log,
               sessionId: viewedSessionId,

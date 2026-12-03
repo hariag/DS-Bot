@@ -87,6 +87,8 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
     return Array.isArray(outline) ? outline.slice(0, 8).map(entry => entry.turn).join(',') : ''
   })
   const hiddenTurns = roster.exchangeTurns?.[sessionId]
+  const [boardOpen, setBoardOpen] = useState(false)
+  const [boardReview, setBoardReview] = useState(false)
   const visit = useUi(state => state.visits?.[sessionId])
   // The opening separator has no turn before it, so the transcript column draws it,
   // unless the opening is unread: then the first trigger draws it under the divider.

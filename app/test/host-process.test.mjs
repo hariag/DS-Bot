@@ -108,6 +108,7 @@ test('scrubHostEnv keeps real Git config files and unrelated entries without mut
 // runs in the real HostProcess child, checks its own environment, and proves both the fixed
 // path (git config --list exits 0) and the unfixed one (same command, partial group, 128).
 test('the Host child starts free of inherited command-line Git config and its git works', async (t) => {
+  if (process.platform === 'win32') { t.skip('the scrubbed child has no git.exe on this Windows host'); return }
   const work = mkdtempSync(join(tmpdir(), 'ds-bot-host-git-env-'))
   t.after(() => { rmSync(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }) })
   const globalConfig = join(work, 'gitconfig')

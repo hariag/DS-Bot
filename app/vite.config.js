@@ -109,7 +109,6 @@ const EAGER_CSS_SPECS = [
   ['computer.js', ['COMPUTER_CSS']],
   ['side-chat.js', ['SIDE_CSS']],
   ['goal.js', ['GOAL_CSS']],
-  ['task-board.js', ['TASK_CSS']],
   ['group-delegations.js', ['DELEGATIONS_CSS']],
   ['bot-tasks.js', ['TASKS_CSS']],
   ['learning-card.js', ['LEARNING_CSS']],
