@@ -3,7 +3,7 @@
 //
 // Design: plugins/plane-dispatcher/DESIGN.md
 // Modes: shadow (log only), dry-run (plan only, no work), live (createWork + kickScheduler).
-import { existsSync, mkdirSync, readFileSync, appendFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, appendFileSync, writeFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 
 export const DEFAULTS = Object.freeze({
@@ -91,7 +91,8 @@ export function install(rt) {
   const configPath = join(dir, 'config.json')
   const logPath = join(dir, 'dispatcher.jsonl')
   const statusPath = join(dir, 'status.json')
-  const config = loadConfig(configPath)
+  let config = loadConfig(configPath)
+  let configMtime = 0
   const status = { enabled: config.enabled, mode: config.mode, lastTickAt: null, lastPlaneOkAt: null, lastError: null, open: 0, ready: 0, dispatched: 0, skipped: [] }
   let timer = null
   let stopped = false
@@ -140,11 +141,20 @@ export function install(rt) {
     }
     cache = { items, states, fetchedAt: Date.now() }
     status.lastPlaneOkAt = new Date().toISOString()
-    status.open = items.length
+    status.open = items.filter(i => !TERMINAL.has(i.state)).length
+  }
+
+  function maybeReloadConfig() {
+    try {
+      const mtime = statSync(configPath).mtimeMs
+      if (mtime !== configMtime) { configMtime = mtime; config = loadConfig(configPath); status.enabled = config.enabled; status.mode = config.mode }
+    } catch {}
   }
 
   async function tick() {
     if (stopped) return
+    maybeReloadConfig()
+    if (!config.enabled) { status.enabled = false; return }
     status.lastTickAt = new Date().toISOString()
     try {
       if (Date.now() - lastPollAt >= config.planePollMs) {
