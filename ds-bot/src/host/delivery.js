@@ -15,17 +15,21 @@ export function install(rt) {
   const { ctx, state } = rt
 
   const resolveAgent = async (sessionId) => {
-    try {
-      const agent = await rt.resolveAgent(sessionId)
-      rt.clearCorruptSession?.(sessionId)
-      return agent
-    } catch (error) {
-      if (rt.isCorruptSessionError?.(error)) {
-        throw await rt.decorateCorruptSessionError(sessionId, error)
-      }
-      throw error
+    if (ctx.fiber?.uid === null || ctx.sessionController === undefined) {
+      throw Object.assign(new Error('Plugin context is inactive'), { code: 'plugin/disposed' })
     }
+    const resolved = await ctx.sessionController.resolveAgent(sessionId)
+    if ('error' in resolved) {
+      if (rt.isCorruptSessionError?.(resolved.error)) {
+        throw await rt.decorateCorruptSessionError(sessionId, resolved.error)
+      }
+      throw Object.assign(new Error(resolved.error?.message ?? 'Session unavailable'), { code: resolved.error?.code })
+    }
+    rt.clearCorruptSession?.(sessionId)
+    rt.hideBotUnusedTools?.(resolved.agent)
+    return resolved.agent
   }
+  rt.resolveAgent ??= resolveAgent
 
   const headerFor = (role, fromName, roomName, audience, note, deferred = false, { resumed = false, retried = false, resent = false, abandoned = false, abandonedReason, asker, workRef } = {}) => {
     const label = note ?? 'new message'

@@ -616,7 +616,11 @@ export function install(rt) {
             commitReceipt(receipt); committed = true
           },
         })
-        if (!committed || result !== source.exchangeId) throw new Error('Task delivery receipt is incomplete')
+        if (result !== source.exchangeId) throw new Error('Task delivery receipt is incomplete')
+        if (!committed) {
+          admissionProofs.set(action.id, { receipt, messageId:intent.messageId, targetSessionId:intent.targetSessionId, actionId:action.id })
+          commitReceipt(receipt)
+        }
         return receipt
       },
     }
