@@ -1610,6 +1610,14 @@ export function install(rt) {
               ],
               ...(files.length > 0 ? { files } : {}),
             })
+            const room = rt.roomOf(body.sessionId)
+            const target = room === undefined ? undefined : quotedReplyTarget(room, text)
+            if (target !== undefined && rt.botOf(target.botId) !== undefined) {
+              const quote = String(text).split('\n').filter(line => line.startsWith('> ')).map(line => line.slice(2)).join('\n')
+              const note = `[群「${room.name}」的回复]\n用户回复了你的消息：\n> ${quote.replace(/\n/g, '\n> ')}\n\n${text.slice(quote.length).replace(/^>?\s*/u, '').trim() || '(见群内消息)'}`
+              void rt.sendUser({ sessionId: rt.chatOf(target.botId), content: [{ type: 'text', text: note }], mode: 'queue' })
+                .catch(error => rt.warn?.('ds-bot: reply wake failed: %s', error?.message ?? error))
+            }
             return ok(true)
           } catch (error) {
             const now = Date.now()
@@ -2027,6 +2035,42 @@ export function install(rt) {
       return threadCurrentOfPart(bot, ref) ?? rt.chatOf(past.botId)
     }
     return undefined
+  }
+
+  // Group reply routing: the UI quotes the replied message into the composer as '> ' lines
+  // (the composer has no message-id metadata), so locate the quoted bot message in the
+  // room book and return its author. Exact-prefix match only; ambiguous quotes are ignored.
+  function quotedReplyTarget(room, text) {
+    const raw = String(text ?? '')
+    if (!raw.startsWith('> ')) return undefined
+    const quoteLines = []
+    for (const line of raw.split('\n')) {
+      if (!line.startsWith('> ')) break
+      quoteLines.push(line.slice(2))
+    }
+    const quote = quoteLines.join('\n').replace(/\s+/g, ' ').trim()
+    if (quote.length < 8) return undefined
+    let rows = []
+    try {
+      const seq = Number(room.seq)
+      if (!Number.isFinite(seq) || seq < 1) return undefined
+      rows = rt.ledger.range('group-' + room.id, Math.max(1, seq - 400), seq)
+    } catch { return undefined }
+    const normalized = value => String(value ?? '').replace(/\s+/g, ' ').trim()
+    const head = quote.slice(0, 200)
+    const matches = []
+    for (const row of rows) {
+      if (typeof row?.botId !== 'string' || row.botId === '') continue
+      const body = normalized(row.text)
+      if (body === '' || !body.startsWith(head)) continue
+      // The quote may be the whole message, or a truncated excerpt of a longer one.
+      if (body.length < quote.length * 0.6) continue
+      matches.push({ botId: row.botId, name: row.who, text: row.text, seq: row.seq })
+    }
+    if (matches.length === 0) return undefined
+    const authors = new Set(matches.map(match => match.botId))
+    if (authors.size !== 1) return undefined
+    return matches.sort((a, b) => (b.seq ?? 0) - (a.seq ?? 0))[0]
   }
 
   async function sendUser({ sessionId: ref, content, files = [], requestId: providedRequestId, mode = 'queue', ownerComposer = false }) {
