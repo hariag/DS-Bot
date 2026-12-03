@@ -61,6 +61,7 @@ test('computeReady has no due-date gate and checks dependencies', () => {
     item({ id: 'f', identifier: 'VOINSIGHT-F', sequence_id: 6, description_html: '负责人：运维工程师' }),
     item({ id: 'g', identifier: 'VOINSIGHT-G', sequence_id: 7, description_html: '<p>负责人：运维工程师</p><p>依赖 6</p>' }),
     item({ id: 'h', identifier: 'VOINSIGHT-H', sequence_id: 8, start_date: '2026-12-02', description_html: '<p>负责人：运维工程师</p><p>依赖 2</p>' }),
+    item({ id: 'x', identifier: undefined, sequence_id: 43, description_html: '负责人：运维工程师' }),
   ]
   const { ready, skipped, active } = computeReady(items, states, config, new Date('2026-12-03T00:00:00Z'))
   assert.deepEqual(ready.map(r => r.id), ['VOINSIGHT-F', 'VOINSIGHT-H', 'VOINSIGHT-D'])
@@ -69,6 +70,7 @@ test('computeReady has no due-date gate and checks dependencies', () => {
   const reasons = skipped.map(s => s.reason)
   assert.ok(reasons.includes('role-unmapped:数据库管理员'))
   assert.ok(reasons.some(r => r.startsWith('deps-pending:')), 'unfinished dependency blocks start')
+  assert.ok(reasons.includes('blocked:list'), 'blocked card matched by computed identifier')
 })
 
 test('loadConfig merges defaults and nested maps', () => {

@@ -100,7 +100,7 @@ export function computeReady(items, states, config, today = new Date()) {
     if (!role) { skipped.push({ id, reason: 'no-role' }); continue }
     const target = config.roles?.[role]
     if (!target) { skipped.push({ id, reason: 'role-unmapped:' + role }); continue }
-    const gate = gateReason(item, config)
+    const gate = gateReason(item, config) || ((config.gates?.blockedCards ?? []).includes(id) ? 'blocked:list' : '')
     if (gate) { skipped.push({ id, reason: gate }); continue }
     const deps = dependencyRefs(item.description_html)
     const pending = deps.filter(dep => {
