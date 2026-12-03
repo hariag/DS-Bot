@@ -8,6 +8,7 @@ import { serviceOf } from './services.js'
 import { isPrefixReusableCompaction, markPrefixReusableCompaction } from './cache-prefix.js'
 import { isMissingSessionError, ownChatSessions, taskOfSession } from './threads.js'
 import { isOverloadFailure } from './turns.js'
+import { INPUT_CONTENT_BLOCKED, normalizeFailureCode } from './overload.js'
 
 const CATALOG_TTL_MS = 10_000
 const ROUTE_WAIT_MS = 30_000
@@ -57,6 +58,7 @@ function failureCode(failure) {
   const code = failure?.code
   if (code === 'PI_AI_ERROR' && GEMINI_MALFORMED.has(failure?.message)) return 'MALFORMED_RESPONSE'
   if (code === 'PI_AI_ERROR' && isOverloadFailure(failure)) return 'SERVER'
+  if (code === 'INVALID_REQUEST') return normalizeFailureCode(failure)
   return code
 }
 
@@ -278,6 +280,7 @@ export function install(rt) {
   ctx.on?.('agent/request-error', async (payload, next) => {
     const { agent, turn, step, signal, failure } = payload
     const code = failureCode(failure)
+    if (!signal?.aborted && code === INPUT_CONTENT_BLOCKED && rt.isBotSession(agent.id)) return undefined
     const policy = payload.retryPolicy ?? retryPolicyOf(ctx, payload.provider)
     const hadOutputBeforeNext = stepProducedOutput(agent, turn, step)
     const silentMs = code === 'TIMEOUT' ? attemptSilenceMs(agent, turn, step) : 0
@@ -393,7 +396,9 @@ export function install(rt) {
   const readOnly = () => rt.readOnly?.() !== undefined
   const storeLoaded = () => rt.hasLoaded === undefined || rt.hasLoaded() === true
   let catalogCache = { at: 0, value: [] }
-  let catalogGeneration = 0
+  let catalogReads = 0
+  let keptRead = 0
+  let droppedAt = 0
   // Routes DSH serves that cannot answer a request at all — a hosted loop engine
   // publishes one so its Sessions can be prompted. Once one refuses with
   // HOSTED_ENGINE_ROUTE it is remembered with the models its provider served then,
@@ -420,7 +425,7 @@ export function install(rt) {
   const reasoningCache = new Map()
   let syncedKey
   const dropCatalog = () => {
-    catalogGeneration += 1
+    droppedAt = ++catalogReads
     catalogCache = { at: 0, value: [] }
     reasoningCache.clear()
   }
@@ -521,17 +526,28 @@ export function install(rt) {
   // A provider's model list can change in DSH settings without any event, so a picker
   // that is about to be used asks for a `fresh` one. Entries for models a Bot uses
   // also carry their `reasoning`, so the picker can offer thinking levels.
-  async function catalog({ fresh = false, localReasoning = true } = {}) {
-    if (!fresh && localReasoning && Date.now() - catalogCache.at < CATALOG_TTL_MS && catalogCache.value.length > 0) return answerable(catalogCache.value)
+  const catalog = async options => (await listedCatalog(options)).entries
+  // The catalog with the providers whose models could not be listed by the read it
+  // came from: what those serve is unknown, which is not the same as serving nothing.
+  async function listedCatalog({ fresh = false, localReasoning = true } = {}) {
+    const kept = () => ({ entries: answerable(catalogCache.value), failed: catalogCache.failed ?? new Set() })
+    if (!fresh && localReasoning && Date.now() - catalogCache.at < CATALOG_TTL_MS
+      && (catalogCache.value.length > 0 || catalogCache.failed?.size > 0)) return kept()
     // The host is gone: the last answer stands, and no service is read again.
     const service = llm()
-    if (service === undefined) return answerable(catalogCache.value)
+    if (service === undefined) return kept()
+    const read = ++catalogReads
     const entries = []
+    const failed = new Set()
     for (const provider of service.listProviders()) {
       // A local-agent route owned by another adapter is not offered by DS Bot.
       if (rt.isLocalAgentRoute?.(provider.id) && rt.isLocalAgentAvailable?.(provider.id) === false) continue
       let models = []
-      try { models = await service.listModels(provider.id) } catch { continue }
+      try { models = await service.listModels(provider.id) } catch (error) {
+        failed.add(provider.id)
+        rt.warn?.('ds-bot: models of %s not listed: %s', provider.id, error)
+        continue
+      }
       for (const model of models) {
         entries.push({
           ref: `${provider.id}/${model.id}`,
@@ -545,7 +561,7 @@ export function install(rt) {
     }
     // The host was disposed while the models were listed: keep the answer, skip the
     // work that would read other services.
-    if (llm() === undefined) return answerable(entries)
+    if (llm() === undefined) return { entries: answerable(entries), failed }
     // DSH serves a provider's models whether or not its key is set; without one, every
     // turn on them fails.
     const missing = await rt.missingKeys?.([...new Set(entries.map(entry => entry.provider))]) ?? new Set()
@@ -561,8 +577,19 @@ export function install(rt) {
       const reasoning = await reasoningOf(entry.ref)
       if (reasoning !== undefined) entry.reasoning = reasoning
     }))
-    if (localReasoning) catalogCache = { at: Date.now(), value: entries }
-    return answerable(entries)
+    if (localReasoning && read < keptRead && keptRead > droppedAt) return kept()
+    if (read < droppedAt) {
+      const live = new Set(llm()?.listProviders().map(provider => provider.id))
+      return {
+        entries: answerable(entries.filter(entry => live.has(entry.provider))),
+        failed: new Set([...failed].filter(id => live.has(id))),
+      }
+    }
+    if (localReasoning) {
+      keptRead = read
+      catalogCache = { at: Date.now(), value: entries, failed }
+    }
+    return { entries: answerable(entries), failed }
   }
 
   // The profile default model of DSH as set, served or not, and able to answer.
@@ -660,12 +687,15 @@ export function install(rt) {
   // A Bot with no model yet waits for the user to pick one and changes nothing. A
   // model that is no longer served falls back to the last one it ran on, then the
   // default; a fallback is never one that needs a key, nor a local agent. A local
-  // agent that is gone stays the Bot's: its turn fails with the repair card.
+  // agent that is gone stays the Bot's: its turn fails with the repair card. So does
+  // a model whose provider could not be listed: a failed request says nothing about
+  // what the provider serves.
   async function desiredModel(bot) {
     if (!bot.model) return undefined
     if (isLocal(bot.model)) return bot.model
-    const entries = await catalog()
+    const { entries, failed } = await listedCatalog()
     if (entries.some(entry => entry.ref === bot.model)) return bot.model
+    if (failed.has(splitRef(bot.model)?.provider) && !refused.has(bot.model)) return bot.model
     return usableOf(entries).some(entry => entry.ref === bot.appliedModel) ? bot.appliedModel : pickDefault(entries)
   }
 
@@ -758,17 +788,19 @@ export function install(rt) {
     try {
       if (selectedSessions.has(sessionId)) return undefined
       if (ctx.sessions?.get?.(sessionId) !== undefined || serviceOf(ctx, 'agents')?.get?.(sessionId) !== undefined) return undefined
-      const cache = serviceOf(ctx, 'sessionProjectionCache')
-      if (cache?.cachedSnapshot === undefined) return undefined
       const record = (await listedSessions())?.get(sessionId)
       if (record === undefined || !record.persisted || record.live) return undefined
-      // rc.5 guards plain service access behind inject; treat an unreadable live
-      // session as unknown instead of failing the whole selection read.
-      let live = false
-      try { live = ctx.sessions?.get?.(sessionId) !== undefined || serviceOf(ctx, 'agents')?.get?.(sessionId) !== undefined } catch { live = false }
-      if (live) return undefined
-      const selection = cache.cachedSnapshot(record.header, ['modelSelection'])?.values?.modelSelection
-      return selection?.next ?? selection?.lastUsed ?? undefined
+      if (ctx.sessions?.get?.(sessionId) !== undefined || serviceOf(ctx, 'agents')?.get?.(sessionId) !== undefined) return undefined
+      const cache = serviceOf(ctx, 'sessionProjectionCache')
+      if (cache?.cachedSnapshot !== undefined) {
+        const selection = cache.cachedSnapshot(record.header, ['modelSelection'])?.values?.modelSelection
+        if (selection !== undefined) return selection?.next ?? selection?.lastUsed ?? undefined
+      }
+      if (typeof rt.observeSession === 'function') {
+        const selection = await rt.observeSession(sessionId, observed => observed.projections?.values?.modelSelection, { projectionMode: 'all' })
+        if (selection !== undefined) return selection?.next ?? selection?.lastUsed ?? undefined
+      }
+      return undefined
     } catch (error) {
       rt.warn?.('ds-bot: the model selection %s runs on was not read: %s', sessionId, error)
       return undefined
@@ -1176,7 +1208,10 @@ export function install(rt) {
   const healDue = () => hasMissingSessions() && !healCheckPending && (lastHealCheckAt === 0 || Date.now() - lastHealCheckAt >= HEAL_POLL_MS)
   const syncModels = () => {
     if (readOnly()) return modelsSynced ?? Promise.resolve()
-    const key = answerable(catalogCache.value).map(entry => entry.ref).join(',')
+    const key = JSON.stringify([
+      answerable(catalogCache.value).map(entry => entry.ref),
+      [...(catalogCache.failed ?? [])].sort(),
+    ])
     if (key !== syncedKey) {
       syncedKey = key
       retryQueued = false

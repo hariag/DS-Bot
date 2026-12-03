@@ -707,9 +707,14 @@ export function markTasks(room, botId, from, to, note, now = Date.now()) {
   return true
 }
 
-const DUTY_ACTIVE = "You run this goal. First check current task states, existing owners and work in other conversations, dependencies, authorization, resource locks and available capacity. Call only members whose tasks are ready and need assignment; members named in one message start together. Do not redispatch working or reported work without a concrete reason. Review every task in the current stage and every stage acceptance item with evidence; group_goal pass marks every stage task done, so pass only when each task to be marked done is actually complete and verified. If a task is no longer applicable, first record the authorized scope decision and safely reconcile the stage; never falsely mark it done just to advance. If a specific member must redo work, first verify that member has an affected task in the current stage, preserve evidence and the affected task notes before group_goal rework with that bot; targeted rework also clears that member's affected task notes, while leaving bot out resets every task and clears all task notes. If the member has no current task, track the work on the project board or use a safe scoped revision. Record external blockers and work on independent authorized actions rather than treating waiting as rework. Revise this goal for an explicit user correction, or for necessary task or dependency adjustments within its existing authorized objective and acceptance; never materially change the user objective or acceptance scope or weaken its standard without explicit user direction; refine verification details within the authorized original acceptance and record the change. Use task to update one member status without passing stages. Revising constraints replaces the entire list. Revising stages rebuilds current and future stages and loses task notes, stage rework and feedback, and original IDs; show omits complete future task definitions. Before such a replacement, retrieve and preserve the complete current and future definitions, task states, notes, feedback and evidence from verifiable records; if unavailable, do not guess or rebuild, and track the work on the project board. When calling revise, supply only fields that need changing and reconcile all affected work after the revision. Track independent new user goals separately without overwriting this goal. Each stage should have at most one aggregated task per Bot; track separate acceptance items on the project board. Pause or resume this goal only on an explicit user request; an external blocker is not a pause, and do not attribute a Bot action to the user. Stop can stop other group members and their work; use it only for an explicit request to stop this whole goal after assessing impact. Keep all work within applicable user authorization and rules. Ask the user only for decisions you cannot make."
-const OWNER_REVIEW = 'Read the current group goal and this group’s task board first. Reuse original cards, items, owners, recent evidence and handoff receipts. When the group is idle and the goal is incomplete, take concrete authorized next steps this cycle for every independent eligible task; do not stop after moving only one Bot when other independent tasks can proceed. In one group reply, give each distinct owner a separate line starting with the exact plain-text @Name, followed by task ID, requested action or evidence, and a feedback deadline. Keep active mentions outside backticks, code blocks and Markdown links; those are literal text and are neither highlighted nor dispatched. Respect dependencies by waiting for a prerequisite result before calling its dependent owner. Make at most one effective follow-up per owner for the same task in this cycle. Record progress, blocker owner, and next check on the original item. Do not duplicate an outstanding or uncertain assignment; query its original recipient for receipt/status without restarting the work. Honor any agreed feedback deadline and follow up once through the original handoff when it passes. Escalate to the person authorized to unblock or decide if receipt remains unconfirmed after that follow-up. Use two scheduled checks without confirmation only when no deadline was agreed. Continue independent authorized work. Do not leave an incomplete goal in an ownerless or open-ended wait. Honor explicit user pause/stop and do not mark reported work done without acceptance evidence.'
-const DUTY_CONTINUITY = 'Keep an unfinished goal active until its acceptance is verified, or the user explicitly pauses or stops it. A lack of progress is not itself a user blocker. If a real user decision is the only way forward, report the exact question, recommendation, impact and next check time; continue independent authorized work and do not repeat an unchanged decision request.'
+const GOAL_FOLLOW_UP = 'When a completed delegation opens this turn, pass its work reference as follow_up_to for a distinct new task.'
+const DUTY_ACTIVE = [
+  'You run this goal. Assign pending tasks in the current stage to their members with delegate_work.',
+  'When they report back, check the results against the stage\'s "done when" yourself or assign the review to a member with delegate_work.',
+  'Call group_goal pass with the evidence, then assign the next stage\'s tasks with delegate_work. To send work back, call group_goal rework and use delegate_work to explain what is missing to the members who need to act.',
+  GOAL_FOLLOW_UP,
+  'Keep all work inside the objective and the rules. When the user corrects the direction, call group_goal revise first. Ask the user only for decisions you cannot make.',
+].join(' ')
 const DUTY_PASSED = 'Every stage passed. Check the overall "done when", then call group_goal complete with the evidence and a summary for the user.'
 const DUTY_PAUSED = "This group goal is paused. Do not assume who paused it without evidence, assign new work or pass stages for it. Continue unrelated user-authorized work that does not depend on the paused goal. Resume only on an explicit user request."
 const reworkPaused = goal => goal.pausedBy === 'system' && goal.pauseCause === 'rework-limit'
@@ -721,18 +726,12 @@ const dutyOf = goal => (goal.status === 'paused'
   : goal.stages[goal.current] === undefined ? DUTY_PASSED : `${DUTY_ACTIVE} ${OWNER_REVIEW} ${DUTY_CONTINUITY}`)
 
 const DUTY_DRAFT = [
-  'Establish the goal from the user request and available facts; follow goal-grill when available and ask only for decisions genuinely needed:',
-  '1. Find the facts yourself (files, code, records) or ask members with @Name. Never ask the user what you can look up.',
+  'Align with the user before you write it, following the goal-grill skill:',
+  `1. Find the facts yourself (files, code, records) or use delegate_work for a specific question a member can answer. ${GOAL_FOLLOW_UP} Ask the user only for facts you cannot look up.`,
   '2. List the decisions only the user can make. Ask them in one message, numbered, each with your recommended answer, so the user can reply "as recommended". Skip this when nothing is open.',
   '3. When the goal is sufficiently clear, call group_goal start with objective, acceptance, rules and stages; use at most one aggregated task per Bot in each stage and track independent items on the project board.',
 ].join('\n')
-const NUDGE_LINE = `Goal check from DS Bot: no work is currently running in this group and this goal is not finished; members may still be working elsewhere. Dispatch only ready, authorized tasks that need assignment and fit capacity; review reported work without redispatching it. Process every independent eligible owner in this review, while keeping dependent tasks in order. Record external blockers and their owners, or complete the goal only when all requirements are verified. Use group_goal review-follow-up with the exact task ID and fingerprint from show for a real status question; each distinct task may be followed once in the same review, so do not stop after the first. Do not post a second copy for the same task. Do not reply [PASS] while an authorized action, targeted follow-up, or overdue escalation is due. If an existing follow-up is still within its stated deadline, do not repeat it; continue independent authorized work and record the exact next-check time.`
-const INSPECTION_DUTY = 'This is a bounded inspection because an earlier delivery or stop is unresolved. First call group_goal show for the current group; read the original board items with board_task list/show using the exact room_id and check read_group_chat for handoffs if needed. Do not assign or restart the uncertain work, change task state, pass a stage, or override an explicit user pause/stop. For a paused or stopped goal, or when the reason for stopping is unclear, limit the check to reading existing records. Otherwise, call group_goal review-follow-up only for a current task that needs a receipt or specific evidence and is eligible this turn, using its task ID and fingerprint from show; the review permits different tasks to be followed in the same cycle. Do not stop after the first owner. Each follow-up sends a status-only group reply with one exact plain-text @Name outside backticks, code blocks and Markdown links, task ID, concrete receipt/status or exact missing-evidence question, and response deadline. For uncertain delivery, explicitly say not to repeat or restart the original work. Do not repeat the same task before its deadline. Once its recorded deadline passes without a reply, call review-follow-up again to escalate once to the linked board reviewer or record that the user needs to name a reviewer; keep only that affected action frozen and continue independent authorized work. Respect dependencies, and if no safe owner can be identified, state the exact uncertainty and who must resolve it; do not guess or wait without a next-check time. A goal panel is not proof of acceptance or completion; reported work remains incomplete until verified.'
-// Printed before the longer inspection duty so a review turn cannot spend steps on
-// tools the guard refuses: live data showed blocked shell/message calls retried
-// several times per inspection.
-const inspectionTools = scoped => `Inspection limits: start with list_bots, this group’s read_group_chat, group_goal show, and board_task list and show for this room. Use review-check and review-follow-up within this turn’s permissions. Use read, glob or grep to verify existing evidence for an eligible reported task within normal file permissions. Refused for this turn: shell commands, ${scoped ? 'unscoped delegate_work' : 'delegate_work'}, group posts, memory writes, schedule changes, board writes and connector calls. Do not retry a refused call; report the evidence you have and the exact owner who must resolve the rest.`
-const SCOPED_INSPECTION_DUTY = 'First call group_goal show for this group and read its original board items with board_task list/show using the exact room_id. Earlier deliveries have unresolved outcomes for specific owners; never repeat or redispatch that work. For every other current owner, inspect status, evidence, dependencies and capacity and record review-check for the exact task and current fingerprint. If the active goal is incomplete and this group is idle, take concrete authorized steps this cycle: read evidence for reported work; assign each uniquely owned, ready pending task with delegate_work when="queue" and full task text including the task ID; or request exact missing evidence from each unblocked reported owner after recording review-check, using its review_next and task ID with when="now". For each earlier delivery to a uniquely identifiable owner that is unresolved, call group_goal review-follow-up once with the exact task ID and fingerprint from show. Different tasks may be followed in the same review; do not stop after the first owner or duplicate a task. Each status-only group reply must put the exact plain-text @Name outside backticks, code blocks and Markdown links, with task ID, receipt/status question and deadline; explicitly do not repeat the original work. Never use @all. Respect dependencies; do not repeat a follow-up before its deadline; after the recorded deadline, escalate once to the linked board reviewer or record that the user needs to name a reviewer. Do not change task status or pass a stage from this inspection. A goal panel is not proof of acceptance or completion; unknown facts remain unknown.'
+const NUDGE_LINE = 'Goal check from DS Bot: nothing is running in this group and the goal is not finished. Use delegate_work to assign pending tasks, check a stage whose members have reported, or complete the goal if every stage passed. If you are waiting for the user, reply [PASS].'
 const RESUME_LINE = 'The user resumed the goal. Take the next step now.'
 
 export const goalReviewGuard = (live, roomOf = () => undefined, pickRoom = () => undefined, scoped = () => false, botOf = () => undefined) => exec => {
@@ -2233,16 +2232,14 @@ export function install(rt) {
       const member = rt.botOf(self)
       if (member === undefined) return 'Only Bots on the team can use group_goal.'
       const action = String(args.action ?? '')
-      const origin = rt.roomOf(rt.groupOwners.get(sessionId)?.roomId ?? rt.taskOwners?.get(sessionId)?.roomId)
-      if (rt.pastOwners.has(sessionId) || (origin && !origin.members.includes(self))) return 'This group session is no longer current. Open the target group again.'
-      const group = args.group?.trim(), roomId = args.room_id?.trim()
-      if ((args.group !== undefined && !group) || (args.room_id !== undefined && !roomId)) return 'The supplied group or room_id is empty. Use an exact group or omit it inside that group.'
-      let room = origin
-      if (roomId || group) {
-        const selected = rt.pickRoom(roomId || group, self)
-        if (selected.error !== undefined) return selected.error
-        room = selected.room
-        if (roomId && (room.id !== roomId || (group && rt.pickRoom(group, self).room?.id !== room.id))) return 'room_id and group select different groups. Check the target with list_bots.'
+      const groupRoomId = rt.groupOwners.get(sessionId)?.roomId
+      const taskRoomId = rt.taskOwners?.get(sessionId)?.roomId
+      let room = rt.roomOf(groupRoomId ?? taskRoomId)
+      if (room === undefined) {
+        if (String(args.group ?? '').trim() === '') return required('group', action)
+        const picked = rt.pickRoom(args.group, self)
+        if (picked.error !== undefined) return picked.error
+        room = picked.room
       }
       if (!room) return required('group', action)
       if (origin && origin !== room && !room.members.includes(self)) return 'Cross-group goal reads require membership in the target group.'
@@ -2280,6 +2277,9 @@ export function install(rt) {
       }
       const of = memberOf(room)
       const names = memberNames(room)
+      const dispatchStageWork = groupRoomId === room.id && taskRoomId === undefined
+        ? `Use delegate_work to assign the pending tasks to their members. ${GOAL_FOLLOW_UP}`
+        : `Use post_to_group with intent "request" to send the tasks to "${room.name}". Include @Name in that tool's message for each member who should act.`
       let result
       let next = ''
       let post
@@ -2356,7 +2356,7 @@ export function install(rt) {
           break
         case 'start':
           result = startGoal(room, args, self, of, names)
-          next = 'Started. Hand out the tasks of stage 1 now, with @Name in your reply.'
+          next = `Started. Hand out the tasks of stage 1 now. ${dispatchStageWork}`
           break
         case 'revise':
           result = reviseGoal(room, args, self, of, names)
@@ -2369,14 +2369,14 @@ export function install(rt) {
           result = passGoal(room, args, self)
           next = result.goal === undefined ? ''
             : result.goal.stages[result.goal.current] !== undefined
-              ? `Stage ${result.goal.current} passed. Stage ${result.goal.current + 1} "${result.goal.stages[result.goal.current].title}" is current: check ownership, dependencies, authorization and capacity, then hand out only ready tasks needing assignment with @Name.`
+              ? `Stage ${result.goal.current} passed. Stage ${result.goal.current + 1} "${result.goal.stages[result.goal.current].title}" is current. ${dispatchStageWork}`
               : 'Every stage passed. Check the overall "done when", then call group_goal complete with the evidence and a summary for the user.'
           break
         case 'rework':
           result = reworkGoal(room, args, self, of, names)
           next = result.autoPaused
             ? 'Paused after repeated reworks on this stage. Wait for the user to review and resume before calling members again.'
-            : 'Sent back. Preserve prior evidence, identify the affected owner and missing work, and assign only when ready and not already being handled.'
+            : `Sent back. Include what is missing when you reassign the tasks. ${dispatchStageWork}`
           break
         case 'complete':
           result = completeGoal(room, args, self)

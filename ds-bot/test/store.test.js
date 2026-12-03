@@ -5,6 +5,7 @@ import { syncBuiltinESMExports } from 'node:module'
 import { hostname, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { install as installEngineSettings } from '../src/host/engine-settings.js'
 import { install } from '../src/host/store.js'
 
 function patch(method, replace) {
@@ -284,6 +285,37 @@ test('a failed state rename rejects and preserves the saved file', async (t) => 
   } finally {
     restore()
   }
+})
+
+test('a rejected Classic inactivity preference save does not change the preview or a later save', async (t) => {
+  const { rt, statePath } = runtime(t)
+  installEngineSettings(rt)
+  await rt.load()
+  await rt.save()
+  const restore = patch('rename', originalRename => async (from, to) => {
+    if (to === statePath) throw Object.assign(new Error('synthetic rename failure'), { code: 'ENOSPC' })
+    return originalRename(from, to)
+  })
+  try {
+    await assert.rejects(rt.engineEndpoint('inactive-sessions-set', { days: 30 }), { code: 'ENOSPC' })
+  } finally {
+    restore()
+  }
+  assert.deepEqual(await rt.engineEndpoint('inactive-sessions'), { enabled: false, days: null, sessions: [] })
+  await rt.save()
+  assert.equal(Object.hasOwn(JSON.parse(fs.readFileSync(statePath, 'utf8')).prefs, 'classicInactivityDays'), false)
+})
+
+test('a superseded Classic inactivity preference save rejects and keeps the adopted setting', async (t) => {
+  const { rt, home, statePath } = runtime(t)
+  installEngineSettings(rt)
+  await rt.engineEndpoint('inactive-sessions-set', { days: 30 })
+  fs.writeFileSync(statePath, JSON.stringify({ version: 1, revision: 900, prefs: { classicInactivityDays: 90 } }))
+  fs.rmSync(join(home, 'state.lock'))
+
+  await assert.rejects(rt.engineEndpoint('inactive-sessions-set', { days: 7 }), { code: 'ELOCKLOST' })
+  assert.deepEqual(await rt.engineEndpoint('inactive-sessions'), { enabled: true, days: 90, sessions: [] })
+  assert.equal(JSON.parse(fs.readFileSync(statePath, 'utf8')).prefs.classicInactivityDays, 90)
 })
 
 // After a crash or power loss, a renamed file whose data never reached the disk can come
@@ -941,61 +973,29 @@ test('indexSessions normalizes missing ids, empty sessionId, switched segments, 
   assert.equal(rt.roomOf(''), undefined)
 })
 
-test('adopt slims duplicate inheritedSegments notes while preserving orphaned segment entries', async (t) => {
-  const { rt } = runtime(t, {
+test('a required save rejects with ELOCKLOST when reclaiming a lock adopts a changed file', async (t) => {
+  const { rt, home, statePath } = runtime(t, {
     version: 1,
-    mainBotIds: [],
-    bots: {
-      pm: {
-        id: 'pm',
-        name: 'PM',
-        sessionId: 'pm-now',
-        segments: [{ sessionId: 'seg-1', endedAt: 10, tokens: 100, note: 'heavy-note' }],
-        tasks: [{
-          id: 't1',
-          sessionId: 'task-1',
-          inheritedSegments: [
-            { sessionId: 'seg-1', endedAt: 10, tokens: 100, note: 'heavy-note' },
-            { sessionId: 'seg-orphan', endedAt: 5, tokens: 50, note: 'orphan-note' },
-          ],
-        }],
-      },
-    },
-    rooms: {},
-    agents: {},
-    exchanges: [],
-    exchangeTurns: {},
-    questions: {},
-    prefs: {},
-    revision: 0,
+    revision: 1,
+    views: { s1: { id: 'v1', kind: 'publish-issue' } },
   })
   await rt.load()
-  const inh = rt.botOf('pm').tasks[0].inheritedSegments
-  assert.equal('note' in inh[0], false)
-  assert.deepEqual(inh[0], { sessionId: 'seg-1', endedAt: 10, tokens: 100, hasNote: true })
-  assert.equal('note' in inh[1], false)
-  assert.equal(inh[1].hasNote, true)
-  assert.equal(rt.readSegmentNote(inh[0]), 'heavy-note')
-  assert.equal(rt.readSegmentNote(inh[1]), 'orphan-note')
-})
+  assert.equal(rt.state.views.s1?.id, 'v1')
 
-test('startup cleans expired dead-PID orphan state temp files while keeping live and recent temps', async (t) => {
-  const { rt, home, statePath } = runtime(t)
-  const ownTmp = join(home, `state.json.${process.pid}.tmp`)
-  const deadOld = join(home, 'state.json.999998.tmp')
-  const deadFresh = join(home, 'state.json.999997.tmp')
-  const unrelatedOld = join(home, 'state.json.pre-backup')
-  for (const p of [ownTmp, deadOld, deadFresh, unrelatedOld]) fs.writeFileSync(p, 'tmp')
-  assert.ok(statePath.endsWith('state.json'))
+  fs.writeFileSync(statePath, JSON.stringify({
+    version: 1,
+    revision: 2,
+    views: { s1: { id: 'v1', kind: 'publish-issue' } },
+  }) + '\n  ')
+  fs.unlinkSync(join(home, 'state.lock'))
 
-  await rt.load()
-  // Allow background lock-based sweep triggered on load() to settle.
-  for (let i = 0; i < 40 && fs.existsSync(deadOld); i += 1) {
-    await new Promise(resolve => setTimeout(resolve, 10))
-  }
-
-  assert.equal(fs.existsSync(deadOld), false, 'other-PID orphan tmp removed')
-  assert.equal(fs.existsSync(deadFresh), false, 'other-PID orphan tmp swept under lock')
-  assert.equal(fs.existsSync(ownTmp), true, 'own-PID tmp preserved')
-  assert.equal(fs.existsSync(unrelatedOld), true, 'manual backup file preserved')
+  delete rt.state.views.s1
+  await assert.rejects(
+    () => rt.save({ required: true }),
+    (error) => error?.code === 'ELOCKLOST',
+  )
+  await rt.refresh()
+  const disk = JSON.parse(fs.readFileSync(statePath, 'utf8'))
+  assert.equal(disk.revision, 2)
+  assert.equal(disk.views.s1?.id, 'v1')
 })

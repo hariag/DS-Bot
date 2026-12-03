@@ -28,9 +28,46 @@ const parseRetryAfter = (headers) => {
   return Number.isFinite(seconds) && seconds > 0 ? seconds : undefined
 }
 
-const fail = (reason) => {
-  const error = new Error(`Slack answered ${String(reason).replaceAll('_', ' ')}`)
-  error.permanent = !['rate_limited', 'fatal_error', 'internal_error'].includes(String(reason))
+// Slack reports most logical errors as HTTP 200 with `ok: false` and an error
+// string, while outages and edge proxies surface as bare HTTP statuses with HTML
+// or empty bodies. Both carry the verdict on retryability: the transient statuses
+// (5xx, 429, 408) and Slack's transient error strings mean try again, and so does
+// a bare malformed body — a genuine `invalid_auth` or `channel_not_found` is what
+// is permanent. The earlier shape classified by the error string alone, so a
+// `HTTP 502` fallback was marked permanent: Socket Mode never reconnected again
+// and the send queue dropped every retry. A transient verdict from either side
+// wins over a permanent one, because a wrongly permanent error silently drops
+// messages (or the whole socket) while a wrongly retryable one only burns a few
+// bounded attempts before the send is parked.
+const TRANSIENT_CODES = new Set([
+  // `ratelimited` (no underscore) is what Slack really sends; `rate_limited`
+  // is kept for the fixtures and proxies that spell it with one.
+  'ratelimited', 'rate_limited', 'fatal_error', 'internal_error',
+  'service_unavailable', 'request_timeout',
+])
+
+const fail = (reason, status, headers) => {
+  const code = String(reason ?? '')
+  const bare = /^HTTP (\d+)$/.exec(code)
+  const http = Number.isFinite(status) ? status : (bare === null ? undefined : Number(bare[1]))
+  const transient = TRANSIENT_CODES.has(code) || (http !== undefined && (http >= 500 || http === 429 || http === 408))
+  const permanent = !transient && (
+    (http !== undefined && http >= 400 && http < 500)
+    || (bare === null && code !== '')
+  )
+  const error = new Error(`Slack answered ${code.replaceAll('_', ' ')}`)
+  error.permanent = permanent
+  // `failClass` in im/index.js reads any 4xx status except 429 as permanent on
+  // its own, no matter what `permanent` says, so a retryable 408 must not carry
+  // it. Every other status agrees with `permanent` and stays for logging.
+  if (http !== undefined && http !== 408) error.status = http
+  // The Retry-After hint only means something when the failure is retried; on a
+  // permanent error it would make the socket reconnect loop retry what it just
+  // gave up on.
+  if (!permanent) {
+    const retryAfter = parseRetryAfter(headers)
+    if (retryAfter !== undefined) error.retryAfter = retryAfter
+  }
   return error
 }
 
@@ -76,11 +113,7 @@ export default {
         signal: stopping.signal,
       })
       const body = await response.json().catch(() => ({}))
-      if (response.status === 429) {
-        const retryAfter = parseRetryAfter(response.headers)
-        throw Object.assign(new Error('Slack rate limited the connection'), retryAfter !== undefined ? { retryAfter } : {})
-      }
-      if (!body.ok) throw fail(body.error ?? `HTTP ${response.status}`)
+      if (!body.ok) throw fail(body.error ?? `HTTP ${response.status}`, response.status, response.headers)
       return body.url
     }
 
@@ -126,27 +159,19 @@ export default {
       })
     }
 
-    const deliver = (id, type, receive, ack) => {
-      if (acknowledged.has(id)) { ack(); return }
-      let delivery = handling.get(id)
-      if (delivery === undefined) {
-        delivery = Promise.resolve().then(receive).then(accepted => {
-          if (accepted === false) return false
-          acknowledged.add(id)
-          if (acknowledged.size > RECENT_DELIVERIES) acknowledged.delete(acknowledged.values().next().value)
-          return true
-        }, error => {
-          env.log?.warn?.('ds-bot im: slack %s failed: %s', type, error?.message ?? error)
-          return false
-        }).finally(() => handling.delete(id))
-        handling.set(id, delivery)
-      }
-      const deadline = performance.now() + ACK_WINDOW_MS
-      void delivery.then(done => {
-        // An unacknowledged delivery may come back with a new envelope id.
-        // A retry shares the in-flight handoff or acknowledges a completed one.
-        if (done && performance.now() < deadline) ack()
-      })
+    // One reconnect wait, shared by every failure path: the close handler, an
+    // apps.connections.open answer that can be retried, and a WebSocket
+    // constructor that throws. `retryAfter` is the server's own hint in seconds;
+    // everything else backs off. The generation check keeps a stale timer from
+    // opening a second socket next to a live one.
+    const scheduleReconnect = (gen, error) => {
+      clearTimeout(reconnectTimer)
+      const asked = Number(error?.retryAfter)
+      const wait = Number.isFinite(asked) && asked > 0
+        ? asked * 1000
+        : retryDelay(reconnectAttempt++)
+      reconnectTimer = setTimeout(() => { if (!stopped && generation === gen) void open() }, wait)
+      reconnectTimer.unref?.()
     }
 
     const open = async () => {
@@ -160,12 +185,7 @@ export default {
         if (stopped || generation !== gen) return
         handlers.onStatus({ state: 'error', error: error.message })
         if (error.retryAfter === undefined && error.permanent) return
-        clearTimeout(reconnectTimer)
-        const wait = Number.isFinite(error.retryAfter) && error.retryAfter > 0
-          ? error.retryAfter * 1000
-          : retryDelay(reconnectAttempt++)
-        reconnectTimer = setTimeout(() => { if (!stopped && generation === gen) void open() }, wait)
-        reconnectTimer.unref?.()
+        scheduleReconnect(gen, error)
         return
       }
       if (stopped || generation !== gen) return
@@ -174,7 +194,12 @@ export default {
         next = new env.WebSocket(url)
         socket = next
       } catch (error) {
+        // A constructor that throws used to end the connection for good: no
+        // socket, no close event, no timer. It is the same kind of transient
+        // failure as a refused handshake, so it waits and tries again.
+        if (stopped || generation !== gen) return
         handlers.onStatus({ state: 'error', error: `Slack could not open a socket: ${error?.message ?? error}` })
+        scheduleReconnect(gen)
         return
       }
       next.addEventListener('message', (event) => {
@@ -212,9 +237,7 @@ export default {
       next.addEventListener('close', () => {
         if (stopped || generation !== gen) return
         handlers.onStatus({ state: 'connecting' })
-        clearTimeout(reconnectTimer)
-        reconnectTimer = setTimeout(() => { if (!stopped && generation === gen) void open() }, retryDelay(reconnectAttempt++))
-        reconnectTimer.unref?.()
+        scheduleReconnect(gen)
       })
       next.addEventListener('error', () => {})
     }
@@ -276,10 +299,6 @@ export default {
           signal: AbortSignal.timeout(30_000),
         })
         const meta = await metaResp.json().catch(() => ({}))
-        if (metaResp.status === 429) {
-          const retryAfter = parseRetryAfter(metaResp.headers)
-          throw Object.assign(new Error('Slack rate limited the send'), retryAfter !== undefined ? { retryAfter } : {})
-        }
         let uploadUrl
         try { uploadUrl = meta?.upload_url ? new URL(String(meta.upload_url)) : undefined } catch { uploadUrl = undefined }
         const customApiHost = (() => { try { return env.config?.api ? new URL(String(env.config.api)).host : '' } catch { return '' } })()
@@ -288,12 +307,7 @@ export default {
             || (uploadUrl.protocol === 'https:' && (uploadUrl.port === '' || uploadUrl.port === '443')
               && /(^|\.)(slack\.com|slack-edge\.com|slack-files\.com)$/i.test(uploadUrl.hostname)))
         if (!meta?.ok || !meta.file_id || !trustedSlackHost) {
-          const error = fail(meta?.error ?? (!trustedSlackHost && meta?.ok ? 'untrusted_upload_url' : `HTTP ${metaResp.status}`))
-          error.status = metaResp.status
-          if (meta?.error === undefined && !(!trustedSlackHost && meta?.ok)) {
-            error.permanent = metaResp.status >= 400 && metaResp.status < 500 && metaResp.status !== 429
-          }
-          throw error
+          throw fail(meta?.error ?? (!trustedSlackHost && meta?.ok ? 'untrusted_upload_url' : `HTTP ${metaResp.status}`), metaResp.status, metaResp.headers)
         }
         const upResp = await env.fetch(uploadUrl, {
           method: 'POST',
@@ -303,16 +317,7 @@ export default {
           signal: AbortSignal.timeout(30_000),
         })
         try {
-          if (!upResp.ok) {
-            const error = new Error(`Slack image upload answered ${upResp.status}`)
-            error.status = upResp.status
-            if (upResp.status === 429) {
-              const retryAfter = parseRetryAfter(upResp.headers)
-              if (retryAfter !== undefined) error.retryAfter = retryAfter
-            }
-            error.permanent = upResp.status >= 400 && upResp.status < 500 && upResp.status !== 429
-            throw error
-          }
+          if (!upResp.ok) throw fail(`HTTP ${upResp.status}`, upResp.status, upResp.headers)
         } finally {
           await discardBody(upResp)
         }
@@ -331,16 +336,7 @@ export default {
           throw error
         }
         const done = await doneResp.json().catch(() => ({}))
-        if (doneResp.status === 429) {
-          const retryAfter = parseRetryAfter(doneResp.headers)
-          throw Object.assign(new Error('Slack rate limited the send'), retryAfter !== undefined ? { retryAfter } : {})
-        }
-        if (!doneResp.ok || !done?.ok) {
-          const error = fail(done?.error ?? `HTTP ${doneResp.status}`)
-          error.status = doneResp.status
-          if (done?.error === undefined) error.permanent = doneResp.status >= 400 && doneResp.status < 500 && doneResp.status !== 429
-          throw error
-        }
+        if (!doneResp.ok || !done?.ok) throw fail(done?.error ?? `HTTP ${doneResp.status}`, doneResp.status, doneResp.headers)
         return { messageId: String(meta.file_id) }
       },
       edit: async (chat, messageId, { text, buttons, sentLength }) => {
@@ -387,11 +383,7 @@ async function call(env, fields, method, params) {
     body: JSON.stringify(params),
   })
   const body = await response.json().catch(() => ({}))
-  if (response.status === 429) {
-    const retryAfter = parseRetryAfter(response.headers)
-    throw Object.assign(new Error('Slack rate limited the send'), retryAfter !== undefined ? { retryAfter } : {})
-  }
-  if (!body.ok) throw fail(body.error ?? `HTTP ${response.status}`)
+  if (!body.ok) throw fail(body.error ?? `HTTP ${response.status}`, response.status, response.headers)
   return body
 }
 
