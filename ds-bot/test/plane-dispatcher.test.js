@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { parseRole, gateReason, computeReady, score, loadConfig, DEFAULTS } from '../src/host/plane-dispatcher.js'
+import { parseRole, gateReason, computeReady, score, loadConfig, dependencyRefs, DEFAULTS } from '../src/host/plane-dispatcher.js'
 
 const states = {
   todo: { id: 'todo', group: 'unstarted', name: 'Todo' },
@@ -13,6 +13,7 @@ const config = {
   ...DEFAULTS,
   roles: { 前端开发: '前端开发', 运维工程师: '运维工程师', 测试工程师: '测试工程师' },
   gates: { skipText: ['需用户', '授权', '决策'], blockedCards: ['VOINSIGHT-43'] },
+  followup: { ...DEFAULTS.followup },
 }
 
 const item = (over = {}) => ({
@@ -27,6 +28,12 @@ test('parseRole handles bold tags, slash and parentheses', () => {
   assert.equal(parseRole('<p>负责人：运维工程师 / 测试工程师</p>'), '运维工程师')
   assert.equal(parseRole('<p>负责人：项目经理（协调：客户）</p>'), '项目经理')
   assert.equal(parseRole('<p>无</p>'), '')
+})
+
+test('dependencyRefs reads only the 依赖 clause', () => {
+  assert.deepEqual(dependencyRefs('<p>依赖 35、41</p>'), [35, 41])
+  assert.deepEqual(dependencyRefs('<p>依赖 VOINSIGHT-12</p>'), [12])
+  assert.deepEqual(dependencyRefs('<p>没有依赖说明</p>'), [])
 })
 
 test('gateReason blocks text and explicit list', () => {
@@ -44,22 +51,24 @@ test('score prefers overdue then priority', () => {
   assert.ok(urgent > future)
 })
 
-test('computeReady filters done, parents, future starts, gates and unmapped roles', () => {
+test('computeReady has no due-date gate and checks dependencies', () => {
   const items = [
-    item({ id: 'a', identifier: 'VOINSIGHT-A' }),
-    item({ id: 'b', identifier: 'VOINSIGHT-B', state: 'done' }),
-    item({ id: 'c', identifier: 'VOINSIGHT-C', parent: 'a', state: 'doing' }),
-    item({ id: 'd', identifier: 'VOINSIGHT-D', start_date: '2026-12-10' }),
-    item({ id: 'e', identifier: 'VOINSIGHT-E', description_html: '负责人：数据库管理员' }),
-    item({ id: 'f', identifier: 'VOINSIGHT-F', description_html: '负责人：运维工程师' }),
+    item({ id: 'a', identifier: 'VOINSIGHT-A', sequence_id: 1 }),
+    item({ id: 'b', identifier: 'VOINSIGHT-B', sequence_id: 2, state: 'done' }),
+    item({ id: 'c', identifier: 'VOINSIGHT-C', sequence_id: 3, parent: 'a', state: 'doing' }),
+    item({ id: 'd', identifier: 'VOINSIGHT-D', sequence_id: 4, start_date: '2026-12-10' }),
+    item({ id: 'e', identifier: 'VOINSIGHT-E', sequence_id: 5, description_html: '负责人：数据库管理员' }),
+    item({ id: 'f', identifier: 'VOINSIGHT-F', sequence_id: 6, description_html: '负责人：运维工程师' }),
+    item({ id: 'g', identifier: 'VOINSIGHT-G', sequence_id: 7, description_html: '<p>负责人：运维工程师</p><p>依赖 6</p>' }),
+    item({ id: 'h', identifier: 'VOINSIGHT-H', sequence_id: 8, start_date: '2026-12-02', description_html: '<p>负责人：运维工程师</p><p>依赖 2</p>' }),
   ]
   const { ready, skipped, active } = computeReady(items, states, config, new Date('2026-12-03T00:00:00Z'))
-  assert.deepEqual(ready.map(r => r.id), ['VOINSIGHT-F'])
+  assert.deepEqual(ready.map(r => r.id), ['VOINSIGHT-F', 'VOINSIGHT-H', 'VOINSIGHT-D'])
   assert.ok(!ready.some(r => r.id === 'VOINSIGHT-A'), 'parent aggregate is not dispatched directly')
-  assert.deepEqual(active.map(a => a.id), ['VOINSIGHT-C'], 'in-progress cards are not re-dispatched')
+  assert.deepEqual(active.map(a => a.id), ['VOINSIGHT-C'], 'in-progress cards are follow-up only')
   const reasons = skipped.map(s => s.reason)
-  assert.ok(reasons.includes('not-started'))
   assert.ok(reasons.includes('role-unmapped:数据库管理员'))
+  assert.ok(reasons.some(r => r.startsWith('deps-pending:')), 'unfinished dependency blocks start')
 })
 
 test('loadConfig merges defaults and nested maps', () => {
@@ -68,4 +77,6 @@ test('loadConfig merges defaults and nested maps', () => {
   assert.equal(cfg.mode, 'shadow')
   assert.equal(cfg.tickMs, 10_000)
   assert.deepEqual(cfg.roles, {})
+  assert.equal(cfg.followup.idleMinutes, 10)
+  assert.equal(cfg.followup.enabled, true)
 })

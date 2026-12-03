@@ -2,7 +2,7 @@
 // and lets the existing durable scheduler deliver them to idle Bots.
 //
 // Design: plugins/plane-dispatcher/DESIGN.md
-// Modes: shadow (log only), dry-run (plan only, no work), live (createWork + kickScheduler).
+// Modes: shadow (log only), dry-run (plan only, no work), live (createWork + kickScheduler + nudges).
 import { existsSync, mkdirSync, readFileSync, appendFileSync, writeFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 
@@ -14,11 +14,20 @@ export const DEFAULTS = Object.freeze({
   baseUrl: 'https://ops.fanttec.com',
   workspace: 'fanttec',
   projectId: 'd3478691-78fe-4943-98e8-aedcf5425b44',
+  projectIdentifier: 'VOINSIGHT',
   tokenName: 'PLANE_API_TOKEN',
   maxDispatchPerMin: 3,
   busySkipTtlMs: 5 * 60_000,
   roles: {},
-  gates: { skipText: ['需用户', '授权', '决策', 'release'], blockedCards: [] },
+  gates: { skipText: ['需用户', '授权', '决策', 'release'], blockedCards: ['VOINSIGHT-43', 'VOINSIGHT-58'] },
+  followup: {
+    enabled: true,
+    idleMinutes: 10,
+    cooldownMinutes: 120,
+    roomName: 'VoiceInsight 项目组',
+    sender: '项目经理',
+    maxPerTick: 2,
+  },
 })
 
 const TERMINAL = new Set(['d86a865e-12e4-4528-b91c-c42c176872c4', 'da027204-9bfc-40d3-ad28-bfb00fdb12cf'])
@@ -28,9 +37,21 @@ export function parseRole(html) {
   const text = String(html ?? '').replace(/<[^>]+>/g, ' ')
   const m = /负责人\s*[：:]\s*([^，,；;、。<\n]+)/.exec(text)
   if (!m) return ''
-  let role = m[1].trim()
+  let role = m[1].trim().split(/依赖|\s{2,}/)[0].trim()
   for (const sep of ['/', '（', '(']) role = role.split(sep)[0].trim()
   return role
+}
+
+// Dependencies are written in card descriptions as "依赖 35、41" or "依赖 VOINSIGHT-35".
+// Only the clause after 依赖 is parsed; unknown numbers are ignored.
+export function dependencyRefs(html) {
+  const text = String(html ?? '').replace(/<[^>]+>/g, ' ')
+  const m = /依赖\s*[：:]?\s*([^\n。；;]+)/.exec(text)
+  if (!m) return []
+  const refs = new Set()
+  for (const hit of m[1].matchAll(/VOINSIGHT-(\d+)/gi)) refs.add(Number(hit[1]))
+  for (const hit of m[1].matchAll(/(?<![\dA-Za-z])(\d{1,4})(?![\dA-Za-z])/g)) refs.add(Number(hit[1]))
+  return [...refs]
 }
 
 export function gateReason(item, config) {
@@ -51,9 +72,15 @@ export function score(item, today = new Date()) {
   return overdue * 1000 + (PRIORITY_WEIGHT[item.priority] ?? 0) + Math.min(age, 90)
 }
 
-// Pure planner: returns { ready, skipped } from Plane items and a states map.
+// Pure planner: returns { ready, skipped, active }.
+// ready = unstarted cards whose role maps and dependencies are satisfied (no due-date gate).
+// active = In Progress / In Review cards, used only for owner-idle follow-ups, never re-dispatched.
 export function computeReady(items, states, config, today = new Date()) {
   const parentIds = new Set(items.map(i => i.parent).filter(Boolean))
+  const bySeq = new Map()
+  for (const item of items) {
+    if (item.sequence_id != null) bySeq.set(Number(item.sequence_id), item)
+  }
   const skipped = []
   const ready = []
   const active = []
@@ -64,17 +91,25 @@ export function computeReady(items, states, config, today = new Date()) {
     if (group === 'completed' || group === 'cancelled' || TERMINAL.has(item.state)) { continue }
     if (item.id && parentIds.has(item.id)) continue
     if (group !== 'backlog' && group !== 'unstarted') {
-      if (group === 'started' || group === 'in_review') active.push({ id, role: parseRole(item.description_html), state: group })
+      if (group === 'started' || group === 'in_review') {
+        active.push({ id, role: parseRole(item.description_html), state: group, updatedAt: item.updated_at, name: item.name, sequence: item.sequence_id, gate: gateReason(item, config) })
+      }
       continue
     }
-    const start = item.start_date ? new Date(item.start_date + 'T00:00:00Z') : null
-    if (start !== null && start > today) { skipped.push({ id, reason: 'not-started' }); continue }
     const role = parseRole(item.description_html)
     if (!role) { skipped.push({ id, reason: 'no-role' }); continue }
     const target = config.roles?.[role]
     if (!target) { skipped.push({ id, reason: 'role-unmapped:' + role }); continue }
     const gate = gateReason(item, config)
     if (gate) { skipped.push({ id, reason: gate }); continue }
+    const deps = dependencyRefs(item.description_html)
+    const pending = deps.filter(dep => {
+      const other = bySeq.get(dep)
+      if (other === undefined) return false
+      const otherGroup = String(states[other.state]?.group ?? '').toLowerCase()
+      return otherGroup !== 'completed'
+    })
+    if (pending.length > 0) { skipped.push({ id, reason: 'deps-pending:' + pending.map(d => 'VOINSIGHT-' + d).join(',') }); continue }
     ready.push({ item, id, role, target, score: score(item, today) })
   }
   ready.sort((a, b) => b.score - a.score)
@@ -91,16 +126,19 @@ export function install(rt) {
   const configPath = join(dir, 'config.json')
   const logPath = join(dir, 'dispatcher.jsonl')
   const statusPath = join(dir, 'status.json')
+  const nudgesPath = join(dir, 'nudges.json')
   let config = loadConfig(configPath)
   let configMtime = 0
-  const status = { enabled: config.enabled, mode: config.mode, lastTickAt: null, lastPlaneOkAt: null, lastError: null, open: 0, ready: 0, dispatched: 0, skipped: [] }
+  let lastNudge = {}
+  try { if (existsSync(nudgesPath)) lastNudge = JSON.parse(readFileSync(nudgesPath, 'utf8')) } catch {}
+  const status = { enabled: config.enabled, mode: config.mode, lastTickAt: null, lastPlaneOkAt: null, lastError: null, open: 0, ready: 0, dispatched: 0, followups: 0, skipped: [] }
   let timer = null
   let stopped = false
   let lastPollAt = 0
   let cache = { items: [], states: {}, fetchedAt: 0 }
   let dispatches = []
 
-  rt.planeDispatcherStatus = () => ({ ...status, config: { enabled: config.enabled, mode: config.mode, tickMs: config.tickMs, planePollMs: config.planePollMs } })
+  rt.planeDispatcherStatus = () => ({ ...status, config: { enabled: config.enabled, mode: config.mode, tickMs: config.tickMs, planePollMs: config.planePollMs, followup: config.followup } })
 
   if (!config.enabled) return
 
@@ -115,6 +153,9 @@ export function install(rt) {
       mkdirSync(dir, { recursive: true })
       writeFileSync(statusPath, JSON.stringify(status, null, 2))
     } catch {}
+  }
+  const saveNudges = () => {
+    try { writeFileSync(nudgesPath, JSON.stringify(lastNudge)) } catch {}
   }
 
   async function plane(path) {
@@ -151,6 +192,27 @@ export function install(rt) {
     } catch {}
   }
 
+  async function nudge(followups) {
+    if (followups.length === 0) return []
+    const rooms = rt.state?.rooms ?? {}
+    const room = Object.values(rooms).find(r => r?.name === config.followup.roomName)
+    const sender = typeof rt.findBot === 'function' ? rt.findBot(config.followup.sender) : undefined
+    if (!room || !sender?.id || typeof rt.postToRoom !== 'function') return []
+    const sent = []
+    for (const f of followups) {
+      const text = '@' + f.target + ' ' + f.id + ' 在制但 ' + f.minutes + ' 分钟无更新，请回一行进展（下一步/阻塞）；不要重开工作。'
+      try {
+        await rt.postToRoom(room, sender, text, { quiet: true })
+        lastNudge[f.id] = Date.now()
+        sent.push(f.id)
+      } catch (error) {
+        status.lastError = 'nudge:' + (error?.message ?? String(error))
+      }
+    }
+    if (sent.length > 0) saveNudges()
+    return sent
+  }
+
   async function tick() {
     if (stopped) return
     maybeReloadConfig()
@@ -161,17 +223,37 @@ export function install(rt) {
         lastPollAt = Date.now()
         await refreshPlane()
       }
-      const { ready, skipped } = computeReady(cache.items, cache.states, config, todayUtc())
+      const { ready, skipped, active } = computeReady(cache.items, cache.states, config, todayUtc())
       status.ready = ready.length
       status.skipped = skipped.slice(0, 20)
-      const entry = { at: status.lastTickAt, mode: config.mode, open: cache.items.length, ready: ready.map(r => ({ id: r.id, role: r.role, target: r.target, score: r.score })), skipped }
+      const busyView = typeof rt.workView === 'function' ? rt.workView() : {}
+      const followups = []
+      if (config.followup?.enabled) {
+        const ignore = config.followup?.ignoreCards ?? []
+        for (const a of active) {
+          if (a.gate || ignore.includes(a.id)) continue
+          const target = config.roles?.[a.role]
+          if (!target) continue
+          const bot = typeof rt.findBot === 'function' ? rt.findBot(target) : undefined
+          if (!bot?.id || busyView[bot.id] !== undefined) continue
+          const updated = Date.parse(a.updatedAt)
+          if (!Number.isFinite(updated)) continue
+          const age = Date.now() - updated
+          if (age < (config.followup.idleMinutes ?? 10) * 60_000) continue
+          const last = lastNudge[a.id] ?? 0
+          if (Date.now() - last < (config.followup.cooldownMinutes ?? 120) * 60_000) continue
+          followups.push({ id: a.id, target, minutes: Math.floor(age / 60_000) })
+        }
+      }
+      const picked = followups.slice(0, config.followup?.maxPerTick ?? 2)
+      status.followups = picked.length
+      const entry = { at: status.lastTickAt, mode: config.mode, open: status.open, ready: ready.map(r => ({ id: r.id, role: r.role, target: r.target, score: r.score })), followups: picked, skipped }
       if (config.mode === 'shadow') { log(entry); saveStatus(); return }
       if (config.mode === 'dry-run') { log({ ...entry, planned: true }); saveStatus(); return }
       // live
       const now = Date.now()
       dispatches = dispatches.filter(t => now - t < 60_000)
       let sent = 0
-      const busyView = typeof rt.workView === 'function' ? rt.workView() : {}
       for (const r of ready) {
         if (sent >= config.maxDispatchPerMin || dispatches.length >= config.maxDispatchPerMin) break
         const bot = typeof rt.findBot === 'function' ? rt.findBot(r.target) : undefined
@@ -202,6 +284,8 @@ export function install(rt) {
         }
       }
       status.dispatched += sent
+      const nudged = await nudge(picked)
+      if (nudged.length > 0) entry.nudged = nudged
       log(entry)
       saveStatus()
     } catch (error) {
@@ -227,5 +311,6 @@ export function loadConfig(configPath) {
     ...raw,
     roles: { ...DEFAULTS.roles, ...(raw.roles ?? {}) },
     gates: { ...DEFAULTS.gates, ...(raw.gates ?? {}) },
+    followup: { ...DEFAULTS.followup, ...(raw.followup ?? {}) },
   }
 }
