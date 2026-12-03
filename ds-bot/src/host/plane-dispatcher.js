@@ -54,10 +54,10 @@ export function dependencyRefs(html) {
   return [...refs]
 }
 
-export function gateReason(item, config) {
+export function gateReason(item, config, ref = item.identifier) {
   const text = String(item.description_html ?? '').replace(/<[^>]+>/g, ' ')
   const blocked = config.gates?.blockedCards ?? []
-  if (blocked.includes(item.identifier) || blocked.includes(item.id)) return 'blocked:list'
+  if (blocked.includes(ref) || blocked.includes(item.identifier) || blocked.includes(item.id)) return 'blocked:list'
   for (const word of config.gates?.skipText ?? []) {
     if (text.includes(word)) return 'blocked:text:' + word
   }
@@ -92,7 +92,7 @@ export function computeReady(items, states, config, today = new Date()) {
     if (item.id && parentIds.has(item.id)) continue
     if (group !== 'backlog' && group !== 'unstarted') {
       if (group === 'started' || group === 'in_review') {
-        active.push({ id, role: parseRole(item.description_html), state: group, updatedAt: item.updated_at, name: item.name, sequence: item.sequence_id, gate: gateReason(item, config) })
+        active.push({ id, role: parseRole(item.description_html), state: group, updatedAt: item.updated_at, name: item.name, sequence: item.sequence_id, gate: gateReason(item, config, id) })
       }
       continue
     }
