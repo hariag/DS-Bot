@@ -989,7 +989,8 @@ export function install(rt) {
 
   const answersUser = info => info.role === 'request' && info.audience === 'user'
   // Board actions and system notices use the request role without a Bot to answer.
-  const expectsReply = info => info?.role === 'request' && replyRecipientOf(info) !== undefined
+  const expectsReply = info => info?.role === 'request'
+    && (replyRecipientOf(info) !== undefined || (typeof info.fromId === 'string' && info.fromId !== ''))
   const isHiddenBotWorkTurn = (botId, info) => info !== undefined
     && ((expectsReply(info) && info.audience !== 'user')
       || (rt.workOf?.(info) !== undefined && rt.ownsWork?.(botId, rt.workOf(info)) === true))
