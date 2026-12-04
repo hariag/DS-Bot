@@ -317,15 +317,9 @@ await step('the group memory panel shows it', () => api('memory-view', { roomId:
 await step('members recall it in the group', () => send(roomNamed('研发群').id, '回忆 out'), (_value, calls) => expect(saidText(calls, new RegExp(`记忆里有：[\\s\\S]*\\[group · MEMORY\\.md\\] ${groupFact}`)), 'no member found it'))
 await step('a member\'s own chat does not read it', () => send(botNamed('Writer').id, '回忆 out'), (_value, calls) => expect(saidText(calls, /记忆里有：\nNothing in your memory and the team memory mentions "out"/), 'Writer\'s own chat found it'))
 await step('a Bot outside the group does not read it', async () => {
-  // A message sent before the new Bot's kickoff turn starts runs first, before its
-  // session has the memory tools; wait for the kickoff's model call to land.
-  const mark = mockLog().length
-  const outsider = await api('create-bot', { name: 'Outsider', role: 'Tester', instructions: 'Test.' })
-  // The setup prompt and memory precede the kickoff, so check the last message.
-  const receivedKickoff = () => mockLog().slice(mark).some(entry => /just created you|用户刚创建了你/.test(String(entry.last)))
-  const deadline = Date.now() + STEP_TIMEOUT_MS
-  while (!receivedKickoff() && Date.now() < deadline) await sleep(200)
-  if (!receivedKickoff()) throw new Error('Outsider kickoff did not reach the mock model')
+  const outsider = await api('create-bot', { name: 'Outsider', role: 'Tester', instructions: 'Test.', model: chief().model })
+  // Give the new chat an ordinary turn before probing its memory tools.
+  await send(outsider.id, '你好')
   await settle()
   return send(outsider.id, '回忆 out')
 }, (_value, calls) => expect(saidText(calls, /记忆里有：\nNothing in your memory and the team memory mentions "out"/), 'Outsider found it'))
