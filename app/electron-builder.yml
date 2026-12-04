@@ -9,6 +9,8 @@ files:
   - src/**
   - ui/dist/**
   - assets/**
+  # Local release archives must stay out even when directories.output is overridden.
+  - '!dist-pack{,/**/*}'
   # The LibreOffice engine goes beside the app instead (extraResources).
   - '!node_modules/@deepseek-ai/libreoffice-kit-*{,/**/*}'
   # A nested platform copy would win Node resolution and point at app.asar,
