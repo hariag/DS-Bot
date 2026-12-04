@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { registerHooks } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, test } from 'node:test'
@@ -18,8 +19,53 @@ import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
 import TypertRegistry from '@deepseek-ai/dsh-typert-registry'
 import WorkspaceRegistry from '@deepseek-ai/dsh-workspace'
 import { createRuntime } from '../index.js'
+import { install as installSessionPool } from '../src/host/session-pool.js'
 
 const SessionPersistence = typeof Jsonl.apply === 'function' ? Jsonl : Jsonl.default
+
+test('a missing fork seed reaches the original DSH fork instead of re-entering the pool', async (t) => {
+  const hooks = registerHooks({
+    resolve(specifier, context, next) {
+      if (specifier === '@deepseek-ai/dsh-session/fork' && context.parentURL?.endsWith('/session-pool.js')) {
+        throw new Error('Simulated missing seed module')
+      }
+      return next(specifier, context)
+    },
+  })
+  t.after(() => hooks.deregister())
+  const request = { sessionId: 'source', atSeq: 3 }
+  const result = { sessionId: 'fork' }
+  let calls = 0
+  let lookups = 0
+  const controller = {
+    async fork(input) {
+      assert.equal(this, controller)
+      assert.equal(input, request)
+      calls += 1
+      return result
+    },
+  }
+  const ctx = {
+    sessionController: controller,
+    agents: { create() {}, resume() {}, get() {} },
+    sessionQuery: { observeSession() {} },
+    agentDefaultModel: { currentSelection() {} },
+    effect(start) { t.after(start()) },
+  }
+  const rt = {
+    ctx,
+    state: {},
+    config: { idleUnloadMs: false },
+    isBotSession() {
+      assert.ok(++lookups <= 2, 'pool must not re-enter itself')
+      return true
+    },
+  }
+  installSessionPool(rt)
+  assert.equal(await controller.fork(request), result)
+  assert.equal(await rt.forkManagedSession(request), result)
+  assert.equal(calls, 2)
+})
 
 const tempDirs = []
 after(() => {
