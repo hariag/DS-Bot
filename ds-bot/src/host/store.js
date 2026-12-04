@@ -28,6 +28,8 @@ const SAFE_SEGMENT_ID = /^[a-z0-9_-]{1,120}$/
 const WIN_RESERVED = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/i
 const SEGMENT_NOTE_CONCURRENCY = 16
 const NOTE_MISSING_TTL_MS = 5_000
+const STATE_WRITE_LOG_INTERVAL_MS = 30_000
+const STATE_WRITE_IO_ERRORS = new Set(['UNKNOWN', 'EIO', 'ENODEV', 'ENXIO', 'ENOSPC', 'EDQUOT', 'EROFS'])
 export function segmentNoteFile(sessionId) {
   const raw = String(sessionId ?? '')
   if (SAFE_SEGMENT_ID.test(raw) && !WIN_RESERVED.test(raw)) return `${raw}.md`
@@ -58,6 +60,27 @@ export function install(rt) {
   let hadPersistedTeam = false
   let writing = Promise.resolve()
   const { warn } = rt
+  const writeFailureLogs = new Map()
+  const warnWriteFailure = error => {
+    const code = error?.code
+    if (!STATE_WRITE_IO_ERRORS.has(code)) {
+      warn('ds-bot: state write failed: %s', error)
+      return
+    }
+    // Each attempt has a different temp path. Group storage failures by syscall
+    // so a disconnected or failing disk cannot fill the log with repeat stacks.
+    const operation = error.syscall ?? 'write'
+    const key = `${code}:${operation}`
+    const now = Date.now()
+    const previous = writeFailureLogs.get(key)
+    if (previous !== undefined && now < previous.nextAt) {
+      previous.suppressed++
+      return
+    }
+    writeFailureLogs.set(key, { nextAt: now + STATE_WRITE_LOG_INTERVAL_MS, suppressed: 0 })
+    if (previous === undefined) warn('ds-bot: state write failed: %s', error)
+    else warn('ds-bot: state write failed (%s during %s; %d repeated errors suppressed)', code, operation, previous.suppressed)
+  }
   const sessionIdOf = id => (typeof id === 'string' && id !== '' ? id : undefined)
 
   // Externalized segment handover notes under `<home>/segment-notes/<safe>.md`, backed
@@ -1275,6 +1298,7 @@ export function install(rt) {
         await writeFile(temp, snapshot, { encoding: 'utf8', flush: true })
         ensureLock()
         await replaceFile(temp, statePath, ensureLock)
+        writeFailureLogs.clear()
         if (typeof stage === 'function' || typeof commit === 'function') {
           state.revision += 1
           if (state.exchanges.length > MAX_EXCHANGES) state.exchanges = state.exchanges.slice(-MAX_EXCHANGES)
@@ -1294,7 +1318,7 @@ export function install(rt) {
     })
     writing = run.catch(() => {})
     const job = run.catch(error => {
-      warn('ds-bot: state write failed: %s', error)
+      warnWriteFailure(error)
       throw error
     })
     return job
