@@ -2,6 +2,7 @@ import { createElement as h, useCallback, useEffect, useLayoutEffect, useRef, us
 import { call } from './api.js'
 import { noteClientError } from './diagnostics.js'
 import { hostText, t } from './i18n.js'
+import { RefreshIcon } from './icons.js'
 import { PlaneWorkItems } from './plane-board-layouts.js'
 import { subscribePlaneProjects } from './plane-session.js'
 import { Choice, EmptyState, SearchInput, SelectMenu, SettingRow, SettingSection, StatusAlert } from './ui/controls.js'
@@ -48,7 +49,10 @@ export function usePlaneBoardSource(scope, request = call) {
     controllerRef.current?.abort()
     setGeneration(value => value + 1)
   }, [])
-  const retry = useCallback(() => { setSnapshot(null); refresh() }, [refresh])
+  const retry = useCallback(() => {
+    setSnapshot(previous => previous?.roomId === roomId && previous.planeFrame ? { roomId, planeFrame: true } : null)
+    refresh()
+  }, [refresh, roomId])
   useEffect(() => roomId === undefined ? undefined : subscribePlaneProjects(refresh), [roomId, refresh])
   useEffect(() => {
     if (roomId === undefined) return undefined
@@ -59,9 +63,14 @@ export function usePlaneBoardSource(scope, request = call) {
       if (!current || controller.signal.aborted) return
       if (result?.kind !== 'local' && result?.kind !== 'plane') throw new Error(t('Invalid board response'))
       if (result.kind === 'plane' && typeof result.project?.id !== 'string') throw new Error(t('Invalid board response'))
-      setSnapshot({ roomId, source: result })
+      setSnapshot({ roomId, source: result, planeFrame: result.kind === 'plane' })
     }).catch(error => {
-      if (current && (!controller.signal.aborted || error?.code === 'board/read-timeout')) setSnapshot({ roomId, error: hostText(error?.message) || t('Unable to load board') })
+      if (current && (!controller.signal.aborted || error?.code === 'board/read-timeout')) {
+        setSnapshot(previous => ({
+          roomId, error: hostText(error?.message) || t('Unable to load board'),
+          planeFrame: previous?.roomId === roomId && previous.planeFrame,
+        }))
+      }
     })
     return () => { current = false; controller.abort() }
   }, [roomId, request, generation])
@@ -224,14 +233,29 @@ function BoardRows({ rows, view, open }) {
   })
 }
 
-export function PlaneBoardStatus({ title, close, error, retry }) {
+function BoardLoadState({ error, retry }) {
+  return h('div', { className: 'bt-plane-board-load' },
+    error ? h(StatusAlert, { error }) : h('div', { className: 'bt-plane-board-loading', role: 'status' },
+      h(RefreshIcon), t('Loading…')),
+    error && retry ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: retry }, t('Retry')) : null)
+}
+
+function BoardRefresh({ pending, run }) {
+  return h('button', {
+    type: 'button', className: 'bt-soft bt-soft-sm bt-plane-board-refresh',
+    title: t(pending ? 'Refreshing…' : 'Refresh'), 'aria-disabled': pending || undefined, 'aria-busy': pending || undefined,
+    onClick: () => { if (!pending) void run() },
+  }, h(RefreshIcon), t('Refresh'))
+}
+
+export function PlaneBoardStatus({ title, close, error, retry, planeFrame = false }) {
   return h(Dialog, {
     title, label: title, ariaModal: false, autoFocus: false,
-    closeOnBackdrop: false, maskClassName: 'bt-plane-board-status-mask', onClose: close,
+    className: planeFrame ? 'bt-plane-board-dialog' : '', closeOnBackdrop: false,
+    maskClassName: 'bt-plane-board-status-mask', onClose: close,
   },
-    h('div', { className: 'bt-plane-board-content' },
-    h(StatusAlert, { error, notice: error ? '' : t('Loading…') }),
-    error ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: retry }, t('Retry')) : null))
+    h('div', { className: 'bt-plane-board-content bt-plane-board-initial' },
+      h(BoardLoadState, { error, retry })))
 }
 
 export function PlaneBoard({ scope, project, close, request = call, initialCardId, readOnly, sourceChanged }) {
@@ -242,6 +266,7 @@ export function PlaneBoard({ scope, project, close, request = call, initialCardI
   const [selected, setSelected] = useState(null)
   const [search, setSearch] = useState('')
   const [error, setError] = useState('')
+  const [readError, setReadError] = useState('')
   const [busy, setBusy] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
   const content = useRef(null)
@@ -297,12 +322,12 @@ export function PlaneBoard({ scope, project, close, request = call, initialCardI
         throw new Error(t('Invalid board response'))
       }
       setData(result)
-      setError('')
+      setReadError('')
       const selectedItem = result.tasks.find(task => task.id === firstCard.current)
       if (selectedItem) void openRecord('tasks', selectedItem.id)
       firstCard.current = undefined
     } catch (caught) {
-      if (active.current && reading.current === controller) setError(hostText(caught?.message) || t('Unable to load board'))
+      if (active.current && reading.current === controller) setReadError(hostText(caught?.message) || t('Unable to load board'))
     } finally {
       if (reading.current === controller) { reading.current = null; if (active.current) setRefreshing(false) }
     }
@@ -394,38 +419,41 @@ export function PlaneBoard({ scope, project, close, request = call, initialCardI
   }
 
   const title = `${t('Task board')} · ${project.name || project.identifier} · Plane`
-  if (data === null) return h(PlaneBoardStatus, { title, close, error, retry: load })
-  const allRows = view === 'cycles' ? cycles.items ?? [] : data[view]
+  const loaded = data !== null
+  const cycleList = view === 'cycles'
+  const allRows = cycleList ? cycles.items ?? [] : data?.[view] ?? []
   const query = search.trim().toLowerCase()
   const rows = allRows.filter(item => [item.title, item.name, item.identifier].some(text => text?.toLowerCase().includes(query)))
   const Editors = { tasks: TaskEditor, cycles: CycleEditor, releases: ReleaseEditor }
-  const cycleList = view === 'cycles'
-  const waitingForCycles = cycleList && !cycles.items && !cycles.error
-  const refreshList = cycleList ? loadCycles : load
-  return h(Dialog, { title, label: title, className: 'bt-plane-board-dialog', size: 'lg', focusTrap: true, onClose: close },
-    h('div', { className: 'bt-plane-board-content', ref: content },
-    h(StatusAlert, { error }),
-    selected ? h('div', { className: 'bt-plane-board-detail' },
-      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: closeRecord }, t('Back')),
-      selected.loading ? h(StatusAlert, { notice: t('Loading…') })
-        : h(Editors[selected.type], { key: selected.item?.id ?? 'new', item: selected.item, tasks: data.tasks, states: data.states, busy, canWrite, save })) : null,
-      h('div', { hidden: Boolean(selected) },
+  const listError = cycleList ? cycles.items && cycles.error : readError
+  const message = loaded && (error || (!selected && listError))
+  return h(Dialog, {
+    title, label: title, className: 'bt-plane-board-dialog', focusTrap: loaded, ariaModal: loaded, autoFocus: loaded,
+    maskClassName: loaded ? '' : 'bt-plane-board-status-mask', closeOnBackdrop: loaded, onClose: close,
+  },
+    h('div', { className: loaded ? 'bt-plane-board-content' : 'bt-plane-board-content bt-plane-board-initial', ref: content },
+      !loaded ? h(BoardLoadState, { error: refreshing ? '' : readError, retry: load }) : null,
+      selected ? h('div', { className: 'bt-plane-board-detail' },
+        h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: closeRecord }, t('Back')),
+        selected.loading ? h(BoardLoadState)
+          : h(Editors[selected.type], { key: selected.item?.id ?? 'new', item: selected.item, tasks: data.tasks, states: data.states, busy, canWrite, save })) : null,
+      loaded ? h('div', { hidden: Boolean(selected) },
         h('div', { className: 'bt-plane-board-controls' },
           h('div', { className: 'bt-plane-board-toolbar' },
             h(Choice, { value: view, label: t('View'), options: VIEWS, pick: id => { setView(id); setSearch('') } }),
             h('div', { className: 'bt-plane-board-actions' },
-              h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: cycleList ? cycles.pending : refreshing, onClick: () => void refreshList() }, t('Refresh')),
+              h(BoardRefresh, { pending: cycleList ? cycles.pending : refreshing, run: cycleList ? loadCycles : load }),
               h(PlaneLink, { href: data.project.url ?? project.url }))),
           h('div', { className: 'bt-plane-board-toolbar' },
             view === 'tasks' ? h(Choice, { value: layout, label: t('Layout'), options: LAYOUTS, pick: setLayout }) : null,
             h('div', { className: 'bt-plane-board-actions' },
               h(SearchInput, { value: search, onChange: setSearch }),
               canWrite ? h('button', { type: 'button', className: 'bt-send bt-soft-sm', onClick: () => setSelected({ type: view }) }, t(NEW_LABELS[view])) : null))),
-        cycleList ? h(StatusAlert, { error: cycles.error, notice: waitingForCycles ? t('Loading…') : '' }) : null,
         view === 'tasks'
           ? h(PlaneWorkItems, { layout, items: rows, states: data.states, onOpen: item => void openRecord('tasks', item.id) })
+          : cycleList && !cycles.items ? h(BoardLoadState, { error: cycles.pending ? '' : cycles.error, retry: loadCycles })
           : h(SettingSection, null, rows.length > 0
             ? h(BoardRows, { rows, view, open: item => void openRecord(view, item.id) })
-            : waitingForCycles || (cycleList && !cycles.items) ? null
-              : h(EmptyState, null, t(cycleList && !query ? 'No cycles yet.' : 'No matching items.'))))))
+            : h(EmptyState, null, t(cycleList && !query ? 'No cycles yet.' : 'No matching items.')))) : null),
+    message ? h(StatusAlert, { error: message, className: 'bt-plane-board-feedback' }) : null)
 }

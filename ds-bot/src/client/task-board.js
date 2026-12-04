@@ -3365,10 +3365,10 @@ export function TaskBoard(props) {
 }
 
 function RoutedTaskBoard(props) {
-  const { source, error, retry } = usePlaneBoardSource(props.scope, props.request)
+  const { source, error, retry, planeFrame } = usePlaneBoardSource(props.scope, props.request)
   if (source?.kind === 'plane') return h(PlaneBoard, { key: source.project.id, ...props, project: source.project, sourceChanged: retry })
   if (source?.kind === 'local') return h(ScopedTaskBoard, props)
-  return h(PlaneBoardStatus, { title: props.title || t('Task board'), close: props.close, error, retry })
+  return h(PlaneBoardStatus, { title: props.title || t('Task board'), close: props.close, error, retry, planeFrame })
 }
 
 function ScopedTaskBoard({ scope, title, close, request = call, goal, resolveReview, refreshGoal, currentRoomGoal, initialReview = false, initialCardId, initialProject, visitSource, visitRetired, backToPersonal = false }) {
