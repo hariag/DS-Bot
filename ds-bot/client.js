@@ -88224,8 +88224,18 @@ function TaskBoard(props) {
   const [destination, setDestination] = (0, import_react90.useState)(null);
   const [portal, setPortal] = (0, import_react90.useState)(null);
   const owner = (0, import_react90.useRef)(null);
+  const portalRef = (0, import_react90.useRef)(null);
   const closeRef = (0, import_react90.useRef)(props.close);
   closeRef.current = props.close;
+  const closeBoard = (0, import_react90.useCallback)(() => {
+    const container = portalRef.current;
+    if (container === null) return;
+    portalRef.current = null;
+    if (activeBoardInstance?.container === container) activeBoardInstance = null;
+    container.remove();
+    setPortal(null);
+    closeRef.current?.();
+  }, []);
   (0, import_react90.useLayoutEffect)(() => {
     const anchor = owner.current;
     if (!anchor) return void 0;
@@ -88236,15 +88246,17 @@ function TaskBoard(props) {
     doc.body.append(container);
     pruneDetachedTaskBoardPortals(doc);
     const previous = activeBoardInstance;
-    const instance = { close: () => closeRef.current?.() };
+    const instance = { container, close: closeBoard };
     activeBoardInstance = instance;
+    portalRef.current = container;
     previous?.close();
     setPortal(container);
     return () => {
       if (activeBoardInstance === instance) activeBoardInstance = null;
+      if (portalRef.current === container) portalRef.current = null;
       container.remove();
     };
-  }, []);
+  }, [closeBoard]);
   const sourceKey = props.scope.kind + ":" + props.scope.id;
   const route = destination?.source === sourceKey ? destination : null;
   const board = route?.roomId ? (0, import_react90.createElement)(RoutedTaskBoard, {
@@ -88259,6 +88271,7 @@ function TaskBoard(props) {
   }) : (0, import_react90.createElement)(RoutedTaskBoard, {
     ...props,
     initialProject: !!route,
+    close: closeBoard,
     visitSource: (roomId, name, taskId) => setDestination({ source: sourceKey, roomId, name, taskId }),
     visitRetired: (roomId) => setDestination({ source: sourceKey, roomId, name: t("Deleted group task board"), retired: true })
   });
@@ -91850,7 +91863,7 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
     return Array.isArray(outline2) ? outline2.slice(0, 8).map((entry) => entry.turn).join(",") : "";
   });
   const hiddenTurns = roster.exchangeTurns?.[sessionId];
-  const [boardOpen, setBoardOpen] = (0, import_react92.useState)(false);
+  const [boardOpen, setBoardOpen] = (0, import_react92.useState)(0);
   const [boardReview, setBoardReview] = (0, import_react92.useState)(false);
   const visit = useUi((state) => state.visits?.[sessionId]);
   const opening = useTurnClock((state) => {
@@ -92026,9 +92039,9 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
     !away && PendingLearning2 ? (0, import_react92.createElement)(PendingLearning2, { key: sessionId, sessionId, useRoster, actions }) : null,
     !away && (room2 || bot) ? (0, import_react92.createElement)("button", { type: "button", className: "bt-board-launch", onClick: () => {
       setBoardReview(false);
-      setBoardOpen(true);
+      setBoardOpen((value) => value + 1);
     } }, t("Task board")) : null,
-    boardOpen && !away && (room2 || bot) ? (0, import_react92.createElement)(TaskBoard, { key: room2?.id ?? bot.id, scope: room2 ? { kind: "room", id: room2.id } : { kind: "personal", id: bot.id }, title: name, goal: room2?.goal, initialReview: boardReview, refreshGoal: actions.refreshTeam, currentRoomGoal: actions.currentRoomGoal, resolveReview: room2 ? (goalId, reviewId, evidence) => actions.goalReviewResolve(room2.id, goalId, reviewId, evidence) : void 0, readOnly: Boolean(roster.readOnly), close: () => setBoardOpen(false) }) : null,
+    boardOpen > 0 && !away && (room2 || bot) ? (0, import_react92.createElement)(TaskBoard, { key: `${room2?.id ?? bot.id}:${boardOpen}`, scope: room2 ? { kind: "room", id: room2.id } : { kind: "personal", id: bot.id }, title: name, goal: room2?.goal, initialReview: boardReview, refreshGoal: actions.refreshTeam, currentRoomGoal: actions.currentRoomGoal, resolveReview: room2 ? (goalId, reviewId, evidence) => actions.goalReviewResolve(room2.id, goalId, reviewId, evidence) : void 0, readOnly: Boolean(roster.readOnly), close: () => setBoardOpen(0) }) : null,
     !away && (room2 || bot) ? (0, import_react92.createElement)(PlaneSessionPicker, { sessionId, readOnly: roster.readOnly }) : null,
     (0, import_react92.createElement)("span", { className: "bt-sr", role: "status" }, memoryNotice ? t("Memory updated") : ""),
     room2 !== void 0 && !away ? (0, import_react92.createElement)("button", {

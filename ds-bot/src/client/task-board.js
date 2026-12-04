@@ -1,4 +1,4 @@
-import { createElement as h, Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { createElement as h, Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal, flushSync } from 'react-dom'
 import { mentionSpans } from '../shared/mentions.js'
 import { call } from './api.js'
@@ -3316,8 +3316,18 @@ export function TaskBoard(props) {
   const [destination, setDestination] = useState(null)
   const [portal, setPortal] = useState(null)
   const owner = useRef(null)
+  const portalRef = useRef(null)
   const closeRef = useRef(props.close)
   closeRef.current = props.close
+  const closeBoard = useCallback(() => {
+    const container = portalRef.current
+    if (container === null) return
+    portalRef.current = null
+    if (activeBoardInstance?.container === container) activeBoardInstance = null
+    container.remove()
+    setPortal(null)
+    closeRef.current?.()
+  }, [])
   useLayoutEffect(() => {
     const anchor = owner.current
     if (!anchor) return undefined
@@ -3328,15 +3338,17 @@ export function TaskBoard(props) {
     doc.body.append(container)
     pruneDetachedTaskBoardPortals(doc)
     const previous = activeBoardInstance
-    const instance = { close: () => closeRef.current?.() }
+    const instance = { container, close: closeBoard }
     activeBoardInstance = instance
+    portalRef.current = container
     previous?.close()
     setPortal(container)
     return () => {
       if (activeBoardInstance === instance) activeBoardInstance = null
+      if (portalRef.current === container) portalRef.current = null
       container.remove()
     }
-  }, [])
+  }, [closeBoard])
   const sourceKey = props.scope.kind + ':' + props.scope.id
   const route = destination?.source === sourceKey ? destination : null
   const board = route?.roomId
@@ -3345,7 +3357,7 @@ export function TaskBoard(props) {
       initialCardId:route.taskId, close:() => setDestination(route.retired ? null : {source:sourceKey}),
       backToPersonal:route.retired === true, readOnly:props.readOnly,
     })
-    : h(RoutedTaskBoard, { ...props, initialProject:!!route,
+    : h(RoutedTaskBoard, { ...props, initialProject:!!route, close: closeBoard,
       visitSource:(roomId,name,taskId) => setDestination({source:sourceKey,roomId,name,taskId}),
       visitRetired:roomId => setDestination({source:sourceKey, roomId, name:t('Deleted group task board'), retired:true}),
     })

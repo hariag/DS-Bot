@@ -88,7 +88,7 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
     return Array.isArray(outline) ? outline.slice(0, 8).map(entry => entry.turn).join(',') : ''
   })
   const hiddenTurns = roster.exchangeTurns?.[sessionId]
-  const [boardOpen, setBoardOpen] = useState(false)
+  const [boardOpen, setBoardOpen] = useState(0)
   const [boardReview, setBoardReview] = useState(false)
   const visit = useUi(state => state.visits?.[sessionId])
   // The opening separator has no turn before it, so the transcript column draws it,
@@ -271,8 +271,8 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
     showIsland ? h(GoalIsland, { room, goal, view, open: goalOpen, composing: goalCompose, approvalPod, approvalOpen, approvalsCount: approvals.length, roomWork, roster, actions, pill }) : pill,
     cleanHistory ? h(CleanPartHistory, { key: sessionId, sessionId, roster, actions, useUi }) : null,
     !away && PendingLearning ? h(PendingLearning, { key: sessionId, sessionId, useRoster, actions }) : null,
-    !away && (room || bot) ? h('button', { type: 'button', className: 'bt-board-launch', onClick: () => { setBoardReview(false); setBoardOpen(true) } }, t('Task board')) : null,
-    boardOpen && !away && (room || bot) ? h(TaskBoard, { key: room?.id ?? bot.id, scope: room ? { kind: 'room', id: room.id } : { kind: 'personal', id: bot.id }, title: name, goal: room?.goal, initialReview: boardReview, refreshGoal: actions.refreshTeam, currentRoomGoal: actions.currentRoomGoal, resolveReview: room ? (goalId, reviewId, evidence) => actions.goalReviewResolve(room.id, goalId, reviewId, evidence) : undefined, readOnly: Boolean(roster.readOnly), close: () => setBoardOpen(false) }) : null,
+    !away && (room || bot) ? h('button', { type: 'button', className: 'bt-board-launch', onClick: () => { setBoardReview(false); setBoardOpen(value => value + 1) } }, t('Task board')) : null,
+    boardOpen > 0 && !away && (room || bot) ? h(TaskBoard, { key: `${room?.id ?? bot.id}:${boardOpen}`, scope: room ? { kind: 'room', id: room.id } : { kind: 'personal', id: bot.id }, title: name, goal: room?.goal, initialReview: boardReview, refreshGoal: actions.refreshTeam, currentRoomGoal: actions.currentRoomGoal, resolveReview: room ? (goalId, reviewId, evidence) => actions.goalReviewResolve(room.id, goalId, reviewId, evidence) : undefined, readOnly: Boolean(roster.readOnly), close: () => setBoardOpen(0) }) : null,
     !away && (room || bot) ? h(PlaneSessionPicker, { sessionId, readOnly: roster.readOnly }) : null,
     h('span', { className: 'bt-sr', role: 'status' }, memoryNotice ? t('Memory updated') : ''),
     room !== undefined && !away
