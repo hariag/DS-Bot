@@ -59,15 +59,19 @@ export function turnFailure(error) {
 
 export const failureLine = failure => `${failure.code}${failure.status ? ` ${failure.status}` : ''}${failure.message ? `: ${failure.message.slice(0, 200)}` : ''}`
 
+const replyRecipientOf = source => typeof source?.senderSessionId === 'string' && source.senderSessionId !== ''
+  ? source.senderSessionId : undefined
+
 // Compatibility helper for direct/legacy non-coordDb request replies. Coordination-managed
 // works settle atomically through `rt.coordDb.settleWork()` + `rt.kickScheduler()`.
 export function answerSender(rt, id, source, text, long, options = {}) {
-  const back = rt.roomOf(source.senderRoomId)?.sessions?.[source.senderSessionId]
-  const asker = source.senderPart === undefined ? undefined : rt.botOf(source.senderSessionId)
+  const toId = replyRecipientOf(source)
+  if (toId === undefined) return false
+  const back = rt.roomOf(source.senderRoomId)?.sessions?.[toId]
+  const asker = source.senderPart === undefined ? undefined : rt.botOf(toId)
   const part = back === undefined && asker !== undefined ? threadCurrentOfPart(asker, source.senderPart) : undefined
   const target = back ?? part
   const fromId = rt.selfOf(id)
-  const toId = source.senderSessionId
   const name = rt.botOf(fromId)?.name ?? 'The other Bot'
   const deliveredReply = rt.deliveredReplyOf?.(fromId, toId, source.exchangeId)
   const alreadySent = deliveredReply !== undefined
@@ -984,11 +988,12 @@ export function install(rt) {
   }
 
   const answersUser = info => info.role === 'request' && info.audience === 'user'
-  const expectsReply = info => info.role === 'request'
+  // Board actions and system notices use the request role without a Bot to answer.
+  const expectsReply = info => info?.role === 'request' && replyRecipientOf(info) !== undefined
   const isHiddenBotWorkTurn = (botId, info) => info !== undefined
     && ((expectsReply(info) && info.audience !== 'user')
       || (rt.workOf?.(info) !== undefined && rt.ownsWork?.(botId, rt.workOf(info)) === true))
-  const speaksInGroup = (id, info) => rt.groupOwners.has(id) && !(info !== undefined && expectsReply(info))
+  const speaksInGroup = (id, info) => rt.groupOwners.has(id) && info?.role !== 'request'
 
   const showSteps = (id, entry, upTo, lastParts) => {
     const info = entry.info
@@ -2462,7 +2467,8 @@ export function install(rt) {
             rt.finishLateRoomExchange?.(request.info.exchangeId)
             continue
           }
-          if (request.info.role !== 'room' && rt.closedWorkOf?.(request.info.exchangeId)?.status === 'cancelled') continue
+          if (request.info.role !== 'room'
+            && (!expectsReply(request.info) || answersUser(request.info) || rt.closedWorkOf?.(request.info.exchangeId)?.status === 'cancelled')) continue
           const { reviewId, reviewReceipt, roomId } = request.info
           if (reviewId && !reviewReceipt && rt.goalReviewAllowed?.(rt.roomOf(roomId), reviewId) !== true) continue
           activeJoined.push(request)
