@@ -957,6 +957,32 @@ export function install(rt) {
     return { secretShellModeChanged, secretProvidersChanged }
   }
 
+  // The composer sends quote lines as text, so only wake the author when the room book resolves them uniquely.
+  function quotedReplyTarget(room, text) {
+    if (!text.startsWith('> ')) return undefined
+    const lines = text.split('\n')
+    const quoteLines = []
+    for (const line of lines) {
+      if (!line.startsWith('> ')) break
+      quoteLines.push(line.slice(2))
+    }
+    const normalize = value => String(value ?? '').replace(/\s+/g, ' ').trim()
+    const quote = normalize(quoteLines.join('\n'))
+    const seq = Number(room.seq)
+    if (quote.length < 8 || !Number.isFinite(seq) || seq < 1) return undefined
+    const matches = new Set()
+    try {
+      for (const raw of rt.ledger.range(`group-${room.id}`, Math.max(1, seq - 400), seq)) {
+        if (typeof raw?.botId !== 'string' || raw.botId === '') continue
+        const row = rt.projectRoomLine(room, raw)
+        const body = normalize(row.text)
+        if (body.startsWith(quote.slice(0, 200)) && body.length >= quote.length * 0.6) matches.add(row.botId)
+      }
+    } catch { return undefined }
+    if (matches.size !== 1) return undefined
+    return { botId: matches.values().next().value, quoteLines, reply: lines.slice(quoteLines.length).join('\n').trim() }
+  }
+
   const handle = async (endpoint, payload, signal, metaOrRemote = false) => {
     const remote = metaOrRemote === true || metaOrRemote?.remote === true
     const meta = metaOrRemote && typeof metaOrRemote === 'object' ? metaOrRemote : undefined
@@ -1707,10 +1733,11 @@ export function install(rt) {
             })
             const room = rt.roomOf(body.sessionId)
             const target = room === undefined ? undefined : quotedReplyTarget(room, text)
-            if (target !== undefined && rt.botOf(target.botId) !== undefined) {
-              const quote = String(text).split('\n').filter(line => line.startsWith('> ')).map(line => line.slice(2)).join('\n')
-              const note = `[群「${room.name}」的回复]\n用户回复了你的消息：\n> ${quote.replace(/\n/g, '\n> ')}\n\n${text.slice(quote.length).replace(/^>?\s*/u, '').trim() || '(见群内消息)'}`
-              void rt.sendUser({ sessionId: rt.chatOf(target.botId), content: [{ type: 'text', text: note }], mode: 'queue' })
+            if (target !== undefined && room.members.includes(target.botId) && rt.botOf(target.botId) !== undefined) {
+              const quote = target.quoteLines.map(line => `> ${line}`).join('\n')
+              const note = `[群「${room.name}」的回复]\n用户回复了你的消息：\n${quote}\n\n${target.reply || '(见群内消息)'}`
+              const wakeId = requestId === undefined ? undefined : `group-reply:${room.id}:${requestId}`
+              void rt.sendUser({ sessionId: rt.chatOf(target.botId), requestId: wakeId, content: [{ type: 'text', text: note }], mode: 'queue' })
                 .catch(error => rt.warn?.('ds-bot: reply wake failed: %s', error?.message ?? error))
             }
             return ok(true)
