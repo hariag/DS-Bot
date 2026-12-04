@@ -40329,14 +40329,14 @@ var PLANE_BOARD_LAYOUTS_CSS = `
 .bt-plane-work-event.is-cut-end{border-inline-end:1px dashed var(--bt-plane-work-color)}
 .bt-plane-work-calendar-event{margin-inline:2px;align-self:start;pointer-events:auto}
 .bt-plane-work-scale[aria-pressed="true"]{background:var(--bt-active)}
-.bt-plane-work-timeline-chart{display:grid;grid-template-columns:190px var(--bt-plane-work-track);width:max-content;border:1px solid var(--bt-line);border-radius:10px;background:var(--bt-card)}
+.bt-plane-work-timeline-chart{display:grid;width:max-content;border:1px solid var(--bt-line);border-radius:10px;background:var(--bt-card)}
 .bt-plane-work-axis-title,.bt-plane-work-axis,.bt-plane-work-track,.bt-plane-work-timeline-title{position:relative;border-bottom:1px solid var(--bt-line)}
 .bt-plane-work-axis-title,.bt-plane-work-timeline-title{position:sticky;left:0;z-index:1;padding:6px 8px;border-right:1px solid var(--bt-line);background:var(--bt-card)}
 .bt-plane-work-axis-title,.bt-plane-work-axis{background:var(--bt-sidebar);color:var(--bt-ink-2);font-size:12px}
 .bt-plane-work-axis span{position:absolute;top:0;height:100%;padding:6px 4px;border-inline-start:1px solid var(--bt-line);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .bt-plane-work-timeline-row{display:contents}
 .bt-plane-work-timeline-title{min-height:45px}
-.bt-plane-work-track{background-image:linear-gradient(to right,var(--bt-line) 1px,transparent 1px);background-size:var(--bt-plane-work-day) 100%}
+.bt-plane-work-track{background-image:linear-gradient(to right,var(--bt-line) 1px,transparent 1px)}
 .bt-plane-work-timeline-event{position:absolute;top:50%;transform:translateY(-50%)}
 .bt-plane-work-today-line{position:absolute;top:0;bottom:0;width:1px;background:var(--bt-accent);opacity:.55}
 `;
@@ -83025,6 +83025,7 @@ function WorkTimeline({ items, onOpen }) {
   const { start, end, back, ticks, width } = timelineWindow(anchor, zoom);
   const visible = scheduled.filter((row) => row.start < end && row.end >= start);
   const size = (end - start) * width;
+  const trackStyle = { backgroundSize: `${width}px 100%` };
   const leftOf = (day) => (day - start) * width;
   (0, import_react89.useEffect)(() => {
     if (scroll.current) scroll.current.scrollLeft = 0;
@@ -83070,7 +83071,7 @@ function WorkTimeline({ items, onOpen }) {
       { ref: scroll, className: "bt-plane-work-scroll", role: "group", "aria-label": t("Timeline"), tabIndex: 0 },
       (0, import_react89.createElement)(
         "div",
-        { className: "bt-plane-work-timeline-chart", style: { "--bt-plane-work-track": `${size}px`, "--bt-plane-work-day": `${width}px` } },
+        { className: "bt-plane-work-timeline-chart", style: { gridTemplateColumns: `190px ${size}px` } },
         (0, import_react89.createElement)("div", { className: "bt-plane-work-axis-title" }, t("Work item")),
         (0, import_react89.createElement)(
           "div",
@@ -83090,7 +83091,7 @@ function WorkTimeline({ items, onOpen }) {
             (0, import_react89.createElement)("div", { className: "bt-plane-work-timeline-title" }, (0, import_react89.createElement)(ItemTitle, { item: row.item, onOpen }), (0, import_react89.createElement)("small", null, dateRange(row.start, row.end))),
             (0, import_react89.createElement)(
               "div",
-              { className: "bt-plane-work-track" },
+              { className: "bt-plane-work-track", style: trackStyle },
               today >= start && today < end ? (0, import_react89.createElement)("span", { className: "bt-plane-work-today-line", style: { left: leftOf(today) + width / 2 }, "aria-hidden": true }) : null,
               (0, import_react89.createElement)(ScheduleButton, {
                 ...row,

@@ -208,6 +208,7 @@ function WorkTimeline({ items, onOpen }) {
   const { start, end, back, ticks, width } = timelineWindow(anchor, zoom)
   const visible = scheduled.filter(row => row.start < end && row.end >= start)
   const size = (end - start) * width
+  const trackStyle = { backgroundSize: `${width}px 100%` }
   const leftOf = day => (day - start) * width
   useEffect(() => { if (scroll.current) scroll.current.scrollLeft = 0 }, [start, zoom])
   return planeElement('section', { className: 'bt-plane-work-timeline', 'aria-label': t('Timeline') },
@@ -225,7 +226,7 @@ function WorkTimeline({ items, onOpen }) {
         }))),
     visible.length === 0 ? planeElement(EmptyState, null, t('No scheduled work items.')) :
       planeElement('div', { ref: scroll, className: 'bt-plane-work-scroll', role: 'group', 'aria-label': t('Timeline'), tabIndex: 0 },
-        planeElement('div', { className: 'bt-plane-work-timeline-chart', style: { '--bt-plane-work-track': `${size}px`, '--bt-plane-work-day': `${width}px` } },
+        planeElement('div', { className: 'bt-plane-work-timeline-chart', style: { gridTemplateColumns: `190px ${size}px` } },
           planeElement('div', { className: 'bt-plane-work-axis-title' }, t('Work item')),
           planeElement('div', { className: 'bt-plane-work-axis' },
             ticks.map((day, i) => planeElement('span', {
@@ -236,7 +237,7 @@ function WorkTimeline({ items, onOpen }) {
             const last = Math.min(end - 1, row.end)
             return planeElement('div', { key: row.item.id, className: 'bt-plane-work-timeline-row' },
               planeElement('div', { className: 'bt-plane-work-timeline-title' }, planeElement(ItemTitle, { item: row.item, onOpen }), planeElement('small', null, dateRange(row.start, row.end))),
-              planeElement('div', { className: 'bt-plane-work-track' },
+              planeElement('div', { className: 'bt-plane-work-track', style: trackStyle },
                 today >= start && today < end ? planeElement('span', { className: 'bt-plane-work-today-line', style: { left: leftOf(today) + width / 2 }, 'aria-hidden': true }) : null,
                 planeElement(ScheduleButton, {
                   ...row, onOpen, className: 'bt-plane-work-timeline-event',
