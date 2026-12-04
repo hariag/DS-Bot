@@ -43018,7 +43018,7 @@ body[data-ds-dark-theme] .bt-menu{background:color-mix(in srgb,var(--bt-card) 96
 .bt-plane-session>.bt-sel{min-width:0;max-width:110px}
 .bt-ui-dialog-mask.bt-plane-board-status-mask{background:transparent;pointer-events:none}
 .bt-plane-board-status-mask>.bt-ui-dialog{pointer-events:auto}
-.bt-plane-board-dialog{--bt-plane-board-gutter:clamp(12px,1.5vw,24px);width:min(1560px,100%);max-height:min(900px,calc(100% - 16px))}
+.bt-plane-board-dialog{--bt-plane-board-gutter:clamp(12px,1.5vw,24px);width:min(1560px,100%);max-height:min(900px,calc(100% - 16px));font-family:var(--bt-font)}
 .bt-plane-board-dialog>.bt-ui-dialog-head{padding:16px var(--bt-plane-board-gutter) 10px;border-bottom:1px solid var(--bt-line)}
 .bt-plane-board-dialog .bt-ui-dialog-title{font-size:18px;line-height:24px}
 .bt-plane-board-content{min-height:0;overflow:auto;padding:12px 16px 16px}
