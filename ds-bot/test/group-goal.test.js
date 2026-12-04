@@ -466,6 +466,33 @@ test('v1.2 members receive a scoped Chinese goal ledger and administrators keep 
   assert.doesNotMatch(paused, /用户已恢复目标|本次检查先核对|只核对本群签收记录/)
 })
 
+test('ordinary goal nudges distinguish Plane preparation from local board registration', async t => {
+  const host = await start(t)
+  await startGoal(host)
+  const room = host.rt.roomOf('r1')
+  const admin = host.rt.botOf('a')
+  admin.instructions = '团队章程 v1.2'
+  const readNudge = () => host.rt.goalBlock(room, admin, { nudge: true })
+
+  assert.match(readNudge(), /board_task register/u)
+
+  host.rt.state.planeSessionProjects = { 'room:r1': { id: 'fixture-plane-project' } }
+  const planeNudge = readNudge()
+  assert.match(planeNudge, /board_task 仅支持 list\/show/u)
+  assert.match(planeNudge, /授权范围内[^。]*准备/u)
+  assert.match(planeNudge, /用户在群看板确认/u)
+  assert.match(planeNudge, /待确认的具体操作/u)
+  assert.doesNotMatch(planeNudge, /board_task register/u)
+
+  admin.instructions = 'Operations administrator'
+  const englishNudge = readNudge()
+  assert.match(englishNudge, /board_task tool supports only list\/show/u)
+  assert.match(englishNudge, /preparation covered by the existing authorization/u)
+  assert.match(englishNudge, /user confirms card creation/u)
+  assert.match(englishNudge, /specific action that needs confirmation/u)
+  assert.doesNotMatch(englishNudge, /board_task register/u)
+})
+
 test('a goal draft opens as the user\'s line and calls only the admin', async (t) => {
   const host = await start(t)
   assert.equal((await host.call('goal-draft', { roomId: 'r1', text: 'Ship the thing' })).ok, true)
