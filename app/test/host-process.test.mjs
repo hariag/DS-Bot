@@ -3,9 +3,42 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { PassThrough } from 'node:stream'
 import { test } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { forwardHostOutput } from '../src/host-output.mjs'
 import * as host from '../src/host-process.mjs'
+
+const toolLog = (payload) => JSON.stringify({
+  timestamp: '2026-12-03T16:00:00.000Z', level: 'INFO', logger: 'fastmcp.middleware.structured_logging',
+  event: 'request_start', method: 'tools/call', workspace_slug: 'private-workspace',
+  payload, payload_type: 'CallToolRequestParams',
+})
+
+test('Host output strips structured MCP details even across chunks and long records', async () => {
+  const stream = new PassThrough({ encoding: 'utf8' })
+  const output = []
+  forwardHostOutput(stream, chunk => output.push(chunk))
+  const first = toolLog({ arguments: { description: 'private task' } })
+  stream.write(first.slice(0, 64))
+  stream.write(`${first.slice(64)}\r\nengine ready\n`)
+  const long = toolLog('private long body '.repeat(700))
+  stream.write(long.slice(0, 9000))
+  stream.write(`${long.slice(9000)}\nnext line\n`)
+  const other = JSON.stringify({ result: { logger: 'fastmcp.middleware.structured_logging' }, message: 'ordinary output' })
+  stream.write(`${other}\n`)
+  const last = new Promise(resolve => stream.once('end', resolve))
+  stream.end('last line without newline')
+  await last
+  assert.deepEqual(output.join('').trimEnd().split('\n').map(line => line.startsWith('{') ? JSON.parse(line) : line), [
+    {
+      logger: 'fastmcp.middleware.structured_logging', timestamp: '2026-12-03T16:00:00.000Z', level: 'INFO',
+      event: 'request_start', method: 'tools/call', payload_type: 'CallToolRequestParams', details: 'omitted',
+    },
+    'engine ready', { logger: 'fastmcp.middleware.structured_logging', details: 'omitted' }, 'next line',
+    JSON.parse(other), 'last line without newline',
+  ])
+})
 
 test('Linux uses the bundled plain Node, not Electron in Node mode', () => {
   const resources = join('application', 'resources')
@@ -181,22 +214,28 @@ test('HostProcess reports a non-zero exit with stderr tail when a running Host e
   const entry = join(work, 'exit-after-ready-host.mjs')
   writeFileSync(entry, [
     'process.send({ type: "ready", url: "http://127.0.0.1:0", injections: [] })',
+    `process.stderr.write(${JSON.stringify(toolLog('private task description') + '\n')})`,
     'setTimeout(() => { process.stderr.write("fatal: engine crashed\\n"); process.exit(1) }, 20)',
   ].join('\n'))
   let failed
   const onFail = new Promise((resolve) => { failed = resolve })
+  const output = []
   const child = new host.HostProcess({
     entry,
     cwd: work,
     env: { ...process.env, DS_BOT_RUNTIME_DIR: work },
     pnpm: '',
     onFailure: error => failed(error),
-    output: () => {},
+    output: (stream, text) => output.push(text),
   }, process.platform === 'linux' ? 'darwin' : process.platform)
   try {
     await child.start()
     const error = await onFail
-    assert.equal(error.message, 'The DSH Host stopped (exit 1):\nfatal: engine crashed')
+    const captured = output.join('').trimEnd()
+    assert.match(captured, /"details":"omitted"/u)
+    assert.doesNotMatch(captured, /private task description/u)
+    assert.match(captured, /fatal: engine crashed$/u)
+    assert.equal(error.message, `The DSH Host stopped (exit 1):\n${captured}`)
   } finally {
     await child.stop({ now: true })
   }

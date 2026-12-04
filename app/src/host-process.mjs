@@ -2,6 +2,7 @@
 // Follows DeepSeek Harness apps/desktop/src/host-process.ts (MIT); see NOTICE.
 import { spawn } from 'node:child_process'
 import { join } from 'node:path'
+import { forwardHostOutput } from './host-output.mjs'
 
 const STDERR_TAIL_CHARS = 8 * 1024
 
@@ -78,8 +79,8 @@ export class HostProcess {
       this.#child = child
       child.stdout.setEncoding('utf8')
       child.stderr.setEncoding('utf8')
-      child.stdout.on('data', (chunk) => { output('stdout', redactOutput ? redact(chunk) : chunk) })
-      child.stderr.on('data', (chunk) => {
+      forwardHostOutput(child.stdout, (chunk) => { output('stdout', redactOutput ? redact(chunk) : chunk) })
+      forwardHostOutput(child.stderr, (chunk) => {
         output('stderr', redactOutput ? redact(chunk) : chunk)
         this.#stderr = (this.#stderr + chunk).slice(-STDERR_TAIL_CHARS)
       })

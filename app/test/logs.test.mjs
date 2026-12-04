@@ -65,6 +65,17 @@ test('redaction keeps ordinary words and can run twice', () => {
   assert.equal(windows(windows(line)), windows(line))
 })
 
+test('the log tail omits MCP payloads already written by an older desktop', (t) => {
+  const dir = folder(t)
+  const entry = '2026-10-28T08:00:00.000Z [engine] '
+  const legacy = JSON.stringify({ logger: 'fastmcp.middleware.structured_logging', method: 'tools/call', payload: 'private task' })
+  const path = join(dir, 'main.log')
+  writeFileSync(path, entry + legacy + '\n')
+  const log = new LogFile({ dir, redact: windows })
+  assert.deepEqual(log.tail(1), [entry + '{"logger":"fastmcp.middleware.structured_logging","method":"tools/call","details":"omitted"}'])
+  assert.equal(readFileSync(path, 'utf8'), entry + legacy + '\n')
+})
+
 test('output splits into whole lines; the rest waits', () => {
   assert.deepEqual(splitLines('', 'one\r\ntwo\nthr'), { lines: ['one', 'two'], rest: 'thr' })
   assert.deepEqual(splitLines('thr', 'ee\n'), { lines: ['three'], rest: '' })
