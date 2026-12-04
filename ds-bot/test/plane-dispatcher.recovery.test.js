@@ -13,7 +13,7 @@ test('lastError clears after a transient fetch failure recovers', async () => {
     mkdirSync(dir, { recursive: true })
     writeFileSync(join(dir, 'config.json'), JSON.stringify({
       enabled: true, mode: 'shadow', tickMs: 10_000_000, planePollMs: 1,
-      baseUrl: 'http://fake', tokenName: 'TEST_TOKEN', roles: {},
+      baseUrl: 'https://fake', workspace: 'workspace', projectId: 'project', tokenName: 'TEST_TOKEN', roles: {},
     }))
     const states = { results: [{ id: 'done', group: 'completed' }] }
     const issues = { results: [], next_page_results: false }

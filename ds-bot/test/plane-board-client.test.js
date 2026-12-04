@@ -1,0 +1,206 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { createPlaneBoardClient, PlaneBoardError } from '../src/host/plane-board-client.js'
+
+const PROJECT = 'project-a'
+const base = version => `/server/api/${version}/workspaces/team/projects/${PROJECT}`
+const empty = { results: [], next_page_results: false }
+const row = (id, extra = {}) => ({ id, project: PROJECT, ...extra })
+const response = (value, status = 200, headers) => new Response(status === 204 ? null : JSON.stringify(value), { status, headers })
+
+function clientWith(handle, over = {}) {
+  const calls = []
+  const client = createPlaneBoardClient({
+    baseUrl: 'https://plane.test/server/', workspace: 'team', projectId: PROJECT, getToken: () => 'fixture-credential',
+    fetch: async (url, options) => {
+      assert.equal(url.origin, 'https://plane.test')
+      assert.equal(options.redirect, 'error')
+      assert.equal(options.headers['X-API-Key'], 'fixture-credential')
+      const call = { path: url.pathname, query: Object.fromEntries(url.searchParams), method: options.method, fields: options.body === undefined ? undefined : JSON.parse(options.body) }
+      calls.push(call)
+      return handle(call)
+    },
+    ...over,
+  })
+  return { client, calls }
+}
+
+test('uses complete project-scoped v1 paging and partial Work Item writes', async () => {
+  const route = `${base('v1')}/work-items/`
+  const { client, calls } = clientWith(({ path, query, method }) => {
+    if (method === 'GET' && path === route && query.per_page === '1') return response(empty)
+    if (method === 'GET' && path === route) {
+      assert.equal(query.external_source, 'ds-bot')
+      return response(query.cursor === undefined
+        ? { results: [row('one')], next_page_results: true, next_cursor: '100:1:0' }
+        : { results: [row('two')], next_page_results: false })
+    }
+    if (method === 'POST') return response(row('created'), 201)
+    if (method === 'PATCH') return response(row('created', { state: 'verified' }))
+    if (method === 'DELETE') return response(null, 204)
+    assert.fail(`Unexpected ${method} ${path}`)
+  })
+  assert.deepEqual((await client.listWorkItems({ external_source: 'ds-bot' })).map(item => item.id), ['one', 'two'])
+  await client.createWorkItem({ name: 'Ready', description_html: '<p>Details</p>' })
+  await client.updateWorkItem('created', { state: 'verified' })
+  await client.deleteWorkItem('created')
+  assert.deepEqual(calls.filter(call => call.method !== 'GET').map(({ method, path, fields }) => [method, path, fields]), [
+    ['POST', route, { name: 'Ready', description_html: '<p>Details</p>' }],
+    ['PATCH', `${route}created/`, { state: 'verified' }],
+    ['DELETE', `${route}created/`, undefined],
+  ])
+})
+
+test('probes a legacy Work Item route with GET and never retries a write after uncertain failure', async () => {
+  const { client, calls } = clientWith(({ path, method }) => {
+    if (path.endsWith('/work-items/')) return response({}, 404)
+    if (method === 'GET') return response(empty)
+    throw new Error('fixture-credential appeared in the transport detail')
+  })
+  await assert.rejects(client.createWorkItem({ name: 'Local-login' }), error => {
+    assert.ok(error instanceof PlaneBoardError)
+    assert.equal(error.code, 'request-failed')
+    assert.equal(error.uncertain, true)
+    assert.doesNotMatch(String(error.stack), /fixture-credential/)
+    return true
+  })
+  assert.deepEqual(calls.map(({ method, path }) => [method, path]), [
+    ['GET', `${base('v1')}/work-items/`], ['GET', `${base('v1')}/issues/`], ['POST', `${base('v1')}/issues/`],
+  ])
+})
+
+test('looks up external correlation exactly and refuses ambiguous matches', async () => {
+  let duplicate = false
+  const { client } = clientWith(({ path, query }) => {
+    if (query.per_page === '1') return response(empty)
+    assert.ok(path.endsWith('/work-items/'))
+    assert.equal(query.external_source, 'ds-bot')
+    assert.equal(query.external_id, 'operation-1')
+    const rows = [row('wrong', { external_source: 'other', external_id: 'operation-1' }), row('right', { external_source: 'ds-bot', external_id: 'operation-1' })]
+    if (duplicate) rows.push(row('duplicate', { external_source: 'ds-bot', external_id: 'operation-1' }))
+    return response({ results: rows, next_page_results: false })
+  })
+  assert.equal((await client.findWorkItemByExternalId('ds-bot', 'operation-1')).id, 'right')
+  duplicate = true
+  await assert.rejects(client.findWorkItemByExternalId('ds-bot', 'operation-1'), { code: 'conflict' })
+})
+
+test('keeps a cancelled module while adding the exact same work item to a new module', async () => {
+  const modules = new Map([['v3', row('v3', { name: 'v3', status: 'in-progress' })]])
+  const membership = new Map([['v3', new Set(['captcha'])]])
+  const { client, calls } = clientWith(({ path, method, fields }) => {
+    if (path.endsWith('/states/')) return response([row('closed', { group: 'cancelled' })])
+    if (path === `${base('v1')}/work-items/`) return response(empty)
+    if (path.endsWith('/work-items/captcha/')) return response(row('captcha'))
+    if (path.endsWith('/modules/') && method === 'GET') return response([...modules.values()])
+    if (path.endsWith('/modules/') && method === 'POST') {
+      modules.set('v4', row('v4', fields))
+      membership.set('v4', new Set())
+      return response(modules.get('v4'), 201)
+    }
+    if (path.endsWith('/modules/v3/') && method === 'PATCH') {
+      Object.assign(modules.get('v3'), fields)
+      return response(modules.get('v3'))
+    }
+    if (path.endsWith('/modules/v4/') && method === 'GET') return response(modules.get('v4'))
+    if (path.endsWith('/modules/v4/module-issues/') && method === 'GET') return response([...membership.get('v4')].map(id => row(id)))
+    if (path === `${base('v2')}/modules/v4/work-items/` && method === 'POST') {
+      for (const id of fields.add) membership.get('v4').add(id)
+      return response({ added: fields.add, removed: [] })
+    }
+    if (path.endsWith('/modules/v4/module-issues/captcha/') && method === 'DELETE') {
+      membership.get('v4').delete('captcha')
+      return response(null, 204)
+    }
+    assert.fail(`Unexpected ${method} ${path}`)
+  })
+  assert.equal((await client.listStates())[0].group, 'cancelled')
+  await client.updateModule('v3', { status: 'cancelled', description: 'Cancelled before launch' })
+  await client.createModule({ name: 'v4', status: 'planned' })
+  await client.addModuleWorkItems('v4', ['captcha', 'captcha'])
+  await client.addModuleWorkItems('v4', ['captcha'])
+  assert.deepEqual((await client.listModules()).map(item => item.status), ['cancelled', 'planned'])
+  assert.deepEqual([...membership.get('v3')], ['captcha'])
+  assert.deepEqual([...membership.get('v4')], ['captcha'])
+  assert.equal(calls.filter(call => call.path.endsWith('/modules/v4/work-items/') && call.method === 'POST').length, 1)
+  await client.removeModuleWorkItem('v4', 'captcha')
+  assert.deepEqual([...membership.get('v3')], ['captcha'])
+  assert.equal(membership.get('v4').size, 0)
+})
+
+test('a legacy server never moves an item unless the integration explicitly allows it', async () => {
+  const { client, calls } = clientWith(({ path, method }) => {
+    if (path === `${base('v2')}/modules/v4/`) return response({}, 404)
+    if (path.endsWith('/work-items/captcha/')) return response(row('captcha'))
+    return response(method === 'GET' ? empty : [])
+  })
+  await assert.rejects(client.addModuleWorkItems('v4', ['captcha']), { code: 'additive-membership-unavailable' })
+  assert.equal(calls.some(call => call.method === 'POST'), false)
+  await client.addModuleWorkItems('v4', ['captcha'], { preserveExisting: false })
+  const changes = calls.filter(call => call.method === 'POST')
+  assert.deepEqual(changes.map(({ path, fields }) => [path, fields]), [[`${base('v1')}/modules/v4/module-issues/`, { issues: ['captcha'] }]])
+})
+
+test('scopes legacy relation reads and rejects off-project dependency writes', async () => {
+  const { client, calls } = clientWith(({ path, method }) => {
+    if (path.startsWith(base('v2'))) return response({}, 404)
+    if (path.endsWith('/work-items/')) return response(empty)
+    if (path.endsWith('/work-items/foreign/')) return response({}, 404)
+    if (path.endsWith('/work-items/local/')) return response(row('local'))
+    if (path.endsWith('/work-items/old/')) return response(row('old'))
+    if (path.endsWith('/dependencies/')) return response({}, 404)
+    if (method === 'GET' && path.endsWith('/relations/')) {
+      return response({ blocked_by: [{ project_id: PROJECT, issue_id: 'old' }, { project_id: 'other-project', issue_id: 'foreign' }] })
+    }
+    if (method === 'POST' && (path.endsWith('/relations/') || path.endsWith('/relations/remove/'))) return response([], 201)
+    assert.fail(`Unexpected ${method} ${path}`)
+  })
+  assert.deepEqual(await client.listWorkItemRelations('task'), { blocked_by: ['old'] })
+  await assert.rejects(client.addWorkItemRelations('task', 'blocked_by', ['foreign']), { status: 404 })
+  assert.equal(calls.some(call => call.method === 'POST'), false)
+  await client.addWorkItemRelations('task', 'blocked_by', ['local'])
+  assert.deepEqual(calls.at(-1)?.fields, { relation_type: 'blocked_by', issues: ['local'] })
+  await client.removeWorkItemRelation('task', 'old')
+  assert.deepEqual(calls.at(-1)?.fields, { related_issue: 'old' })
+  assert.match(calls.at(-1)?.path, /\/relations\/remove\/$/)
+})
+
+test('checks the project inventory when legacy external correlation returns 404', async () => {
+  const existing = { ...row('already-created'), external_source: 'ds-bot-board', external_id: 'login-api' }
+  const { client } = clientWith(({ path, query }) => {
+    assert.match(path, /\/work-items\/$/)
+    return query.external_id === undefined ? response({ results: [existing] }) : response({}, 404)
+  })
+  assert.equal((await client.findWorkItemByExternalId('ds-bot-board', 'login-api')).id, existing.id)
+})
+
+test('uses v1 native dependencies before the deprecated routes', async () => {
+  const { client, calls } = clientWith(({ path, method }) => {
+    if (path.startsWith(base('v2'))) return response({}, 404)
+    if (path.endsWith('/work-items/')) return response(empty)
+    if (path.endsWith('/work-items/prerequisite/')) return response(row('prerequisite'))
+    if (path.endsWith('/dependencies/')) return method === 'GET'
+      ? response({ blocked_by: [{ id: 'old', project_id: PROJECT }, { id: 'foreign' }] }) : response([], 201)
+    if (path.endsWith('/work-items/old/')) return response(row('old'))
+    if (path.endsWith('/dependencies/old/') && method === 'DELETE') return new Response(null, { status: 204 })
+    assert.fail(`Unexpected ${method} ${path}`)
+  })
+  assert.deepEqual(await client.listWorkItemRelations('task', { projectItemIds: ['old'] }), { blocked_by: ['old'] })
+  await client.addWorkItemRelations('task', 'blocked_by', ['prerequisite'])
+  assert.deepEqual(calls.at(-1)?.fields, { relation_type: 'blocked_by', work_item_ids: ['prerequisite'] })
+  await client.removeWorkItemRelation('task', 'old')
+  assert.equal(calls.at(-1)?.path, `${base('v1')}/work-items/task/dependencies/old/`)
+})
+
+test('fails safely on credential, pagination, routing, and rate-limit errors', async () => {
+  const missing = clientWith(() => assert.fail('No request without a credential'), { getToken: () => undefined }).client
+  await assert.rejects(missing.listStates(), { code: 'credential-unavailable' })
+  assert.throws(() => clientWith(() => {}, { baseUrl: 'https://user:secret@plane.test' }), { code: 'invalid-request' })
+  const { client, calls } = clientWith(({ path }) => path.endsWith('/states/')
+    ? response({ results: [row('pending')], next_page_results: true, next_cursor: 'repeat' })
+    : response({ error: 'private diagnostic from the server' }, 429, { 'Retry-After': '12' }))
+  await assert.rejects(client.listStates(), { code: 'invalid-response' })
+  await assert.rejects(client.getWorkItem('../different-project'), { code: 'invalid-request' })
+  await assert.rejects(client.listWorkItems(), { code: 'rate-limited', status: 429, retryAfter: 12, uncertain: false })
+  assert.equal(calls.length, 3)
+})

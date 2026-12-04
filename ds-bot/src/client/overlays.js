@@ -233,7 +233,7 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
       onDismiss: () => actions.closePersonalBoard?.(), actions,
     }, h(TaskBoard, { scope:boardScope, title:boardTitle, goal:boardRoom?.goal, refreshGoal:actions.refreshTeam,
       currentRoomGoal:actions.currentRoomGoal, resolveReview:boardRoom ? (goalId, reviewId, evidence) => actions.goalReviewResolve(boardRoom.id, goalId, reviewId, evidence) : undefined,
-      close:actions.closePersonalBoard })) : null,
+      readOnly:Boolean(roster.readOnly), close:actions.closePersonalBoard })) : null,
     pane ? h(OverlayBoundary, {
       name: 'panel', active: shown !== null, notify: shown !== null,
       reset: `${roster.byId[pane.id]?.id ?? roster.roomsById[pane.id]?.id ?? pane.id}:${pane.view}:${pane.tab ?? ''}:${pane.side ?? ''}:${pane.task?.botId ?? ''}:${pane.task?.taskId ?? ''}:${workspace?.active ?? ''}`,

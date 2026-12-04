@@ -11,6 +11,7 @@ const states = {
 
 const config = {
   ...DEFAULTS,
+  projectIdentifier: 'VOINSIGHT',
   roles: { 前端开发: '前端开发', 运维工程师: '运维工程师', 测试工程师: '测试工程师' },
   gates: { skipText: ['需用户', '授权', '决策'], blockedCards: ['VOINSIGHT-43'] },
   followup: { ...DEFAULTS.followup },
@@ -32,7 +33,7 @@ test('parseRole handles bold tags, slash and parentheses', () => {
 
 test('dependencyRefs reads only the 依赖 clause', () => {
   assert.deepEqual(dependencyRefs('<p>依赖 35、41</p>'), [35, 41])
-  assert.deepEqual(dependencyRefs('<p>依赖 VOINSIGHT-12</p>'), [12])
+  assert.deepEqual(dependencyRefs('<p>依赖 VOINSIGHT-12</p>', 'VOINSIGHT'), [12])
   assert.deepEqual(dependencyRefs('<p>没有依赖说明</p>'), [])
 })
 
@@ -73,10 +74,20 @@ test('computeReady has no due-date gate and checks dependencies', () => {
   assert.ok(reasons.includes('blocked:list'), 'blocked card matched by computed identifier')
 })
 
+test('a dependency on another project never resolves against a local card with the same number', () => {
+  const { ready, skipped } = computeReady([
+    item({ id: 'done', sequence_id: 42, state: 'done' }),
+    item({ id: 'external', description_html: '<p>负责人：前端开发</p><p>依赖 OTHER-42</p>' }),
+  ], states, config)
+  assert.deepEqual(ready, [])
+  assert.deepEqual(skipped, [{ id: 'VOINSIGHT-1', reason: 'external-dependency' }])
+})
+
 test('loadConfig merges defaults and nested maps', () => {
   const cfg = loadConfig('Z:/definitely-missing.json')
-  assert.equal(cfg.enabled, false)
-  assert.equal(cfg.mode, 'shadow')
+  assert.equal(cfg.enabled, true)
+  assert.equal(cfg.mode, 'live')
+  assert.equal(cfg.projectId, undefined)
   assert.equal(cfg.tickMs, 10_000)
   assert.deepEqual(cfg.roles, {})
   assert.equal(cfg.followup.idleMinutes, 10)

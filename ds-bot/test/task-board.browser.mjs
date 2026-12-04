@@ -1,6 +1,6 @@
 import { createRequire } from 'node:module'
 import { existsSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { dirname } from 'node:path'
 import assert from 'node:assert/strict'
 import { fileURLToPath } from 'node:url'
 import { harnessRequire, playwrightOf, reactDirOf } from './harness-root.mjs'
@@ -16,15 +16,17 @@ for (const name of ['ok', 'equal', 'deepEqual', 'match', 'doesNotMatch']) {
 }
 
 const dsbot = createRequire(new URL('../package.json', import.meta.url))
-// The harness is optional here: the npm-installed dev/harness has no React, so
-// BOARD_REACT_DIR supplies React 18's UMD builds and playwright-core the browser.
 const web = harnessRequire()
 const boardEntry = fileURLToPath(new URL('../src/client/task-board.js', import.meta.url))
 const { build } = dsbot('esbuild')
-const boardReact = reactDirOf(web)
-if (!boardReact) throw new Error('Set BOARD_REACT_DIR to a node_modules directory holding react and react-dom (React 18 with UMD builds), or point DSH_HARNESS at an official DeepSeek Harness source checkout')
-const react = join(boardReact, 'umd/react.development.js')
-const reactDom = join(boardReact, '../react-dom/umd/react-dom.development.js')
+const boardReact = reactDirOf(web) || dirname(dsbot.resolve('react'))
+const react = await build({ stdin: { resolveDir: boardReact, contents: `
+  import * as React from 'react'
+  import * as ReactDOM from 'react-dom'
+  import { createRoot } from 'react-dom/client'
+  globalThis.React = React
+  globalThis.ReactDOM = { ...ReactDOM, createRoot }
+` }, bundle: true, platform: 'browser', format: 'iife', write: false })
 const { chromium } = playwrightOf(web)
 const chrome = process.env.CHROME_PATH || (existsSync('C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe') ? 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe' : undefined)
 
@@ -33,9 +35,9 @@ const shim = {
   setup(b) {
     b.onResolve({ filter: /^(react|react-dom|\.\/api\.js|\.\/i18n\.js)$/ }, x => ({ path: x.path, namespace: 'fixture' }))
     b.onLoad({ filter: /.*/, namespace: 'fixture' }, x => {
-      if (x.path === 'react') return { contents: 'export const {createElement,useCallback,useEffect,useLayoutEffect,useRef,useState}=globalThis.React' }
+      if (x.path === 'react') return { contents: 'export const {createElement,Fragment,useCallback,useEffect,useId,useLayoutEffect,useMemo,useRef,useState}=globalThis.React' }
       if (x.path === 'react-dom') return { contents: 'export const {createPortal,flushSync}=globalThis.ReactDOM' }
-      if (x.path.endsWith('i18n.js')) return { contents: 'export const hostText=x=>x;export const dateLocale=()=>"en-US";export const t=(x,v={})=>x.replace(/\\{(\\w+)\\}/g,(_,k)=>String(v[k]??""))' }
+      if (x.path.endsWith('i18n.js')) return { contents: 'export const hostText=x=>x;export const language=()=>"en";export const dateLocale=()=>"en-US";export const t=(x,v={})=>x.replace(/\\{(\\w+)\\}/g,(_,k)=>String(v[k]??""))' }
       return { contents: 'export const call=()=>{throw Error("request injection required")}' }
     })
   },
@@ -77,6 +79,7 @@ async function request(endpoint,payload){
   if(state.dropProjectReply){state.dropProjectReply=false;throw Error('response lost')}
   return state.projectReceipt;
  }
+ if(endpoint==='plane-board-source')return {kind:'local'};
  if(endpoint==='board-list'){
   if(state.mode==='retired'){
    const capabilities={create:false,upload:false,actors,commands:{},recoveryTargets:{}};
@@ -369,8 +372,7 @@ async function runBrowserCases() {
   page.on('pageerror', error => errors.push(error.message))
   await page.route('http://localhost:17394/**', route => route.fulfill({ status: 200, contentType: 'text/html', body: '<!doctype html><div id="root"></div>' }))
   await page.goto('http://localhost:17394/')
-  await page.addScriptTag({ path: react })
-  await page.addScriptTag({ path: reactDom })
+  await page.addScriptTag({ content: react.outputFiles[0].text })
   await page.addScriptTag({ content: bundle.outputFiles[0].text })
 
   {
@@ -1504,8 +1506,7 @@ async function runBrowserCases() {
   const originalId = await page.evaluate(() => sessionStorage.getItem('ds-bot:board-pending:room:g1'))
   assert.ok(originalId)
   await page.reload()
-  await page.addScriptTag({ path:react })
-  await page.addScriptTag({ path:reactDom })
+  await page.addScriptTag({ content: react.outputFiles[0].text })
   await page.addScriptTag({ content:bundle.outputFiles[0].text })
   await page.evaluate(() => globalThis.renderFixture({kind:'room',id:'g1'},'lost'))
   await page.getByText('An action needs confirmation.').waitFor()

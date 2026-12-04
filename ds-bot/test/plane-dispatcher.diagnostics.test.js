@@ -1,0 +1,183 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { install } from '../src/host/plane-dispatcher.js'
+
+const makeItem = (sequence_id, state = 'todo', extra = {}) => ({
+  id: `card-${sequence_id}`,
+  sequence_id,
+  state,
+  description_html: '负责人：Engineer',
+  ...extra,
+})
+
+function setup(t, { enabled = true, mode = 'shadow', items = [], fetchError, runtime } = {}) {
+  const home = mkdtempSync(join(tmpdir(), 'plane-diagnostics-'))
+  const dir = join(home, 'plane-dispatcher')
+  mkdirSync(dir)
+  writeFileSync(join(dir, 'config.json'), JSON.stringify({
+    enabled, mode, tickMs: 100_000, planePollMs: 100_000,
+    baseUrl: 'https://mock.example', workspace: 'workspace', projectId: 'project', projectIdentifier: 'PROJ',
+    roles: { Engineer: 'Engineering Bot', Operations: 'Missing Bot' },
+    gates: { blockedCards: ['PROJ-4'], skipText: [] },
+    followup: { maxPerTick: 1, roomName: 'VoiceInsight 项目组', sender: '项目经理' },
+  }))
+  const states = [
+    { id: 'todo', group: 'unstarted' },
+    { id: 'started', group: 'started' },
+    { id: 'done', group: 'completed' },
+  ]
+  let fetchCalls = 0
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = async url => {
+    fetchCalls++
+    const error = typeof fetchError === 'function' ? fetchError(fetchCalls) : fetchError
+    if (error) throw error
+    return { ok: true, json: async () => ({ results: String(url).includes('/states/') ? states : items }) }
+  }
+  let stop
+  t.after(() => {
+    stop?.()
+    globalThis.fetch = originalFetch
+    rmSync(home, { recursive: true, force: true })
+  })
+  const rt = {
+    home, secretValue: () => 'mock-placeholder',
+    onHomeDrain: callback => { stop = callback },
+    findBot: name => name === 'Engineering Bot' ? { id: 'engineering' } : undefined,
+    ...runtime,
+  }
+  install(rt)
+  const log = () => readFileSync(join(dir, 'dispatcher.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line))
+  return { tick: rt.planeDispatcherTick, log, fetchCalls: () => fetchCalls }
+}
+
+test('shadow explains each eligible, excluded and follow-up card without attempting delivery', async t => {
+  const updated_at = new Date(Date.now() - 60 * 60_000).toISOString()
+  const f = setup(t, { items: [
+    makeItem(1), makeItem(2, 'todo', { parent: 'card-1' }), makeItem(3, 'done'), makeItem(4), makeItem(5, 'unknown'),
+    makeItem(6, 'started', { updated_at }), makeItem(7, 'started', { updated_at }),
+    makeItem(8, 'started', { updated_at, description_html: '负责人：Operations' }),
+    makeItem(9, 'started', { updated_at: new Date().toISOString() }),
+  ] })
+  await f.tick()
+  const [entry] = f.log()
+  assert.equal(entry.decision, 'observe-only')
+  assert.equal(entry.dispatchDecision, 'observe-only')
+  assert.equal(entry.followupDecision, 'observe-only')
+  assert.equal(entry.plane.source, 'poll')
+  assert.equal(entry.plane.pages, 1)
+  assert.equal(entry.plane.fetched, 9)
+  assert.deepEqual(entry.eligibility, {
+    terminal: 1, active: 4,
+    excluded: [{ id: 'PROJ-1', reason: 'parent-card' }, { id: 'PROJ-5', reason: 'state-not-found' }],
+  })
+  assert.deepEqual(entry.ready.map(row => row.id), ['PROJ-2'])
+  assert.equal(entry.ready[0].outcome, 'observe-only')
+  assert.deepEqual(entry.skipped, [{ id: 'PROJ-4', reason: 'blocked:list' }])
+  assert.deepEqual(entry.followupChecks.map(({ id, outcome }) => [id, outcome]), [
+    ['PROJ-6', 'selected'], ['PROJ-7', 'per-tick-limit'], ['PROJ-8', 'missing-bot'], ['PROJ-9', 'below-idle-threshold'],
+  ])
+  assert.equal(entry.dispatched, undefined)
+  assert.equal(entry.nudgeAttempts, undefined)
+})
+
+test('reports missing cached Plane data after a transport error and keeps the error safe', async t => {
+  const f = setup(t, { fetchError: new Error('mock private transport detail', { cause: { code: 'ECONNRESET' } }) })
+  await f.tick()
+  await f.tick()
+  const [failed, waiting] = f.log()
+  assert.equal(failed.decision, 'error')
+  assert.equal(failed.stage, 'plane-states')
+  assert.equal(failed.error, 'fetch failed (ECONNRESET)')
+  assert.equal(waiting.decision, 'waiting-for-plane')
+  assert.equal(waiting.plane.lastOkAt, null)
+  assert.equal(waiting.error, failed.error)
+  assert.equal(f.fetchCalls(), 1)
+  assert.ok(!JSON.stringify(f.log()).includes('mock private transport detail'))
+})
+
+test('rejects an unrecognized mode before polling or dispatch', async t => {
+  const f = setup(t, { mode: 'liv' })
+  await f.tick()
+  assert.equal(f.log()[0].decision, 'invalid-mode')
+  assert.equal(f.fetchCalls(), 0)
+})
+
+test('records an explicitly disabled dispatcher without polling Plane', async t => {
+  const f = setup(t, { enabled: false })
+  await f.tick()
+  assert.equal(f.log()[0].decision, 'disabled')
+  assert.equal(f.fetchCalls(), 0)
+})
+
+test('logs stale inventory and does not evaluate cached candidates after a failed refresh', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-12-04T10:00:00Z') })
+  const f = setup(t, { items: [makeItem(1)], fetchError: calls => calls === 3 ? new Error('offline') : null })
+  await f.tick()
+  t.mock.timers.tick(100_000)
+  await f.tick()
+  t.mock.timers.tick(1)
+  await f.tick()
+  const [first, failed, stale] = f.log()
+  assert.equal(first.ready.length, 1)
+  assert.equal(failed.decision, 'error')
+  assert.equal(stale.decision, 'plane-data-stale')
+  assert.equal(stale.plane.fetched, 1)
+  assert.equal(stale.ready, undefined)
+})
+
+test('shows why a selected live follow-up could not be posted', async t => {
+  const f = setup(t, { mode: 'live', items: [makeItem(1, 'started', { updated_at: new Date(0).toISOString() })] })
+  await f.tick()
+  const [entry] = f.log()
+  assert.equal(entry.dispatchDecision, 'no-eligible-cards')
+  assert.equal(entry.followupDecision, 'live')
+  assert.deepEqual(entry.nudgeAttempts, [{ id: 'PROJ-1', outcome: 'room-not-found' }])
+})
+
+test('reports visible follow-up receipts without claiming the owner started a turn', async t => {
+  const owner = { id: 'owner' }
+  const sender = { id: 'sender' }
+  const room = { id: 'room', name: 'VoiceInsight 项目组' }
+  const f = setup(t, {
+    mode: 'live',
+    items: [makeItem(1, 'started', { updated_at: new Date(0).toISOString() })],
+    runtime: {
+      state: { rooms: { room } },
+      findBot: name => name === 'Engineering Bot' ? owner : sender,
+      postToRoom: async (targetRoom, author, _text, options) => {
+        assert.equal(targetRoom, room)
+        assert.equal(author, sender)
+        assert.deepEqual(options, { quiet: true })
+        return { seq: 8 }
+      },
+    },
+  })
+  await f.tick()
+  assert.deepEqual(f.log()[0].nudgeAttempts, [{ id: 'PROJ-1', route: 'visible', outcome: 'posted', seq: 8 }])
+})
+
+test('a follow-up never posts into a group whose selected project is different', async t => {
+  const owner = { id: 'owner' }
+  const sender = { id: 'sender' }
+  let selected = 'another-project'
+  const f = setup(t, {
+    mode: 'live',
+    items: [makeItem(1, 'started', { updated_at: new Date(0).toISOString() })],
+    runtime: {
+      state: { rooms: { group: { id: 'group', name: 'VoiceInsight 项目组', members: [owner.id, sender.id] } } },
+      findBot: name => name === 'Engineering Bot' ? owner : sender,
+      planeRoomProjectId: roomId => { assert.equal(roomId, 'group'); return selected },
+      postToRoom: async () => ({ seq: 8 }),
+    },
+  })
+  await f.tick()
+  assert.deepEqual(f.log()[0].nudgeAttempts, [{ id: 'PROJ-1', outcome: 'session-project-mismatch' }])
+
+  selected = 'project'
+  await f.tick()
+  assert.deepEqual(f.log()[1].nudgeAttempts, [{ id: 'PROJ-1', route: 'visible', outcome: 'posted', seq: 8 }])
+})

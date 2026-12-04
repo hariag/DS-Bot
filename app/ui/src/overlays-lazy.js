@@ -5,6 +5,7 @@ import { createElement as h, Fragment, Suspense, useEffect, useRef, useState } f
 import { createPortal } from 'react-dom'
 import { NotificationWatcher } from '../../../ds-bot/src/client/notification-watcher.js'
 import { frameLayout, FALLBACK_SIDEBAR_WIDTH } from '../../../ds-bot/src/client/frame-layout.js'
+import { t } from '../../../ds-bot/src/client/i18n.js'
 import { reducedMotion, useLinger } from '../../../ds-bot/src/client/motion.js'
 import { openingModel } from '../../../ds-bot/src/client/opening-model.js'
 import { OverlayBoundary } from '../../../ds-bot/src/client/overlay-boundary.js'
@@ -89,6 +90,11 @@ const LazyOpeningCover = lazyOverlay(
   () => import('../../../ds-bot/src/client/opening.js'),
   'OpeningCover',
   /\/opening(?:-[^/?#]+)?\.js(?:$|[?#])/i,
+)
+const LazyTaskBoard = lazyOverlay(
+  () => import('../../../ds-bot/src/client/task-board.js'),
+  'TaskBoard',
+  /\/task-board(?:-[^/?#]+)?\.js(?:$|[?#])/i,
 )
 
 export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useActivity, useWork, useComputer, useRegistry, useBrowserPages, useBrowserTabs, useBrowserHolds, useBotCompletions, useUpdate, useFrame, useSidebarPref, useSettingsShellHeld, dsh, actions, workspace }) {
@@ -254,6 +260,9 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
 
   const paletteToken = ui.palette?.token
   const groupSearchToken = ui.groupSearch?.token
+  const boardScope = ui.personalBoard === true ? { kind: 'personal', id: 'user' } : ui.personalBoard
+  const boardRoom = boardScope?.kind === 'room' ? roster.roomsById?.[boardScope.id] : undefined
+  const boardTitle = boardRoom?.name ?? roster.byId[boardScope?.id]?.name ?? t('My task board')
   const wrap = node => h(Suspense, { fallback: null }, node)
 
   return h(Fragment, null,
@@ -261,6 +270,15 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
       h(NotificationWatcher, { useSessions, useSessionStatus, useRoster, actions })),
     opening ? h(OverlayBoundary, { name: 'opening', reset: opening.id, notify: false },
       createPortal(wrap(h(LazyOpeningCover, { model: opening, column: layout.column, onNewSession: actions?.recoverOpening, onRetry: actions?.retryOpening })), document.body)) : null,
+    boardScope ? h(OverlayBoundary, {
+      name: 'task-board', reset: `${boardScope.kind}:${boardScope.id}`,
+      onDismiss: actions.closePersonalBoard, actions,
+    }, wrap(h(LazyTaskBoard, {
+      scope: boardScope, title: boardTitle, goal: boardRoom?.goal, refreshGoal: actions.refreshTeam,
+      currentRoomGoal: actions.currentRoomGoal,
+      resolveReview: boardRoom ? (goalId, reviewId, evidence) => actions.goalReviewResolve(boardRoom.id, goalId, reviewId, evidence) : undefined,
+      readOnly: Boolean(roster.readOnly), close: actions.closePersonalBoard,
+    }))) : null,
     pane ? h(OverlayBoundary, {
       name: 'panel', active: shown !== null, notify: shown !== null,
       reset: `${roster.byId[pane.id]?.id ?? roster.roomsById[pane.id]?.id ?? pane.id}:${pane.view}:${pane.tab ?? ''}:${pane.side ?? ''}:${pane.task?.botId ?? ''}:${pane.task?.taskId ?? ''}:${workspace?.active ?? ''}`,

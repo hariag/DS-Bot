@@ -8,6 +8,7 @@ import { ActivityIndicator } from './activity-row.js'
 import { clockLabel, EarlierParts, newDividerIn, openingTurn, unseenSince } from './cells.js'
 import { GoalIsland, goalView } from './goal.js'
 import { TaskBoard } from './task-board.js'
+import { PlaneSessionPicker } from './plane-session.js'
 import { ApprovalIslandPod, roomApprovals } from './member-status.js'
 import { Modal } from './dsh-primitives.js'
 import { OverlayBoundary } from './overlay-boundary.js'
@@ -271,7 +272,8 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
     cleanHistory ? h(CleanPartHistory, { key: sessionId, sessionId, roster, actions, useUi }) : null,
     !away && PendingLearning ? h(PendingLearning, { key: sessionId, sessionId, useRoster, actions }) : null,
     !away && (room || bot) ? h('button', { type: 'button', className: 'bt-board-launch', onClick: () => { setBoardReview(false); setBoardOpen(true) } }, t('Task board')) : null,
-    boardOpen && !away && (room || bot) ? h(TaskBoard, { key: room?.id ?? bot.id, scope: room ? { kind: 'room', id: room.id } : { kind: 'personal', id: bot.id }, title: name, goal: room?.goal, initialReview: boardReview, refreshGoal: actions.refreshTeam, currentRoomGoal: actions.currentRoomGoal, resolveReview: room ? (goalId, reviewId, evidence) => actions.goalReviewResolve(room.id, goalId, reviewId, evidence) : undefined, close: () => setBoardOpen(false) }) : null,
+    boardOpen && !away && (room || bot) ? h(TaskBoard, { key: room?.id ?? bot.id, scope: room ? { kind: 'room', id: room.id } : { kind: 'personal', id: bot.id }, title: name, goal: room?.goal, initialReview: boardReview, refreshGoal: actions.refreshTeam, currentRoomGoal: actions.currentRoomGoal, resolveReview: room ? (goalId, reviewId, evidence) => actions.goalReviewResolve(room.id, goalId, reviewId, evidence) : undefined, readOnly: Boolean(roster.readOnly), close: () => setBoardOpen(false) }) : null,
+    !away && (room || bot) ? h(PlaneSessionPicker, { sessionId, readOnly: roster.readOnly }) : null,
     h('span', { className: 'bt-sr', role: 'status' }, memoryNotice ? t('Memory updated') : ''),
     room !== undefined && !away
       ? h('button', {

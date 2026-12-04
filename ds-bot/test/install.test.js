@@ -58,6 +58,11 @@ test('apply registers core listeners and effects in dependency order', (t) => {
   assert.deepEqual(ctx.calls, [
     'effect ds-bot: diagnostics log',
     'effect ds-bot: state lock',
+    'effect ds-bot: board streaming upload',
+    'route POST /api/bot-board-upload',
+    'effect ds-bot: board service',
+    'effect ds-bot: Plane session project section',
+    'prompt bot-plane-project 10310',
     'effect ds-bot: session recovery',
     'on workspace/session-archived',
     'on workspace/session-unarchiving',
@@ -77,9 +82,6 @@ test('apply registers core listeners and effects in dependency order', (t) => {
     'on settings/document-updated',
     'on agent/disposed',
     'effect ds-bot: auxiliary llm retry',
-    'effect ds-bot: cancel Fanttec quota retries',
-    'on agent/request-error (prepend)',
-    'tools guard',
     'on tools/pre-execute (prepend)',
     'on subagent/start',
     'on subagent/end',
@@ -145,6 +147,7 @@ test('apply registers core listeners and effects in dependency order', (t) => {
     'prompt bot-extra-folders 10315',
     'effect ds-bot: resume lifecycle',
     'on session/event',
+    'effect ds-bot: memory journal pool',
     'effect ds-bot: memory recovery',
     'effect ds-bot: memory section',
     'prompt bot-memory 10320',
@@ -259,7 +262,6 @@ test('apply registers core listeners and effects in dependency order', (t) => {
     'route POST /api/bot',
     'effect ds-bot: load state',
     'effect ds-bot: local agents',
-    'effect ds-bot: stopping',
   ])
 })
 

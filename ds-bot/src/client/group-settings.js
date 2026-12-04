@@ -9,6 +9,7 @@ import { PermissionPicker } from './permission-picker.js'
 import { ChatBackgroundSection } from './appearance-page.js'
 import { t } from './i18n.js'
 import { ApprovalSettings } from './approval-settings.js'
+import { PlaneSessionPicker } from './plane-session.js'
 
 export const ROOM_MODES = [
   ['admin', 'Admin leads', 'The admin answers plain messages.'],
@@ -127,6 +128,9 @@ export function GroupSettingsForm({ room, roster, actions, run, onDeleted }) {
       })),
     h(GroupPermission, { room, catalog: roster.permissions, update, disabled: readOnly }),
     h(ApprovalSettings, { target: room, group: true, roster, Card }),
+    h(Card, { title: t('Plane') },
+      h(Row, { label: t('Associate a Plane project') },
+        h(PlaneSessionPicker, { sessionId: room.id, readOnly, label: t('Associate a Plane project'), openSettings: actions.openSettings }))),
     h(Card, { title: t('Members · {count}', { count: members.length }) },
       members.map((member) => {
         const leads = room.admin === member.id

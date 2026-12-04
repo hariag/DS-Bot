@@ -968,6 +968,7 @@ export function install(rt) {
       }
       await rt.refresh()
       const readOnly = rt.readOnly()
+      if (rt.planeApi?.has(endpoint)) return await rt.planeApi.call(endpoint, body, { signal, readOnly, ok, fail })
       if (readOnly !== undefined) {
         rt.refreshCoordDb?.()
         if (!READS.has(endpoint) && endpoint !== 'session-trace' && endpoint !== 'session-subagents') return fail(readOnly, 'bot/read-only')
@@ -2093,7 +2094,9 @@ export function install(rt) {
     ? Promise.resolve(fail('Use the authenticated owner connection to inspect inboxes.', 'bot/refused'))
     : endpoint.startsWith('legacy-review-') || endpoint.startsWith('board-')
       ? Promise.resolve(fail('Use the authenticated owner connection for this board.', 'bot/refused'))
-      : handle(endpoint, payload, signal, options)
+      : rt.planeApi?.has(endpoint)
+        ? Promise.resolve(fail('Use the authenticated owner connection for Plane.', 'bot/refused'))
+        : handle(endpoint, payload, signal, options)
   rt.channelCall = (endpoint, payload, signal, options) => carrierCall(endpoint, payload, signal, options)
   rt.phoneServe((endpoint, payload, signal) => carrierCall(endpoint, payload, signal, { remote: true, ownerComposer: true }))
 
@@ -2350,7 +2353,7 @@ export function install(rt) {
         const endpoint = String(body?.endpoint ?? '')
         const result = await handle(endpoint, body?.payload, request.signal, { requestOrigin })
         const headers = { 'content-type': 'application/json' }
-        if (endpoint === 'session-trace' || endpoint === 'session-subagents') headers['cache-control'] = 'no-store'
+        if (endpoint === 'session-trace' || endpoint === 'session-subagents' || rt.planeApi?.has(endpoint)) headers['cache-control'] = 'no-store'
         return new Response(JSON.stringify(result), { status: 200, headers })
       },
     })

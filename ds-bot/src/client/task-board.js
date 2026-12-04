@@ -6,6 +6,7 @@ import { ProjectCoordinationPanel, ProjectEvent } from './project-coordination-p
 import { dateLocale, hostText, t } from './i18n.js'
 import { CheckIcon, ChevronLeftIcon, ChevronRightIcon, CloseIcon, CopyIcon, PaperclipIcon, PencilIcon, PlusIcon, SearchIcon, TrashIcon, ChatsIcon, ClockIcon, TextIcon } from './icons.js'
 import { SPRING_SHAPE } from './motion.js'
+import { PlaneBoard, PlaneBoardStatus, usePlaneBoardSource } from './plane-board.js'
 
 // The board is a global overlay. Only the most recently mounted instance may
 // stay open; mounting another one closes the previous instance first.
@@ -3327,15 +3328,22 @@ export function TaskBoard(props) {
   const route = destination?.source === sourceKey ? destination : null
   if (route?.roomId) {
     const close = () => setDestination(route.retired ? null : {source:sourceKey})
-    return h(ScopedTaskBoard, {
+    return h(RoutedTaskBoard, {
       key:route.roomId, scope:{kind:'room',id:route.roomId}, title:route.name, request:props.request,
-      initialCardId:route.taskId, close, backToPersonal:route.retired === true, instanceId:instance.current,
+      initialCardId:route.taskId, close, backToPersonal:route.retired === true, instanceId:instance.current, readOnly:props.readOnly,
     })
   }
-  return h(ScopedTaskBoard, { ...props, initialProject:!!route, instanceId:instance.current,
+  return h(RoutedTaskBoard, { ...props, initialProject:!!route, instanceId:instance.current,
     visitSource:(roomId,name,taskId) => setDestination({source:sourceKey,roomId,name,taskId}),
     visitRetired:roomId => setDestination({source:sourceKey, roomId, name:t('Deleted group task board'), retired:true}),
   })
+}
+
+function RoutedTaskBoard(props) {
+  const { source, error, retry } = usePlaneBoardSource(props.scope, props.request)
+  if (source?.kind === 'plane') return h(PlaneBoard, { key: source.project.id, ...props, project: source.project, sourceChanged: retry })
+  if (source?.kind === 'local') return h(ScopedTaskBoard, props)
+  return h(PlaneBoardStatus, { title: props.title || t('Task board'), close: props.close, error, retry })
 }
 
 function ScopedTaskBoard({ scope, title, close, request = call, goal, resolveReview, refreshGoal, currentRoomGoal, initialReview = false, initialCardId, initialProject, visitSource, visitRetired, backToPersonal = false, instanceId }) {
