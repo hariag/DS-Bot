@@ -2225,7 +2225,7 @@ export function install(rt) {
       if (!text) return text
       const bot = rt.botOf(rt.selfOf(sessionId))
       return chineseRolePrompt(bot?.instructions)
-        ? memoryPromptZh(text, reviewOn, rt.isMain(bot.id), writesTeam(bot.id), rt.isPrivate(bot.id))
+        ? memoryPromptZh(text, reviewOn(), rt.isMain(bot.id), writesTeam(bot.id), rt.isPrivate(bot.id))
         : text
     },
   }), 'ds-bot: memory section')
