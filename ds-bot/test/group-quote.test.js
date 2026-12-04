@@ -1,8 +1,13 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
+import { createRuntime } from '../index.js'
+import { fakeContext } from './fake-ctx.js'
 
 // The group chat's Reply tool and the composer that receives its quote, bundled with a
 // minimal React: components run as plain functions and the effects they ask for run on
@@ -140,4 +145,36 @@ test('a quote meant for another chat does not land in this composer', () => {
   assert.deepEqual(composerInserts('group-a', { sessionId: 'group-b-part2', text: 'from B', token: 1 }), [])
   assert.deepEqual(composerInserts('group-b-part2', { sessionId: 'group-b', text: 'the room id', token: 1 }), [],
     'the room id is not the Session the composer draws')
+})
+
+test('a quote of a public group Session post targets its author with a stable wake request', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-group-quote-'))
+  writeFileSync(join(home, 'state.json'), JSON.stringify({
+    version: 1,
+    mainBotIds: ['writer'],
+    bots: { writer: { id: 'writer', name: 'Writer', sessionId: 'writer-chat', createdAt: 1 } },
+    rooms: { ops: { id: 'ops', name: 'Ops', sessionId: 'ops-chat', members: ['writer'], sessions: {} } },
+  }))
+  const ctx = fakeContext()
+  const rt = createRuntime(ctx, { home })
+  t.after(async () => {
+    await ctx.dispose()
+    rt.coordDb?.close?.()
+    rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+  })
+  await rt.load()
+  const room = rt.roomOf('ops-chat')
+  const text = 'The plan is ready for review.'
+  rt.logRoom(room, { botId: 'writer', who: 'Writer', text, session: true })
+  const deliveries = []
+  rt.sendUser = async delivery => deliveries.push(delivery)
+
+  const payload = { sessionId: 'ops-chat', requestId: 'quote-1', text: `> ${text}\n\nThanks, check the last step.` }
+  for (let attempt = 0; attempt < 2; attempt++) {
+    assert.equal((await rt.channelCall('send', payload)).value, true)
+  }
+  assert.deepEqual(deliveries.map(({ sessionId, requestId }) => [sessionId, requestId]), [
+    ['ops-chat', 'quote-1'], ['writer-chat', 'group-reply:ops:quote-1'],
+    ['ops-chat', 'quote-1'], ['writer-chat', 'group-reply:ops:quote-1'],
+  ])
 })
