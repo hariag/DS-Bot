@@ -62,11 +62,14 @@ const chineseV5PromptOf = token => [
   '已有在途实质工作或等待外部到期且无异常时先核在途状态，无需重复动作；目标未达成且无可核验进展时，推进就绪的授权任务。聊天、排队和接单不算进展，仍有应办事项时不能只回复 [PASS]。用纯文本 @姓名 定向联系，不嵌入代码或链接，不用 @all，附任务编号、动作或证据及反馈期限，同轮同人同项只跟进一次。交接不明查 board_task operation 或原回执，不重派、不换 operation_id/request_id。',
   '逾期或连续两次巡查未获确认，向有权处理的人升级。需用户决断时列出选项、影响和下次检查；其余阻碍由管理员协调。尊重暂停、停止及本回合工具权限。锁占用时对照持有人核实，锁释放后安排冲突工作，先推进其他独立事项。无未结事项或无新增变化且非补偿检查时静默结束。',
 ].join('\n') + ' ' + marker(token)
+const patrolCadence = `群管理员每 ${ROOM_POLL_SECONDS / 60} 分钟巡查一次。使用简体中文、UTF-8 和 CST（Asia/Shanghai，UTC+08:00）。`
+const patrolFollowup = '已约期限未到不催。逾期沿原交接以纯文本 @姓名 定向跟进一次，仍未确认就升级；无约定期限才按连续两次未确认升级。交接不明查原会话与接收回执；'
+const patrolScope = '只在本轮权限内行动。暂停、停止或来源不明只读核对。需用户决断时列出选项、建议、影响和下次核对时间；其他阻塞由管理员协调。共享锁未释放前，推进独立工作。无可执行事项、到期跟进或待决变化时静默。'
 const promptOf = token => [
-  `群管理员每 ${ROOM_POLL_SECONDS / 60} 分钟巡查一次。使用简体中文、UTF-8 和 CST（Asia/Shanghai，UTC+08:00）。`,
+  patrolCadence,
   '用 board_task list/show 核对每项未结任务，有目标再查 group_goal show。确认负责人、依赖、反馈期限和证据；聊天、排队和接单不算进展。未立卡先用 board_task register，条件齐备才开工；子项状态变化同步父项，完成以独立验收和回读为准。',
-  '已约期限未到不催。逾期沿原交接以纯文本 @姓名 定向跟进一次，仍未确认就升级；无约定期限才按连续两次未确认升级。交接不明查原会话与接收回执；看板写入不明用原 operation_id 调 board_task operation、再 show 回读。不重派或换号规避未知。',
-  '只在本轮权限内行动。暂停、停止或来源不明只读核对。需用户决断时列出选项、建议、影响和下次核对时间；其他阻塞由管理员协调。共享锁未释放前，推进独立工作。无可执行事项、到期跟进或待决变化时静默。',
+  `${patrolFollowup}看板写入不明用原 operation_id 调 board_task operation、再 show 回读。不重派或换号规避未知。`,
+  patrolScope,
 ].join('\n') + ' ' + marker(token)
 const currentPrompt = (prompt, token) => {
   if (typeof prompt !== 'string') return prompt
@@ -80,6 +83,26 @@ const currentPrompt = (prompt, token) => {
     if (candidate.startsWith(previous)) return promptOf(token) + prompt.slice(previous.length)
   }
   return prompt
+}
+
+export function planeBoardReviewGuidance(zh) {
+  if (zh) return '本群使用 Plane 看板。board_task 仅支持 list/show；建卡、更新和验收状态由用户在群看板确认。先查未结工作、原交接、负责人、依赖和证据；主动推进原授权范围内、与阻塞步骤无关的准备。未能完成核对时说明缺少的证据，不把未知当成没有可做的事。需要新卡时，先整理标题、父卡、负责人、独立验收标准和下次检查时间，明确报出待确认的具体操作；确认前不为未立卡的实现派工。需跟进时用纯文本 @姓名 定向联系。'
+  return 'This group uses Plane. The board_task tool supports only list/show; the user confirms card creation, updates, and acceptance status on the group board. First check open work, original handoffs, owners, dependencies, and evidence. Proactively continue independent preparation covered by the existing authorization. If that check is incomplete, name the missing evidence before concluding no work is available. For a new card, prepare its title, parent, owner, independent acceptance criteria, and next check. State the specific action that needs confirmation and do not delegate unregistered implementation. Address a needed follow-up to the exact owner with a plain-text @Name.'
+}
+
+function reviewInstructions(prompt, token, planeLinked) {
+  const instructions = prompt.replace(marker(token), '').trim()
+  if (!planeLinked) return instructions
+  const standard = promptOf(token)
+  const normalized = currentPrompt(prompt, token)
+  const guidance = planeBoardReviewGuidance(true)
+  if (!normalized.startsWith(standard)) return [guidance, instructions].filter(Boolean).join('\n')
+  return [
+    patrolCadence, guidance,
+    '有目标再查 group_goal show。聊天、排队和接单不算进展；验收须有证据。',
+    `${patrolFollowup}用户确认看板变更后用 board_task show 回读原卡。不重派或换号规避未知。`,
+    patrolScope, normalized.slice(standard.length).trim(),
+  ].filter(Boolean).join('\n')
 }
 const bearsMarker = (row, binding) => row?.prompt?.includes(marker(binding.token)) === true
 const originalTarget = (row, binding) => sessionOf(row) === binding.target || row?.involvedSessionIds?.includes(binding.target) === true
@@ -123,7 +146,8 @@ export function createRoomScheduleRegistry(rt, service) {
     if (!host() || !room || bindings()[roomId]?.restorePaused || !sessionId || rt.sessionOfRoom(room) !== sessionId || !room.members.includes(room.admin)
       || !rt.botOf(room.admin) || rt.botOf(room.admin).private === true || sessionOf(row) !== sessionId || row.status !== 'active'
       || row.kind !== 'every' || row.everySeconds !== ROOM_POLL_SECONDS || row.title !== titleOf(roomId)) return
-    return { roomId, adminId:room.admin, scheduleId:id, sessionId, prompt:row.prompt, instructions:row.prompt.replace(marker(bindings()[roomId].token), '').trim() }
+    const instructions = reviewInstructions(row.prompt, bindings()[roomId].token, rt.hasPlaneBoardAssociation?.(roomId) === true)
+    return { roomId, adminId:room.admin, scheduleId:id, sessionId, prompt:row.prompt, instructions }
   }
 
   async function pass() {

@@ -16,7 +16,7 @@ import { currentGoalBoardTaskId } from './legacy-goal.js'
 import { completedInspection, inspectionMessageHash, inspectionSourceMatches } from './inspection-terminal.mjs'
 import { syncDirectory } from './directory-sync.mjs'
 import { scheduleChangeId } from './room-schedule-delivery.js'
-import { ROOM_POLL_SECONDS } from './room-schedule-registry.mjs'
+import { planeBoardReviewGuidance, ROOM_POLL_SECONDS } from './room-schedule-registry.mjs'
 import { chineseRolePrompt } from './prompt-language.mjs'
 import { goalDutiesZh as zhDuty } from './goal-prompt-zh.mjs'
 
@@ -1205,7 +1205,10 @@ export function install(rt) {
       block += '\n' + (zh ? '以下是本群计划要求，仅执行本次检查权限允许的操作：' : 'Room schedule instructions apply only within this review’s permissions:') + '\n' + goal.reviewAttempt.scheduledPrompt
     }
     if (goal.status !== 'drafting') block += zh ? '\n' + zhDuty.scope : '\nApply each saved goal rule only to its stated scope. Honor the latest explicit user instruction and any still-valid approval for the same action, object, environment and conditions; do not ask for the same approval again. Do not extend a lock rule beyond the operations it actually covers: evidence from a different scope can be reported for its own scope but is not a substitute for the required gate evidence. If the applicable authorization or rule scope cannot be verified, pause only the affected action and continue independent authorized work. Tell the goal owner when saved rules need a scoped update.'
-    if (activeCheck && !restrictedCheck) block += zh ? '\n' + zhDuty.registration : '\nEvery next action in this reply must name its owner with an exact plain-text @Name on its own line — including an evidence request, a test re-run, a decision, or registering a card. If a task is not registered on board_task yet, register it in the same turn before @-calling the owner to start, or @-call the responsible person strictly to supply missing registration fields/read-only checks (never start unregistered implementation). An arrangement whose owner is not @-called does not count as driving the work.'
+    if (activeCheck && !restrictedCheck) {
+      if (rt.hasPlaneBoardAssociation?.(room.id)) block += `\n${planeBoardReviewGuidance(zh)}`
+      else block += zh ? '\n' + zhDuty.registration : '\nEvery next action in this reply must name its owner with an exact plain-text @Name on its own line — including an evidence request, a test re-run, a decision, or registering a card. If a task is not registered on board_task yet, register it in the same turn before @-calling the owner to start, or @-call the responsible person strictly to supply missing registration fields/read-only checks (never start unregistered implementation). An arrangement whose owner is not @-called does not count as driving the work.'
+    }
     if (activeCheck && !restrictedCheck) block += zh ? `\n${zhDuty.nudge}\n${zhDuty.reviewRecord}` : `\n${NUDGE_LINE}\nFor each current unfinished task you actually checked, call group_goal review-check with its task ID and exact review fingerprint from show plus the requested structured fields and evidence. Unknown or unverified facts must be marked unknown and review_complete false; only set review_complete true when the required check is actually finished. The runtime records your assertion and will continue missing or changed tasks in another turn; it does not verify the truth of your evidence.`
     if (isAdmin && resume && goal.status === 'active') block += `\n${zh ? zhDuty.resume : RESUME_LINE}`
     return zh ? `${block}\n更新时使用 ${goalBinding(room)}，绑定变化后重新读取。` : `${block}\nCurrent goal binding: ${goalBinding(room)}. Use these fields for changes; read the goal again when they change.`

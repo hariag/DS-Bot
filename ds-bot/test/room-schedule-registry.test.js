@@ -73,6 +73,29 @@ test('native room schedules follow the actual room, preserve independent timing 
   delete rt.state.rooms.dev;await mgr.reconcile();assert.equal(rows.has(dev.id),false);assert.equal(rows.size,1)
 })
 
+test('a Plane room schedule changes delivered instructions without changing the native prompt or its custom suffix', async t => {
+  const { rt, rows, start } = setup({ ui: room })
+  rt.hasPlaneBoardAssociation = roomId => roomId === room.id
+  const registry = start()
+  t.after(() => rt.close())
+  await registry.reconcile()
+  const [row] = rows.values()
+  const custom = '统一本周证据包命名，保留回读链接。'
+  const savedPrompt = row.prompt + '\n\n' + custom
+  row.prompt = savedPrompt
+  await registry.reconcile()
+
+  const { prompt, instructions } = registry.lookup(row.id, 'ui-part')
+  assert.equal(prompt, savedPrompt)
+  assert.equal(row.prompt, savedPrompt)
+  assert.match(instructions, /board_task 仅支持 list\/show/u)
+  assert.match(instructions, /授权范围内[^。]*准备/u)
+  assert.match(instructions, /用户在群看板确认/u)
+  assert.match(instructions, /待确认的具体操作/u)
+  assert.doesNotMatch(instructions, /board_task (?:register|operation)|DS-Bot room timer/u)
+  assert.ok(instructions.endsWith(custom))
+})
+
 test('recover a lost create response on restart, leaving unrelated matching titles alone',async t=>{
   const {rt,rows,host,start}=setup({ui:room},{loseCreateResponse:true})
   const first=start()
