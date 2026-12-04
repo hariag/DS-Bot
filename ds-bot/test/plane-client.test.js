@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { test } from 'node:test'
-import { act, createElement as h } from 'react'
+import { act, createElement as h, useState } from 'react'
 import { planeAddress, PlaneSettingsPage } from '../src/client/plane-settings.js'
 import { PlaneSessionPicker } from '../src/client/plane-session.js'
 import { TaskBoard } from '../src/client/task-board.js'
@@ -209,6 +209,32 @@ test('unresolved group board source never opens the local board', async (t) => {
   assert.deepEqual(view.requests.map(request => request.endpoint), ['plane-board-source'])
   assert.match(document.body.textContent, /Plane source unavailable/u)
   assert.equal(window.localStorage.length, 0)
+})
+
+test('a pending group board leaves the rest of the app available and cancels on close', async (t) => {
+  let pendingSignal
+  let backgroundClicks = 0
+  const view = await fixture(t, (request, signal) => {
+    assert.equal(request.endpoint, 'plane-board-source')
+    pendingSignal = signal
+    return new Promise(() => {})
+  })
+  function Workspace() {
+    const [open, setOpen] = useState(true)
+    return h('div', null,
+      h('button', { type: 'button', onClick: () => backgroundClicks++ }, 'Open another conversation'),
+      open ? h(TaskBoard, { scope: { kind: 'room', id: 'slow-group' }, title: 'Group', close: () => setOpen(false) }) : null)
+  }
+  await view.render(h(Workspace))
+  const dialog = document.querySelector('[role=dialog]')
+  assert.match(dialog.textContent, /Loading/u)
+  assert.equal(dialog.hasAttribute('aria-modal'), false)
+  assert.notEqual(document.getElementById('root').inert, true)
+  await view.clickText('Open another conversation')
+  assert.equal(backgroundClicks, 1)
+  await view.click('[role=dialog] button[aria-label="Close"]')
+  assert.equal(document.querySelector('[role=dialog]'), null)
+  assert.equal(pendingSignal.aborted, true)
 })
 
 test('Plane board restores the same cancelled work item and assigns it to a later release', async (t) => {

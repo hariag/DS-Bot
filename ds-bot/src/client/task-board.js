@@ -615,7 +615,8 @@ function PeriodicReviewRecovery({ scope, goal, resolveReview, refreshGoal, curre
   const attemptKey = JSON.stringify([scopeId, goalId, attemptId])
   const previousAttempt = useRef(attemptKey)
   if (previousAttempt.current !== attemptKey) { previousAttempt.current = attemptKey; generation.current += 1 }
-  useEffect(() => { scopeGeneration.current += 1; setNotice(''); return () => { scopeGeneration.current += 1; generation.current += 1 } }, [scopeId])
+  // An initially open details element can request its first refresh before passive effects run.
+  useLayoutEffect(() => { scopeGeneration.current += 1; setNotice(''); return () => { scopeGeneration.current += 1; generation.current += 1 } }, [scopeId])
   if (!scopeId || (!attempt && !notice && !error)) return null
   if (attempt?.terminalFailure) {
     return h('details', { className: 'bt-recovery-panel bt-periodic-review', open: initiallyOpen || undefined },

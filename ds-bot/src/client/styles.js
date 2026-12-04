@@ -1281,6 +1281,8 @@ body[data-ds-dark-theme] .bt-menu{background:color-mix(in srgb,var(--bt-card) 96
 .bt-plane-session{pointer-events:auto;-webkit-app-region:no-drag;min-width:0}
 .bt-head>.bt-plane-session{margin-inline-start:4px}
 .bt-plane-session>.bt-sel{min-width:0;max-width:110px}
+.bt-ui-dialog-mask.bt-plane-board-status-mask{background:transparent;pointer-events:none}
+.bt-plane-board-status-mask>.bt-ui-dialog{pointer-events:auto}
 .bt-plane-board-content{min-height:0;overflow:auto;padding:12px 16px 16px}
 .bt-head-search svg{width:16px;height:16px}
 .bt-gs-body{position:relative;flex:1;min-height:220px;max-height:min(420px,54vh);overflow-y:auto;padding:6px 8px;box-sizing:border-box}

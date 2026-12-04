@@ -6,7 +6,9 @@ const WINDOWS_ACL_CHECK = [
   "$ErrorActionPreference = 'Stop'",
   '$path = $env:DSBOT_PRIVATE_PATH',
   "if ([string]::IsNullOrWhiteSpace($path)) { exit 10 }",
-  '$acl = Get-Acl -LiteralPath $path -ErrorAction Stop',
+  // The desktop may inherit a PowerShell 7 module path while this checker runs Windows PowerShell.
+  "Import-Module ([IO.Path]::Combine($PSHOME, 'Modules', 'Microsoft.PowerShell.Security', 'Microsoft.PowerShell.Security.psd1'))",
+  '$acl = Microsoft.PowerShell.Security\\Get-Acl -LiteralPath $path -ErrorAction Stop',
   '$identity = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value',
   '$owner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value',
   'if ($owner -ne $identity) { exit 11 }',

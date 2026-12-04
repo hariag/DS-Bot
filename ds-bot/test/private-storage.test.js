@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { closeSync, mkdtempSync, openSync, rmSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { closeSync, mkdirSync, mkdtempSync, openSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { isPrivateDirectory, isPrivateFile, isPrivatePath } from '../src/host/private-storage.mjs'
@@ -66,4 +67,26 @@ test('Windows private ACL checks accept an isolated temp directory and reject sh
     throw error
   }
   assert.equal(isPrivateDirectory(root), false)
+})
+
+test('Windows ACL checks use the native Security module with an incompatible module path', t => {
+  if (process.platform !== 'win32') return t.skip('This test inspects Windows ACLs')
+  const root = privateTempDir(join(tmpdir(), 'ds-bot-private-module-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const moduleName = 'Microsoft.PowerShell.Security'
+  const conflictingModule = join(root, moduleName)
+  mkdirSync(conflictingModule)
+  writeFileSync(join(conflictingModule, `${moduleName}.psd1`), "@{ ModuleVersion='99.0'; PowerShellVersion='99.0'; RootModule='Security.psm1'; FunctionsToExport=@('Get-Acl'); CmdletsToExport=@(); AliasesToExport=@(); VariablesToExport=@() }")
+  writeFileSync(join(conflictingModule, 'Security.psm1'), "function Get-Acl { throw 'Incompatible Security module loaded' }")
+  const windowsModules = join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'Modules')
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => key.toLowerCase() !== 'psmodulepath'))
+  env.PSModulePath = `${root};${windowsModules}`
+  env.DSBOT_TEST_PRIVATE_PATH = root
+  const storageModule = new URL('../src/host/private-storage.mjs', import.meta.url).href
+  const result = spawnSync(process.execPath, ['--input-type=module', '--eval', `
+    import { isPrivateDirectory } from ${JSON.stringify(storageModule)}
+    if (!isPrivateDirectory(process.env.DSBOT_TEST_PRIVATE_PATH)) process.exitCode = 1
+  `], { encoding: 'utf8', env, timeout: 15_000, windowsHide: true })
+  assert.ifError(result.error)
+  assert.equal(result.status, 0, result.stderr)
 })
