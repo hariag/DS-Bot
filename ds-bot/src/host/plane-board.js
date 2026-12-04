@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { createPlaneBoardClient } from './plane-board-client.js'
+import { createPlaneBoardClient, PlaneBoardError } from './plane-board-client.js'
 
 const source = 'ds-bot-board'
 const revision = values => createHash('sha256').update(JSON.stringify(values)).digest('hex').slice(0, 24)
@@ -11,8 +11,11 @@ const asHtml = value => `<p>${escapeHtml(value).replaceAll('\n', '<br>')}</p>`
 const plainText = value => value.replace(/<br\s*\/?\s*>|<\/p>/gi, '\n').replace(/<[^>]*>/g, '')
   .replace(/&(nbsp|amp|lt|gt|quot|#39);/gi, (_, code) => ({ nbsp: ' ', amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'" })[code.toLowerCase()]).trim()
 const stateId = item => typeof item.state === 'string' ? item.state : item.state_id ?? item.state?.id
+const cycleId = item => item.cycle_id ?? (typeof item.cycle === 'string' ? item.cycle : item.cycle?.id)
 const keyOf = binding => JSON.stringify([binding.baseUrl, binding.workspace, binding.id])
 const recordId = value => typeof value === 'string' && /^[a-z\d][a-z\d_-]{0,127}$/i.test(value)
+const datePattern = /^\d{4}-\d{2}-\d{2}$/u
+const count = value => Number.isSafeInteger(value) && value >= 0
 
 function boardError(message, code = 'bot/invalid') {
   return Object.assign(new Error(message), { code })
@@ -30,6 +33,46 @@ function ids(value = []) {
   return [...new Set(value)]
 }
 
+function civilDate(value) {
+  if (typeof value !== 'string' || !datePattern.test(value) || value.startsWith('0000-')) return null
+  const date = new Date(`${value}T00:00:00Z`)
+  return Number.isFinite(date.getTime()) && date.toISOString().startsWith(value) ? value : null
+}
+
+function readDate(value, dateFormat) {
+  const day = civilDate(typeof value === 'string' ? value.slice(0, 10) : value)
+  if (day === null || value.length === 10 || dateFormat === undefined) return day
+  const timestamp = Date.parse(value)
+  if (!Number.isFinite(timestamp)) return day
+  const parts = Object.fromEntries(dateFormat.formatToParts(timestamp).map(({ type, value: part }) => [type, part]))
+  return `${parts.year.padStart(4, '0')}-${parts.month}-${parts.day}`
+}
+
+function dateField(value, name) {
+  if (value === null || value === '') return null
+  const day = civilDate(value)
+  if (day === null) throw boardError(`Enter a valid ${name} (YYYY-MM-DD).`)
+  return day
+}
+
+function dateFields(fields, body, current, { endField, endKey, paired = false }) {
+  if (body.startDate === undefined && body[endField] === undefined) return
+  const start = body.startDate === undefined ? current?.startDate ?? null : dateField(body.startDate, 'start date')
+  const endName = paired ? 'end date' : 'target date'
+  const end = body[endField] === undefined ? current?.[endField] ?? null : dateField(body[endField], endName)
+  if (paired && (start === null) !== (end === null)) throw boardError('Enter both cycle dates or leave both blank for a draft.')
+  if (start !== null && end !== null && start > end) throw boardError(`The start date must be on or before the ${endName}.`)
+  if (paired) {
+    if (current?.startDate === start && current[endField] === end) return
+    // Plane normalizes dated cycles to project-local boundaries when both dates are supplied.
+    fields.start_date = start === null ? null : `${start}T00:00:00Z`
+    fields[endKey] = end === null ? null : `${end}T00:00:00Z`
+    return
+  }
+  if (body.startDate !== undefined) fields.start_date = start
+  if (body[endField] !== undefined) fields[endKey] = end
+}
+
 function projectsUrl(project) {
   const root = project.baseUrl === 'https://api.plane.so' ? 'https://app.plane.so' : project.baseUrl
   return `${root}/${encodeURIComponent(project.workspace)}/projects/${encodeURIComponent(project.id)}`
@@ -40,7 +83,8 @@ function publicProject(binding) {
 }
 
 function taskRevision(item, dependencies) {
-  return revision([item.id, item.updated_at, item.name, item.description_html ?? item.description, stateId(item), item.priority, [...dependencies].sort()])
+  return revision([item.id, item.updated_at, item.name, item.description_html ?? item.description, stateId(item), item.priority,
+    item.start_date, item.target_date, cycleId(item), [...dependencies].sort()])
 }
 
 function taskView(item, states, project, dependencies) {
@@ -50,8 +94,24 @@ function taskView(item, states, project, dependencies) {
     id: item.id, identifier: item.identifier ?? (item.sequence_id == null ? item.id : `${project.identifier}-${item.sequence_id}`),
     title: item.name, description: typeof description === 'string' ? description : '',
     stateId: state, statusGroup: states.get(state)?.group ?? 'unknown', priority: item.priority ?? 'none',
+    startDate: readDate(item.start_date), targetDate: readDate(item.target_date),
+    ...(recordId(cycleId(item)) ? { cycleId: cycleId(item) } : {}),
     ...(dependencies === undefined ? {} : { revision: taskRevision(item, dependencies), dependencies }),
     url: `${project.url}/issues/${encodeURIComponent(item.id)}`,
+  }
+}
+
+function cycleView(cycle, project, dateFormat, members) {
+  const taskIds = members?.map(item => item.id).sort()
+  return {
+    id: cycle.id, name: cycle.name, description: typeof cycle.description === 'string' ? cycle.description : '',
+    startDate: readDate(cycle.start_date, dateFormat), endDate: readDate(cycle.end_date, dateFormat),
+    url: `${project.url}/cycles/${encodeURIComponent(cycle.id)}`,
+    ...(count(cycle.total_issues) ? { totalItems: cycle.total_issues } : {}),
+    ...(count(cycle.completed_issues) ? { completedItems: cycle.completed_issues } : {}),
+    ...(taskIds === undefined ? {} : {
+      revision: revision([cycle.id, cycle.updated_at, cycle.name, cycle.description, cycle.start_date, cycle.end_date, taskIds]), taskIds,
+    }),
   }
 }
 
@@ -117,6 +177,35 @@ export function install(rt, { createClient = createPlaneBoardClient } = {}) {
     return binding
   }
 
+  async function listCycles(api, options) {
+    try { return await api.listCycles(undefined, options) } catch (error) {
+      if (error?.status !== 404 && error?.status !== 405) throw error
+      throw new PlaneBoardError('feature-unavailable', 'Cycles are unavailable for this Plane project.')
+    }
+  }
+
+  async function cycleDateFormat(api, options) {
+    let project
+    try { project = await api.getProject(options) } catch (error) {
+      if (error?.status !== 404 && error?.status !== 405) throw error
+    }
+    if (project?.cycle_view === false) throw new PlaneBoardError('feature-unavailable', 'Cycles are disabled for this Plane project.')
+    if (typeof project?.timezone !== 'string' || project.timezone.length === 0) return undefined
+    try {
+      return new Intl.DateTimeFormat('en-US', { timeZone: project.timezone, year: 'numeric', month: '2-digit', day: '2-digit' })
+    } catch (error) {
+      if (!(error instanceof RangeError)) throw error
+    }
+  }
+
+  async function readCycle(api, binding, id, options) {
+    const cycle = await api.getCycle(id, options)
+    if (binding.legacy && !(await listCycles(api, options)).some(record => record.id === id)) {
+      throw boardError('This cycle is unavailable in the bound Plane project.', 'bot/not-found')
+    }
+    return cycle
+  }
+
   async function view(binding, signal, summary = false) {
     const api = clients(binding)
     const project = publicProject(binding)
@@ -141,7 +230,7 @@ export function install(rt, { createClient = createPlaneBoardClient } = {}) {
   }
 
   async function detail(binding, { type, id }, signal) {
-    if (!recordId(id) || (type !== 'tasks' && type !== 'releases')) throw boardError('Choose a valid Plane record.')
+    if (!recordId(id) || !['tasks', 'releases', 'cycles'].includes(type)) throw boardError('Choose a valid Plane record.')
     const api = clients(binding)
     const project = publicProject(binding)
     const options = { signal }
@@ -151,6 +240,10 @@ export function install(rt, { createClient = createPlaneBoardClient } = {}) {
       if (!projectItemIds.has(id)) throw boardError('This work item is unavailable in the bound Plane project.', 'bot/not-found')
       const dependencies = await dependenciesOf(api, id, { ...options, projectItemIds })
       return taskView(item, new Map(states.map(state => [state.id, state])), project, dependencies)
+    }
+    if (type === 'cycles') {
+      const [cycle, dateFormat] = await Promise.all([readCycle(api, binding, id, options), cycleDateFormat(api, options)])
+      return cycleView(cycle, project, dateFormat, await api.listCycleWorkItems(id, options))
     }
     const module = await api.getModule(id, options)
     if (binding.legacy && !(await api.listModules(undefined, options)).some(record => record.id === id)) {
@@ -169,6 +262,9 @@ export function install(rt, { createClient = createPlaneBoardClient } = {}) {
       const fields = {}
       if (body.title !== undefined || item === undefined) fields.name = textField(body.title, 'work item title', 255)
       if (body.description !== undefined) fields.description_html = asHtml(textField(body.description, 'work item description', 16000, true))
+      dateFields(fields, body, item === undefined ? undefined : {
+        startDate: readDate(item.start_date), targetDate: readDate(item.target_date),
+      }, { endField: 'targetDate', endKey: 'target_date' })
       if (body.priority !== undefined) {
         if (!priorities.has(body.priority)) throw boardError('Choose a valid Plane priority.')
         fields.priority = body.priority
@@ -220,6 +316,59 @@ export function install(rt, { createClient = createPlaneBoardClient } = {}) {
       return taskView(item, states, project, dependencies)
     }
 
+    async function modifyCycle() {
+      const dateFormat = await cycleDateFormat(api)
+      const create = body.type === 'cycle-create'
+      const fields = {}
+      if (create || body.name !== undefined) fields.name = textField(body.name, 'cycle name', 255)
+      if (body.description !== undefined) fields.description = textField(body.description, 'cycle description', 16000, true)
+      const dateOptions = { endField: 'endDate', endKey: 'end_date', paired: true }
+      if (create) {
+        dateFields(fields, body, undefined, dateOptions)
+        let cycle = await api.findCycleByExternalId(source, operationId)
+        if (cycle === undefined) {
+          try {
+            cycle = await update(api.createCycle, { ...fields, external_source: source, external_id: operationId })
+            return cycleView(cycle, project, dateFormat, [])
+          } catch (error) {
+            if (error?.status !== 409 && error?.uncertain !== true) throw error
+            cycle = await api.findCycleByExternalId(source, operationId)
+            if (cycle === undefined) throw error
+          }
+        }
+        return cycleView(cycle, project, dateFormat, await api.listCycleWorkItems(cycle.id))
+      }
+
+      const id = body.cycleId
+      if (!recordId(id)) throw boardError('Choose a valid Plane cycle.')
+      const cycle = await readCycle(api, binding, id)
+      const members = await api.listCycleWorkItems(id)
+      const current = cycleView(cycle, project, dateFormat, members)
+      checkRevision(body.expectedRevision, current.revision)
+      if (body.type === 'cycle-update') {
+        dateFields(fields, body, current, dateOptions)
+        if (Object.keys(fields).length === 0) return current
+        const saved = await update(api.updateCycle, id, fields)
+        return cycleView(saved, project, dateFormat, members)
+      }
+
+      const add = ids(body.add)
+      const remove = ids(body.remove)
+      if (remove.some(itemId => add.includes(itemId))) throw boardError('A work item cannot be both added and removed.')
+      const present = new Set(current.taskIds)
+      const attach = add.filter(itemId => !present.has(itemId))
+      const detach = remove.filter(itemId => present.has(itemId))
+      if (attach.length === 0 && detach.length === 0) return current
+      const projectItemIds = new Set((await api.listWorkItems()).map(item => item.id))
+      if ([...attach, ...detach].some(itemId => !projectItemIds.has(itemId))) {
+        throw boardError('Choose valid work items from this project.')
+      }
+      if (attach.length > 0) await update(api.addCycleWorkItems, id, attach)
+      for (const itemId of detach) await update(api.removeCycleWorkItem, id, itemId)
+      const [saved, savedMembers] = await Promise.all([api.getCycle(id), api.listCycleWorkItems(id)])
+      return cycleView(saved, project, dateFormat, savedMembers)
+    }
+
     async function addMembers(module, add) {
       if (add.length === 0) return
       try { await update(api.addModuleWorkItems, module.id, add) } catch (error) {
@@ -248,6 +397,7 @@ export function install(rt, { createClient = createPlaneBoardClient } = {}) {
     }
 
     if (body.type === 'task-create' || body.type === 'task-update') return modifyTask()
+    if (['cycle-create', 'cycle-update', 'cycle-members'].includes(body.type)) return modifyCycle()
     if (body.type === 'release-create') {
       const name = textField(body.name, 'release name', 255)
       const description = textField(body.description ?? '', 'release description', 16000, true)
@@ -299,9 +449,16 @@ export function install(rt, { createClient = createPlaneBoardClient } = {}) {
     }
     const binding = requireBinding(scope, body.expectedProjectId)
     if (endpoint === 'plane-board-view') return view(binding, signal, body.summary === true)
-    if (endpoint === 'plane-board-detail') {
+    if (endpoint === 'plane-board-detail' || endpoint === 'plane-board-cycles') {
       if (body.expectedProjectId !== binding.id) throw boardError('Reopen the Plane board to read this record.', 'bot/refused')
-      const result = await detail(binding, body, signal)
+      let result
+      if (endpoint === 'plane-board-cycles') {
+        const api = clients(binding)
+        const options = { signal }
+        const [cycles, dateFormat] = await Promise.all([listCycles(api, options), cycleDateFormat(api, options)])
+        const project = publicProject(binding)
+        result = { cycles: cycles.map(cycle => cycleView(cycle, project, dateFormat)) }
+      } else result = await detail(binding, body, signal)
       requireBinding(scope, binding.id, keyOf(binding))
       return result
     }

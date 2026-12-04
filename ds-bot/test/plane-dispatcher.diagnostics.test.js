@@ -138,26 +138,43 @@ test('shows why a selected live follow-up could not be posted', async t => {
   assert.deepEqual(entry.nudgeAttempts, [{ id: 'PROJ-1', outcome: 'room-not-found' }])
 })
 
-test('reports visible follow-up receipts without claiming the owner started a turn', async t => {
+test('invites only the Plane work item owner for a progress reply without re-dispatching the card', async t => {
   const owner = { id: 'owner' }
   const sender = { id: 'sender' }
-  const room = { id: 'room', name: 'VoiceInsight 项目组' }
+  const room = { id: 'room', name: 'VoiceInsight 项目组', members: [sender.id, owner.id, 'another-bot'] }
+  let posted = 0
+  let busy = true
   const f = setup(t, {
     mode: 'live',
     items: [makeItem(1, 'started', { updated_at: new Date(0).toISOString() })],
     runtime: {
       state: { rooms: { room } },
       findBot: name => name === 'Engineering Bot' ? owner : sender,
-      postToRoom: async (targetRoom, author, _text, options) => {
+      roomBusyForPatrol: (targetRoom, _message, _session, blocked) => {
+        assert.equal(targetRoom, room)
+        if (busy) blocked('approval')
+        return busy
+      },
+      postToRoom: async (targetRoom, author, text, options) => {
+        posted++
         assert.equal(targetRoom, room)
         assert.equal(author, sender)
-        assert.deepEqual(options, { quiet: true })
-        return { seq: 8 }
+        assert.match(text, /PROJ-1.*不要重开工作/u)
+        assert.deepEqual(options, { route: { kind: 'invite', to: [owner.id], reason: 'plane_followup' } })
       },
     },
   })
   await f.tick()
-  assert.deepEqual(f.log()[0].nudgeAttempts, [{ id: 'PROJ-1', route: 'visible', outcome: 'posted', seq: 8 }])
+  busy = false
+  await f.tick()
+  await f.tick()
+  const [deferred, sent, cooling] = f.log()
+  assert.deepEqual(deferred.nudgeAttempts, [{ id: 'PROJ-1', outcome: 'room-busy', busyReason: 'approval' }])
+  assert.deepEqual(sent.ready, [])
+  assert.equal(sent.nudged, undefined, 'a cold room without a sequence does not prove the owner ran')
+  assert.deepEqual(sent.nudgeAttempts, [{ id: 'PROJ-1', route: 'invite', botId: owner.id, outcome: 'post-unconfirmed' }])
+  assert.equal(cooling.followupChecks[0].outcome, 'cooldown')
+  assert.equal(posted, 1)
 })
 
 test('a follow-up never posts into a group whose selected project is different', async t => {
@@ -179,5 +196,5 @@ test('a follow-up never posts into a group whose selected project is different',
 
   selected = 'project'
   await f.tick()
-  assert.deepEqual(f.log()[1].nudgeAttempts, [{ id: 'PROJ-1', route: 'visible', outcome: 'posted', seq: 8 }])
+  assert.deepEqual(f.log()[1].nudgeAttempts, [{ id: 'PROJ-1', route: 'invite', botId: owner.id, outcome: 'posted', seq: 8 }])
 })

@@ -1,9 +1,10 @@
-import { createElement as h, useCallback, useEffect, useRef, useState } from 'react'
+import { createElement as h, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { call } from './api.js'
 import { noteClientError } from './diagnostics.js'
 import { hostText, t } from './i18n.js'
+import { PlaneWorkItems } from './plane-board-layouts.js'
 import { subscribePlaneProjects } from './plane-session.js'
-import { EmptyState, SearchInput, Segmented, SelectMenu, SettingRow, SettingSection, StatusAlert } from './ui/controls.js'
+import { Choice, EmptyState, SearchInput, SelectMenu, SettingRow, SettingSection, StatusAlert } from './ui/controls.js'
 import { Dialog } from './ui/dialog.js'
 
 const LOAD_TIMEOUT_MS = 15_000
@@ -11,6 +12,9 @@ const REFRESH_MS = 30_000
 const LOCAL_SOURCE = Object.freeze({ kind: 'local' })
 const PRIORITIES = [['none', 'None'], ['urgent', 'Urgent'], ['high', 'High'], ['medium', 'Medium'], ['low', 'Low']]
 const RELEASE_STATES = [['backlog', 'Backlog'], ['planned', 'Planned'], ['in-progress', 'In progress'], ['paused', 'Paused'], ['completed', 'Completed'], ['cancelled', 'Cancelled']]
+const VIEWS = [['tasks', 'Work items'], ['cycles', 'Cycles'], ['releases', 'Releases']]
+const LAYOUTS = [['list', 'List'], ['board', 'Board'], ['calendar', 'Calendar'], ['table', 'Table'], ['timeline', 'Timeline']]
+const NEW_LABELS = { tasks: 'New work item', cycles: 'New cycle', releases: 'New release' }
 const option = (value, label) => ({ value, label })
 const choices = pairs => pairs.map(([key, label]) => option(key, t(label)))
 const releaseLabel = status => t(RELEASE_STATES.find(([key]) => key === status)?.[1] ?? 'Unknown')
@@ -77,9 +81,10 @@ function PlaneLink({ href }) {
   return url ? h('a', { className: 'bt-soft bt-soft-sm', href: url, target: '_blank', rel: 'noopener noreferrer' }, t('Open in Plane')) : null
 }
 
-function TextField({ label, value, onChange, disabled, multiline = false, required = false }) {
-  return h(SettingRow, { label, asLabel: true, stack: true }, h(multiline ? 'textarea' : 'input', {
-    className: multiline ? 'bt-bs-input bt-bs-area' : 'bt-bs-input',
+function TextField({ label, value, onChange, disabled, multiline = false, required = false, type = 'text', min }) {
+  return h(SettingRow, { label, asLabel: true, stack: true, className: 'bt-plane-board-field' }, h(multiline ? 'textarea' : 'input', {
+    className: multiline ? 'bt-input bt-plane-board-area' : 'bt-input',
+    ...(!multiline ? { type, min } : {}),
     value, disabled, required,
     onChange: event => onChange(event.target.value),
   }))
@@ -91,14 +96,23 @@ function TaskEditor({ item, states, tasks, busy, canWrite, save }) {
   const [description, setDescription] = useState(item?.description ?? '')
   const [stateId, setState] = useState(item?.stateId ?? '')
   const [priority, setPriority] = useState(item?.priority ?? 'none')
+  const [startDate, setStartDate] = useState(item?.startDate ?? '')
+  const [targetDate, setTargetDate] = useState(item?.targetDate ?? '')
   const [dependencies, setDependencies] = useState(item?.dependencies ?? [])
   const disabled = !canWrite || busy
+  const dateInvalid = Boolean(startDate && targetDate && targetDate < startDate)
   const submit = event => {
     event.preventDefault()
-    if (disabled || title.trim() === '') return
+    if (disabled || dateInvalid || title.trim() === '') return
     const previous = initial?.dependencies ?? []
     const changedDependencies = previous.length !== dependencies.length || dependencies.some(id => !previous.includes(id))
-    const fields = { title: title.trim(), description, priority, ...(stateId ? { stateId } : {}), ...(changedDependencies ? { dependencies } : {}) }
+    const fields = {
+      title: title.trim(), description, priority,
+      ...(stateId ? { stateId } : {}),
+      ...(changedDependencies ? { dependencies } : {}),
+      ...(startDate !== (initial?.startDate ?? '') ? { startDate: startDate || null } : {}),
+      ...(targetDate !== (initial?.targetDate ?? '') ? { targetDate: targetDate || null } : {}),
+    }
     if (initial) void save({ type: 'task-update', taskId: initial.id, expectedRevision: initial.revision, ...fields })
     else void save({ type: 'task-create', ...fields })
   }
@@ -108,10 +122,12 @@ function TaskEditor({ item, states, tasks, busy, canWrite, save }) {
       h(TextField, { label: t('Description'), value: description, onChange: setDescription, disabled, multiline: true }),
       h(SettingRow, { label: t('Status') }, h(SelectMenu, { 'aria-label': t('Status'), value: stateId, disabled, onChange: setState,
         options: [...(!stateId ? [option('', t('Default'))] : []), ...states.map(state => option(state.id, state.name))] })),
-      h(SettingRow, { label: t('Priority') }, h(SelectMenu, { 'aria-label': t('Priority'), value: priority, disabled, onChange: setPriority, options: choices(PRIORITIES) }))),
+      h(SettingRow, { label: t('Priority') }, h(SelectMenu, { 'aria-label': t('Priority'), value: priority, disabled, onChange: setPriority, options: choices(PRIORITIES) })),
+      h(TextField, { label: t('Start date'), type: 'date', value: startDate, onChange: setStartDate, disabled }),
+      h(TextField, { label: t('Target date'), type: 'date', value: targetDate, onChange: setTargetDate, disabled, min: startDate || undefined })),
     h(SettingSection, { title: t('Dependencies') },
       h(WorkItemChecks, { tasks: tasks.filter(task => task.id !== initial?.id && (canWrite || dependencies.includes(task.id))), selected: dependencies, setSelected: setDependencies, disabled }),
-      canWrite ? h(SettingRow, { label: null }, h('button', { type: 'submit', className: 'bt-send bt-soft-sm', disabled: disabled || title.trim() === '' }, t('Save'))) : null))
+      canWrite ? h(SettingRow, { label: null }, h('button', { type: 'submit', className: 'bt-send bt-soft-sm', disabled: disabled || dateInvalid || title.trim() === '' }, t('Save'))) : null))
 }
 
 function WorkItemChecks({ tasks, selected, setSelected, disabled }) {
@@ -153,13 +169,57 @@ function ReleaseEditor({ item, tasks, busy, canWrite, save }) {
       canWrite && !initial ? h(SettingRow, { label: null }, h('button', { type: 'submit', className: 'bt-send bt-soft-sm', disabled: disabled || name.trim() === '' }, t('Create release'))) : null))
 }
 
-function BoardRows({ rows, view, states, open }) {
-  const stateNames = new Map(states.map(state => [state.id, state.name]))
+function CycleEditor({ item, tasks, busy, canWrite, save }) {
+  const [name, setName] = useState(item?.name ?? '')
+  const [description, setDescription] = useState(item?.description ?? '')
+  const [startDate, setStartDate] = useState(item?.startDate ?? '')
+  const [endDate, setEndDate] = useState(item?.endDate ?? '')
+  const [selected, setSelected] = useState(item?.taskIds ?? [])
+  const disabled = !canWrite || busy
+  const paired = Boolean(startDate) === Boolean(endDate)
+  const dateInvalid = !paired || endDate < startDate
+  const existing = item?.taskIds ?? []
+  const add = selected.filter(id => !existing.includes(id))
+  const remove = existing.filter(id => !selected.includes(id))
+  const submit = event => {
+    event.preventDefault()
+    if (disabled || dateInvalid || name.trim() === '') return
+    const fields = { name: name.trim(), description }
+    if (startDate !== (item?.startDate ?? '') || endDate !== (item?.endDate ?? '')) {
+      Object.assign(fields, { startDate: startDate || null, endDate: endDate || null })
+    }
+    if (item) void save({ type: 'cycle-update', cycleId: item.id, expectedRevision: item.revision, ...fields })
+    else void save({ type: 'cycle-create', ...fields })
+  }
+  return h('div', null,
+    h('form', { onSubmit: submit },
+      h(SettingSection, { title: item ? t('Cycle') : t('New cycle'), action: item ? h(PlaneLink, { href: item.url }) : null },
+        h(TextField, { label: t('Name'), value: name, onChange: setName, disabled, required: true }),
+        h(TextField, { label: t('Description'), value: description, onChange: setDescription, disabled, multiline: true }),
+        h(TextField, { label: t('Start date'), type: 'date', value: startDate, onChange: setStartDate, disabled }),
+        h(TextField, { label: t('End date'), type: 'date', value: endDate, onChange: setEndDate, disabled, min: startDate || undefined }),
+        canWrite ? h(SettingRow, { label: t('Set both dates or leave both empty.') }, h('button', {
+          type: 'submit', className: 'bt-send bt-soft-sm', disabled: disabled || dateInvalid || name.trim() === '',
+        }, t(item ? 'Save' : 'Create cycle'))) : null)),
+    item ? h(SettingSection, { title: t('Work items') },
+      canWrite ? h(SettingRow, { label: t('A work item can belong to one cycle at a time.') }) : null,
+      h(WorkItemChecks, { tasks: tasks.filter(task => canWrite || selected.includes(task.id)), selected, setSelected, disabled }),
+      canWrite ? h(SettingRow, { label: null }, h('button', {
+        type: 'button', className: 'bt-send bt-soft-sm', disabled: disabled || add.length + remove.length === 0,
+        onClick: () => void save({ type: 'cycle-members', cycleId: item.id, expectedRevision: item.revision, add, remove }),
+      }, t('Save work items'))) : null) : null)
+}
+
+function BoardRows({ rows, view, open }) {
   return rows.map(item => {
-    const hint = view === 'tasks'
-      ? [item.identifier, stateNames.get(item.stateId) ?? item.statusGroup, t(PRIORITIES.find(([key]) => key === item.priority)?.[1] ?? 'None')]
+    const dates = [item.startDate, item.endDate].filter(Boolean).join(' – ')
+    const progress = Number.isInteger(item.completedItems) && Number.isInteger(item.totalItems)
+      ? t('{completed} of {total} completed', { completed: item.completedItems, total: item.totalItems })
+      : ''
+    const hint = view === 'cycles'
+      ? [dates || t('Unscheduled'), progress]
       : [releaseLabel(item.status), Array.isArray(item.taskIds) ? t('{count} work items', { count: item.taskIds.length }) : '']
-    return h(SettingRow, { key: item.id, label: item.title ?? item.name, hint: hint.filter(Boolean).join(' · ') },
+    return h(SettingRow, { key: item.id, label: item.name, hint: hint.filter(Boolean).join(' · ') },
       h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => open(item) }, t('Details')))
   })
 }
@@ -177,18 +237,23 @@ export function PlaneBoardStatus({ title, close, error, retry }) {
 export function PlaneBoard({ scope, project, close, request = call, initialCardId, readOnly, sourceChanged }) {
   const [data, setData] = useState(null)
   const [view, setView] = useState('tasks')
+  const [layout, setLayout] = useState('list')
+  const [cycles, setCycles] = useState({ items: null, error: '', pending: false })
   const [selected, setSelected] = useState(null)
   const [search, setSearch] = useState('')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
+  const content = useRef(null)
   const reading = useRef(null)
   const readingDetail = useRef(null)
+  const readingCycles = useRef(null)
   const saving = useRef(false)
   const attempt = useRef(null)
   const active = useRef(false)
   const firstCard = useRef(initialCardId)
   const roomId = scope.id
+  useLayoutEffect(() => { if (content.current) content.current.scrollTop = 0 }, [view, layout])
   const openRecord = useCallback(async (type, id) => {
     readingDetail.current?.abort()
     const controller = new AbortController()
@@ -242,6 +307,26 @@ export function PlaneBoard({ scope, project, close, request = call, initialCardI
       if (reading.current === controller) { reading.current = null; if (active.current) setRefreshing(false) }
     }
   }, [request, roomId, project.id, sourceChanged, openRecord])
+  const loadCycles = useCallback(async () => {
+    if (readingCycles.current || saving.current || !active.current) return
+    const controller = new AbortController()
+    readingCycles.current = controller
+    setCycles(previous => ({ ...previous, pending: true }))
+    try {
+      const result = await readBoard(request, 'plane-board-cycles', {
+        scope: { kind: 'room', id: roomId }, expectedProjectId: project.id,
+      }, controller)
+      if (!active.current || controller.signal.aborted) return
+      if (!Array.isArray(result?.cycles)) throw new Error(t('Invalid board response'))
+      setCycles({ items: result.cycles, error: '', pending: false })
+    } catch (caught) {
+      if (active.current && readingCycles.current === controller) {
+        setCycles(previous => ({ ...previous, error: hostText(caught?.message) || t('Unable to load board'), pending: false }))
+      }
+    } finally {
+      if (readingCycles.current === controller) readingCycles.current = null
+    }
+  }, [request, roomId, project.id])
   useEffect(() => {
     active.current = true
     void load()
@@ -254,26 +339,49 @@ export function PlaneBoard({ scope, project, close, request = call, initialCardI
       reading.current = null
       readingDetail.current?.abort()
       readingDetail.current = null
+      readingCycles.current?.abort()
+      readingCycles.current = null
       clearInterval(timer)
       globalThis.window?.removeEventListener('focus', refresh)
     }
   }, [load])
+  useEffect(() => {
+    if (view !== 'cycles') return undefined
+    void loadCycles()
+    const refresh = () => { if (!globalThis.document?.hidden) void loadCycles() }
+    const timer = setInterval(refresh, REFRESH_MS)
+    globalThis.window?.addEventListener('focus', refresh)
+    return () => {
+      clearInterval(timer)
+      globalThis.window?.removeEventListener('focus', refresh)
+    }
+  }, [view, loadCycles])
 
   const canWrite = !readOnly && data?.readOnly !== true && typeof globalThis.crypto?.randomUUID === 'function'
   const save = async payload => {
     if (!canWrite || saving.current) return
+    const cycleChange = payload.type.startsWith('cycle-')
     reading.current?.abort()
     reading.current = null
     setRefreshing(false)
+    if (cycleChange && readingCycles.current) {
+      readingCycles.current.abort()
+      readingCycles.current = null
+      setCycles(previous => ({ ...previous, pending: false }))
+    }
     saving.current = true
     setBusy(true)
     setError('')
     const signature = JSON.stringify(payload)
     if (attempt.current?.signature !== signature) attempt.current = { signature, id: globalThis.crypto.randomUUID() }
     try {
-      await request('plane-board-command', { scope, expectedProjectId: project.id, operationId: attempt.current.id, ...payload })
+      const result = await request('plane-board-command', { scope, expectedProjectId: project.id, operationId: attempt.current.id, ...payload })
       attempt.current = null
-      if (active.current) setSelected(null)
+      if (active.current) {
+        if (cycleChange && typeof result?.id === 'string' && typeof result.revision === 'string' && Array.isArray(result.taskIds)) {
+          setSelected({ type: 'cycles', item: result })
+        } else setSelected(null)
+      }
     } catch (caught) {
       if (active.current) setError(hostText(caught?.message) || t('The change could not be saved.'))
       return
@@ -281,29 +389,43 @@ export function PlaneBoard({ scope, project, close, request = call, initialCardI
       saving.current = false
       if (active.current) setBusy(false)
     }
-    await load()
+    if (cycleChange) await Promise.all([load(), loadCycles()])
+    else await load()
   }
 
   const title = `${t('Task board')} · ${project.name || project.identifier} · Plane`
   if (data === null) return h(PlaneBoardStatus, { title, close, error, retry: load })
-  const allRows = view === 'tasks' ? data.tasks : data.releases
+  const allRows = view === 'cycles' ? cycles.items ?? [] : data[view]
   const query = search.trim().toLowerCase()
   const rows = allRows.filter(item => [item.title, item.name, item.identifier].some(text => text?.toLowerCase().includes(query)))
-  const newLabel = view === 'tasks' ? t('New work item') : t('New release')
-  return h(Dialog, { title, label: title, size: 'lg', focusTrap: true, onClose: close },
-    h('div', { className: 'bt-plane-board-content' },
+  const Editors = { tasks: TaskEditor, cycles: CycleEditor, releases: ReleaseEditor }
+  const cycleList = view === 'cycles'
+  const waitingForCycles = cycleList && !cycles.items && !cycles.error
+  const refreshList = cycleList ? loadCycles : load
+  return h(Dialog, { title, label: title, className: 'bt-plane-board-dialog', size: 'lg', focusTrap: true, onClose: close },
+    h('div', { className: 'bt-plane-board-content', ref: content },
     h(StatusAlert, { error }),
-    selected ? h('div', null,
+    selected ? h('div', { className: 'bt-plane-board-detail' },
       h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: closeRecord }, t('Back')),
       selected.loading ? h(StatusAlert, { notice: t('Loading…') })
-        : h(selected.type === 'tasks' ? TaskEditor : ReleaseEditor, { key: selected.item?.id ?? 'new', item: selected.item, tasks: data.tasks, states: data.states, busy, canWrite, save }))
-      : h('div', null,
-        h(SettingSection, null,
-          h(SettingRow, { label: h(Segmented, { value: view, label: t('View') }, [['tasks', 'Work items'], ['releases', 'Releases']].map(([id, label]) =>
-            h('button', { key: id, type: 'button', 'aria-pressed': view === id, onClick: () => { setView(id); setSearch('') } }, t(label)))) },
-          h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: refreshing, onClick: () => void load() }, t('Refresh')),
-          h(PlaneLink, { href: data.project.url ?? project.url })),
-          h(SettingRow, { label: h(SearchInput, { value: search, onChange: setSearch }) }, canWrite ? h('button', { type: 'button', className: 'bt-send bt-soft-sm', onClick: () => setSelected({ type: view }) }, newLabel) : null)),
-        h(SettingSection, null,
-          rows.length === 0 ? h(EmptyState, null, t('No matching items.')) : h(BoardRows, { rows, view, states: data.states, open: item => void openRecord(view, item.id) })))))
+        : h(Editors[selected.type], { key: selected.item?.id ?? 'new', item: selected.item, tasks: data.tasks, states: data.states, busy, canWrite, save })) : null,
+      h('div', { hidden: Boolean(selected) },
+        h('div', { className: 'bt-plane-board-controls' },
+          h('div', { className: 'bt-plane-board-toolbar' },
+            h(Choice, { value: view, label: t('View'), options: VIEWS, pick: id => { setView(id); setSearch('') } }),
+            h('div', { className: 'bt-plane-board-actions' },
+              h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: cycleList ? cycles.pending : refreshing, onClick: () => void refreshList() }, t('Refresh')),
+              h(PlaneLink, { href: data.project.url ?? project.url }))),
+          h('div', { className: 'bt-plane-board-toolbar' },
+            view === 'tasks' ? h(Choice, { value: layout, label: t('Layout'), options: LAYOUTS, pick: setLayout }) : null,
+            h('div', { className: 'bt-plane-board-actions' },
+              h(SearchInput, { value: search, onChange: setSearch }),
+              canWrite ? h('button', { type: 'button', className: 'bt-send bt-soft-sm', onClick: () => setSelected({ type: view }) }, t(NEW_LABELS[view])) : null))),
+        cycleList ? h(StatusAlert, { error: cycles.error, notice: waitingForCycles ? t('Loading…') : '' }) : null,
+        view === 'tasks'
+          ? h(PlaneWorkItems, { layout, items: rows, states: data.states, onOpen: item => void openRecord('tasks', item.id) })
+          : h(SettingSection, null, rows.length > 0
+            ? h(BoardRows, { rows, view, open: item => void openRecord(view, item.id) })
+            : waitingForCycles || (cycleList && !cycles.items) ? null
+              : h(EmptyState, null, t(cycleList && !query ? 'No cycles yet.' : 'No matching items.'))))))
 }

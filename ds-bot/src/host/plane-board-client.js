@@ -58,7 +58,8 @@ export function createPlaneBoardClient({ baseUrl, workspace, projectId, getToken
 
   async function request(parts, { method = 'GET', fields, query, signal, version = 'v1' } = {}) {
     const write = method !== 'GET'
-    const url = new URL(`${base}/api/${version}${root}/${parts.map(segment).join('/')}/`)
+    const path = [root, ...parts.map(segment)].join('/')
+    const url = new URL(`${base}/api/${version}${path}/`)
     for (const [key, value] of Object.entries(query ?? {})) {
       if (value != null && ['string', 'number', 'boolean'].includes(typeof value)) url.searchParams.set(key, value)
     }
@@ -91,10 +92,14 @@ export function createPlaneBoardClient({ baseUrl, workspace, projectId, getToken
     try { return await response.json() } catch { throw malformed(write) }
   }
 
-  function record(value, { write = false, expectedId } = {}) {
-    if (typeof value?.id !== 'string' || value.id === '' || (expectedId !== undefined && value.id !== expectedId)) throw malformed(write)
+  function checkProject(value, write = false) {
     const owner = recordId(value.project_id ?? value.project)
     if (owner !== undefined && owner !== project) throw new PlaneBoardError('scope-mismatch', 'Plane returned a record outside the bound project.', { uncertain: write })
+  }
+
+  function record(value, { write = false, expectedId } = {}) {
+    if (typeof value?.id !== 'string' || value.id === '' || (expectedId !== undefined && value.id !== expectedId)) throw malformed(write)
+    checkProject(value, write)
     return value
   }
 
@@ -106,7 +111,7 @@ export function createPlaneBoardClient({ baseUrl, workspace, projectId, getToken
     return { rows: value.results, cursor: value.next_cursor }
   }
 
-  async function list(parts, { filters, signal } = {}) {
+  async function list(parts, { filters, signal } = {}, read = record) {
     const rows = new Map()
     const cursors = new Set()
     let cursor
@@ -114,7 +119,7 @@ export function createPlaneBoardClient({ baseUrl, workspace, projectId, getToken
       const result = await request(parts, { query: { ...filters, per_page: 100, cursor }, signal })
       const page = pageOf(result)
       for (const value of page.rows) {
-        const item = record(value)
+        const item = read(value)
         rows.set(item.id, item)
       }
       cursor = page.cursor
@@ -169,6 +174,20 @@ export function createPlaneBoardClient({ baseUrl, workspace, projectId, getToken
 
   const listModules = (filters, { signal } = {}) => list(['modules'], { filters, signal })
   const listModuleWorkItems = (id, { signal } = {}) => list(['modules', id, 'module-issues'], { signal })
+  const listCycles = (filters, { signal } = {}) => list(['cycles'], { filters: { cycle_view: 'all', ...filters }, signal })
+
+  function listCycleWorkItems(id, { signal } = {}) {
+    return list(['cycles', id, 'cycle-issues'], { signal }, value => {
+      const row = record(value)
+      // Some Plane v1 releases return the cycle relationship instead of its work item.
+      const issue = row.issue_id ?? row.issue
+      if (issue === undefined) return row
+      if (row.cycle != null && recordId(row.cycle) !== id) throw malformed()
+      if (row.cycle_id != null && row.cycle_id !== id) throw malformed()
+      if (typeof issue === 'object' && issue !== null) checkProject(issue)
+      return { id: segment(recordId(issue)) }
+    })
+  }
 
   async function findExternal(fetchList, externalSource, externalId, options) {
     if (typeof externalSource !== 'string' || !externalSource || typeof externalId !== 'string' || !externalId) throw invalid('Supply both Plane correlation fields.')
@@ -255,6 +274,7 @@ export function createPlaneBoardClient({ baseUrl, workspace, projectId, getToken
   }
 
   return {
+    getProject: async ({ signal } = {}) => record(await request([], { signal }), { expectedId: project }),
     listStates: ({ signal } = {}) => list(['states'], { signal }),
     listWorkItems,
     getWorkItem,
@@ -277,6 +297,20 @@ export function createPlaneBoardClient({ baseUrl, workspace, projectId, getToken
     addModuleWorkItems,
     async removeModuleWorkItem(moduleId, id, { signal } = {}) {
       return request(['modules', moduleId, 'module-issues', id], { method: 'DELETE', signal })
+    },
+    listCycles,
+    getCycle: (id, options) => get(['cycles'], id, options),
+    createCycle: (fields, options) => create(['cycles'], fields, options),
+    updateCycle: (id, fields, options) => update(['cycles'], id, fields, options),
+    findCycleByExternalId: (source, id, options) => findExternal(listCycles, source, id, options),
+    listCycleWorkItems,
+    async addCycleWorkItems(cycleId, values, { signal } = {}) {
+      const issues = identifiers(values)
+      if (issues.length === 0) return
+      return request(['cycles', cycleId, 'cycle-issues'], { method: 'POST', fields: { issues }, signal })
+    },
+    async removeCycleWorkItem(cycleId, id, { signal } = {}) {
+      return request(['cycles', cycleId, 'cycle-issues', id], { method: 'DELETE', signal })
     },
     listWorkItemRelations: readScopedRelations,
     async addWorkItemRelations(id, type, values, { signal } = {}) {

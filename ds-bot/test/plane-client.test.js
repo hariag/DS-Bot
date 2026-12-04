@@ -197,6 +197,124 @@ test('linked groups open only the authoritative Plane board and fence stale writ
   assert.equal(view.requests.at(-1).payload.operationId, command.payload.operationId)
 })
 
+test('Plane work item layouts reuse the same data and date edits write to the opened item', async (t) => {
+  const linked = project('board', 'Login')
+  const scope = { kind: 'room', id: 'login' }
+  const today = new Date().toISOString().slice(0, 10)
+  const states = [{ id: 'todo', name: 'To do', group: 'unstarted' }]
+  const task = { id: 'login', identifier: 'LOGIN-1', title: 'Login API', stateId: 'todo', startDate: today, targetDate: today, revision: 'task-1', dependencies: [] }
+  const view = await fixture(t, ({ endpoint, payload }) => {
+    if (endpoint === 'plane-board-source') return reply({ kind: 'plane', project: linked })
+    if (endpoint === 'plane-board-view') return reply({ project: linked, tasks: [task], releases: [], states })
+    if (endpoint === 'plane-board-detail') {
+      assert.deepEqual(payload, { scope, expectedProjectId: 'board', type: 'tasks', id: task.id })
+      return reply(task)
+    }
+    assert.equal(endpoint, 'plane-board-command')
+    return reply({})
+  })
+  await view.render(h(TaskBoard, { scope, title: 'Login', close() {} }))
+  const options = { List: '.bt-plane-work-list-item button', Board: '.bt-plane-work-card', Calendar: '.bt-plane-work-calendar-event', Table: 'table tbody button', Timeline: '.bt-plane-work-timeline-event' }
+  for (const [name, selector] of Object.entries(options)) {
+    const content = document.querySelector('.bt-plane-board-content')
+    if (name !== 'List') content.scrollTop = 260
+    await view.clickText(name)
+    assert.equal(content.scrollTop, 0, 'a new layout starts at the top')
+    assert.ok(document.querySelector(selector), name)
+    await view.click(selector)
+    assert.equal(document.querySelector('input[required]').value, task.title)
+    await view.clickText('Back')
+  }
+  assert.equal(view.requests.filter(({ endpoint }) => endpoint === 'plane-board-view').length, 1)
+  assert.equal(view.requests.filter(({ endpoint }) => endpoint === 'plane-board-detail').length, 5)
+  assert.equal(view.requests.some(({ endpoint }) => endpoint === 'plane-board-cycles'), false)
+
+  await view.click(options.Timeline)
+  view.edit('input[type=date]', '')
+  await view.clickText('Save')
+  const command = view.requests.find(({ endpoint }) => endpoint === 'plane-board-command')?.payload
+  assert.equal(command?.type, 'task-update')
+  assert.equal(command.expectedRevision, 'task-1')
+  assert.equal(command.startDate, null)
+  assert.equal(Object.hasOwn(command, 'targetDate'), false)
+  assert.equal(window.localStorage.length, 0)
+})
+
+test('Plane cycle list loads on demand and updates dates and membership using the current revision', async (t) => {
+  const linked = project('board', 'Login')
+  const scope = { kind: 'room', id: 'login' }
+  const tasks = [{ id: 'api', title: 'Login API' }, { id: 'ui', title: 'Login page' }]
+  let cycle = { id: 'week', name: 'Week one', description: '', startDate: '2026-12-07', endDate: '2026-12-11', revision: 'cycle-1', taskIds: ['api'], totalItems: 1, completedItems: 0 }
+  const view = await fixture(t, ({ endpoint, payload }) => {
+    if (endpoint === 'plane-board-source') return reply({ kind: 'plane', project: linked })
+    if (endpoint === 'plane-board-view') return reply({ project: linked, tasks, releases: [], states: [] })
+    if (endpoint === 'plane-board-cycles') {
+      assert.deepEqual(payload, { scope, expectedProjectId: linked.id })
+      const { revision, taskIds, ...summary } = cycle
+      return reply({ cycles: [summary] })
+    }
+    if (endpoint === 'plane-board-detail') {
+      assert.deepEqual(payload, { scope, expectedProjectId: linked.id, type: 'cycles', id: cycle.id })
+      return reply(cycle)
+    }
+    assert.equal(endpoint, 'plane-board-command')
+    assert.equal(payload.expectedProjectId, linked.id)
+    if (payload.type === 'cycle-update') {
+      assert.equal(payload.expectedRevision, 'cycle-1')
+      assert.deepEqual([payload.startDate, payload.endDate], [null, null])
+      cycle = { ...cycle, startDate: null, endDate: null, revision: 'cycle-2' }
+    } else if (payload.type === 'cycle-members') {
+      assert.equal(payload.expectedRevision, 'cycle-2')
+      assert.deepEqual(payload.add, ['ui'])
+      assert.deepEqual(payload.remove, ['api'])
+      cycle = { ...cycle, revision: 'cycle-3', taskIds: ['ui'] }
+    } else {
+      assert.equal(payload.type, 'cycle-create')
+      assert.equal(payload.name, 'Week two')
+      cycle = { id: 'week-two', name: payload.name, revision: 'new-cycle', taskIds: [] }
+    }
+    return reply(cycle)
+  })
+  await view.render(h(TaskBoard, { scope, title: 'Login', close() {} }))
+  assert.deepEqual(view.requests.map(({ endpoint }) => endpoint), ['plane-board-source', 'plane-board-view'])
+  await view.clickText('Cycles')
+  assert.match(document.body.textContent, /Week one.*0 of 1 completed/u)
+  await view.clickText('Details')
+  view.edit('input[type=date][value="2026-12-07"]', '')
+  assert.equal(document.querySelector('button[type=submit]').disabled, true)
+  view.edit('input[type=date][value="2026-12-11"]', '')
+  await view.clickText('Save')
+  await view.click('label:has(input[type=checkbox]:checked) input')
+  await view.click('.bt-set-card > label:has(input[type=checkbox]):nth-of-type(2) input')
+  await view.clickText('Save work items')
+  assert.equal([...document.querySelectorAll('label:has(input:checked)')].at(-1)?.textContent, 'Login page')
+  await view.clickText('Back')
+  assert.match(document.body.textContent, /Week one.*Unscheduled/u)
+  await view.clickText('New cycle')
+  view.edit('input[required]', 'Week two')
+  await view.clickText('Create cycle')
+  assert.equal(document.querySelector('input[required]').value, 'Week two')
+  assert.equal(document.querySelectorAll('input[type=checkbox]').length, 2)
+  assert.equal(window.localStorage.length, 0)
+})
+
+test('a failed Plane cycle request leaves work item views available', async (t) => {
+  const linked = project('board', 'Login')
+  const view = await fixture(t, ({ endpoint }) => {
+    if (endpoint === 'plane-board-source') return reply({ kind: 'plane', project: linked })
+    if (endpoint === 'plane-board-cycles') {
+      return Response.json({ ok: false, error: { code: 'bot/refused', message: 'Plane cycles unavailable.' } })
+    }
+    return reply({ project: linked, tasks: [{ id: 'api', title: 'Login API' }], releases: [], states: [] })
+  })
+  await view.render(h(TaskBoard, { scope: { kind: 'room', id: 'login' }, title: 'Login', close() {} }))
+  await view.clickText('Cycles')
+  assert.match(document.querySelector('[role=alert]').textContent, /Plane cycles unavailable/u)
+  await view.clickText('Work items')
+  assert.match(document.body.textContent, /Login API/u)
+  assert.equal(document.querySelector('[role=alert]'), null)
+})
+
 test('group settings can explicitly clear an unavailable association with no bound Plane projects', async (t) => {
   let unavailable = true
   const view = await fixture(t, ({ payload }) => {
