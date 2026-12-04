@@ -514,6 +514,49 @@ test('a gap far beyond the live queue follows consumer backpressure without trun
   assert.deepEqual(got.at(-1), { event: 'end', data: {} })
 })
 
+test('reconnect resets an excessive history gap and can still open the latest snapshot', async (t) => {
+  const opening = {
+    type: 'snapshot',
+    header: { id: 'session-main', cwd: '/bench' },
+    cursor: 10_000,
+    records: [{ type: 'event', event: { type: 'event', seq: 10_000, data: {} } }],
+    hasMore: true,
+  }
+  let closed = 0
+  const follow = async function* () {
+    try { yield opening } finally { closed++ }
+  }
+  const page = async () => { throw new Error('an excessive seq gap should not load history') }
+  const { open, asked, stop } = start({ follow, page })
+  t.after(stop)
+  const reset = await events(await open('id=session-main&max=4&after=0'))
+  assert.deepEqual(reset.map(({ event, data }) => [event, data.code]), [['error', 'bot/stale']])
+  assert.equal(reset[0].data.historyReset, true)
+  assert.equal(asked.page.length, 0)
+  assert.equal(closed, 1)
+  assert.deepEqual(await events(await open('id=session-main&max=4')), [
+    { event: 'frame', data: opening }, { event: 'end', data: {} },
+  ])
+})
+
+test('reconnect limits the combined size of retained pages before streaming any frame', async (t) => {
+  const record = (seq, data = {}) => ({ type: 'event', event: { type: 'event', seq, data } })
+  const opening = {
+    type: 'snapshot', header: { id: 'session-main', cwd: '/bench' },
+    cursor: 5, records: [record(5)], hasMore: true,
+  }
+  const follow = async function* () { yield opening }
+  const page = async ({ beforeSeq }) => ({
+    cursor: 5, hasMore: true,
+    records: [record(beforeSeq - 1, { text: '界'.repeat(2 * 1024 * 1024) })],
+  })
+  const { open, asked, stop } = start({ follow, page })
+  t.after(stop)
+  const reset = await events(await open('id=session-main&max=1&after=0'))
+  assert.deepEqual(reset.map(({ event, data }) => [event, data.code]), [['error', 'bot/stale']])
+  assert.deepEqual(asked.page.map(({ beforeSeq }) => beforeSeq), [5, 4, 3])
+})
+
 test('paged catch-up that does not move backwards is stale instead of looping', async (t) => {
   const opening = {
     type: 'snapshot',

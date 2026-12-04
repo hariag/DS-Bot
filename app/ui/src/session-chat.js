@@ -429,7 +429,7 @@ export function useSessionFollow({ sessionId, parent, mode, enabled, feed, readO
       let needReopen = false
       for (const data of batch) {
         if (data?.type === 'snapshot') gapGenRef.current += 1
-        const resyncing = data?.type === 'snapshot' && resyncRef.current
+        const resyncing = data?.type === 'snapshot' ? resyncRef.current : false
         let next
         let reloaded = false
         if (resyncing) {
@@ -440,7 +440,7 @@ export function useSessionFollow({ sessionId, parent, mode, enabled, feed, readO
           const openingFirstSeq = opening.length > 0 ? opening[0].seq : undefined
           const sameSession = prev.header?.id !== undefined && prev.header.id === data.header?.id
           const rewound = Number.isSafeInteger(data.cursor) && data.cursor < prev.cursor
-          if (!sameSession || rewound) {
+          if (resyncing === 'latest' || !sameSession || rewound) {
             next = applyFrame(emptyLog(), data)
             reloaded = true
           } else if (opening.length === 0 || prevLastSeq === undefined || prevLastSeq >= openingFirstSeq - 1) {
@@ -587,9 +587,8 @@ export function useSessionFollow({ sessionId, parent, mode, enabled, feed, readO
         clearPending()
       } else if (event === 'error') {
         if (data?.code === 'bot/stale' && !resyncRef.current) {
-          // The durable log no longer reaches this window's cursor. Reopen once without
-          // `after` and keep any already-loaded earlier pages by paging only the missing gap.
-          resyncRef.current = true
+          // An oversized gap would exceed the same budget if fetched page by page.
+          resyncRef.current = data.historyReset === true ? 'latest' : 'gap'
           reopenFollow()
           return
         }
