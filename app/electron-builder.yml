@@ -61,6 +61,11 @@ win:
   # the SDK and the @ubjs runtime it imports are plain files, and the computer-use provider's
   # import goes up from app.asar/node_modules to resources/node_modules and finds them.
   files:
+    - package.json
+    - src/**
+    - ui/dist/**
+    - assets/**
+    - '!dist-pack{,/**/*}'
     - '!node_modules/@trycua{,/**/*}'
     - '!node_modules/@ubjs{,/**/*}'
   extraResources:
