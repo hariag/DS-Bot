@@ -129,7 +129,7 @@ export function PlaneSettingsPage({ readOnly }) {
     }, () => setError(t('Could not save Plane settings. Check the connection and try again.'))).finally(() => setSaving(false))
   }
   const input = (field, props = {}) => h('input', {
-    className: 'bt-bs-input',
+    className: 'bt-input',
     value: draft[field],
     disabled,
     spellCheck: false,

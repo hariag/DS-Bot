@@ -163,7 +163,10 @@ function BoardRows({ rows, view, states, open }) {
 }
 
 export function PlaneBoardStatus({ title, close, error, retry }) {
-  return h(Dialog, { title, label: title, size: 'lg', portal: true, focusTrap: true, onClose: close },
+  return h(Dialog, {
+    title, label: title, portal: true, ariaModal: false, autoFocus: false,
+    closeOnBackdrop: false, maskClassName: 'bt-plane-board-status-mask', onClose: close,
+  },
     h('div', { className: 'bt-plane-board-content' },
     h(StatusAlert, { error, notice: error ? '' : t('Loading…') }),
     error ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: retry }, t('Retry')) : null))

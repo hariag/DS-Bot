@@ -42944,6 +42944,8 @@ body[data-ds-dark-theme] .bt-menu{background:color-mix(in srgb,var(--bt-card) 96
 .bt-plane-session{pointer-events:auto;-webkit-app-region:no-drag;min-width:0}
 .bt-head>.bt-plane-session{margin-inline-start:4px}
 .bt-plane-session>.bt-sel{min-width:0;max-width:110px}
+.bt-ui-dialog-mask.bt-plane-board-status-mask{background:transparent;pointer-events:none}
+.bt-plane-board-status-mask>.bt-ui-dialog{pointer-events:auto}
 .bt-plane-board-content{min-height:0;overflow:auto;padding:12px 16px 16px}
 .bt-head-search svg{width:16px;height:16px}
 .bt-gs-body{position:relative;flex:1;min-height:220px;max-height:min(420px,54vh);overflow-y:auto;padding:6px 8px;box-sizing:border-box}
@@ -71028,7 +71030,7 @@ function PlaneSettingsPage({ readOnly }) {
     }, () => setError(t("Could not save Plane settings. Check the connection and try again."))).finally(() => setSaving(false));
   };
   const input = (field3, props = {}) => (0, import_react67.createElement)("input", {
-    className: "bt-bs-input",
+    className: "bt-input",
     value: draft[field3],
     disabled,
     spellCheck: false,
@@ -82883,7 +82885,16 @@ function BoardRows({ rows: rows2, view, states, open }) {
 function PlaneBoardStatus({ title, close, error, retry }) {
   return (0, import_react89.createElement)(
     Dialog,
-    { title, label: title, size: "lg", portal: true, focusTrap: true, onClose: close },
+    {
+      title,
+      label: title,
+      portal: true,
+      ariaModal: false,
+      autoFocus: false,
+      closeOnBackdrop: false,
+      maskClassName: "bt-plane-board-status-mask",
+      onClose: close
+    },
     (0, import_react89.createElement)(
       "div",
       { className: "bt-plane-board-content" },
@@ -83912,7 +83923,7 @@ function PeriodicReviewRecovery({ scope, goal, resolveReview, refreshGoal, curre
     previousAttempt.current = attemptKey;
     generation.current += 1;
   }
-  (0, import_react90.useEffect)(() => {
+  (0, import_react90.useLayoutEffect)(() => {
     scopeGeneration.current += 1;
     setNotice("");
     return () => {

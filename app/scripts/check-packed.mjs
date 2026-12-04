@@ -1,5 +1,5 @@
 // Check a packaged app: copy files that end in .asar with its copy of a user's folders, process an image with its sharp, convert a Word document with its LibreOffice engine, then start it on throwaway folders with the ds-bot mock model, choose a model,
-// send a message, wait for the reply, then close the window the way a user does: the window hides
+// send a message, wait for the reply, toggle DevTools with F12, then close the window the way a user does: the window hides
 // and the app goes on. The window comes back when the app is started again, and the app ends the
 // way the tray's Quit ends it. Fails on a page error or a non-zero exit.
 // Usage: node scripts/check-packed.mjs [app executable] [screenshot.png]
@@ -411,6 +411,24 @@ function devtools(url, problems) {
   return { opened, call, close: () => { socket.close() } }
 }
 
+async function checkDevTools(windowState) {
+  const opened = 'win.webContents.isDevToolsOpened()'
+  if (await windowState(opened) !== false) throw new Error('DevTools were open at startup')
+  for (const expected of [true, false]) {
+    await windowState(`(
+      win.focus(), win.webContents.focus(),
+      win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'F12' }),
+      win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'F12' })
+    )`)
+    const deadline = Date.now() + 10_000
+    while (await windowState(opened) !== expected) {
+      if (Date.now() >= deadline) throw new Error(`F12 did not ${expected ? 'open' : 'close'} DevTools`)
+      await sleep(100)
+    }
+  }
+  console.log('check-packed: F12 opened and closed DevTools')
+}
+
 // material.css and macos.css style the app's own frame; every rule must still match an element
 // on every platform so selector drift shows here rather than as a broken window. The page is
 // not in fullscreen here, so html:not([data-fullscreen]) is stripped before checking.
@@ -690,6 +708,7 @@ try {
   if (await windowState('BrowserWindow.getAllWindows().length === 1 && win !== undefined && !win.isDestroyed() && win.isVisible()') !== true) {
     throw new Error('timed out waiting for the start window to hand off to the team window')
   }
+  await checkDevTools(windowState)
   await windowState('win.focus(), win.webContents.focus(), true')
   await cdp.call('Page.bringToFront').catch(() => {})
   const chatError = await chat(cdp).then(() => undefined, error => error)
