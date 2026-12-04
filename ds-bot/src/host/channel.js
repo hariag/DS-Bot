@@ -972,9 +972,8 @@ export function install(rt) {
     if (quote.length < 8 || !Number.isFinite(seq) || seq < 1) return undefined
     const matches = new Set()
     try {
-      for (const raw of rt.ledger.range(`group-${room.id}`, Math.max(1, seq - 400), seq)) {
-        if (typeof raw?.botId !== 'string' || raw.botId === '') continue
-        const row = rt.projectRoomLine(room, raw)
+      for (const row of rt.groupRows(room.id, Math.max(1, seq - 400), seq)) {
+        if (row.kind !== undefined || typeof row.botId !== 'string' || row.botId === '') continue
         const body = normalize(row.text)
         if (body.startsWith(quote.slice(0, 200)) && body.length >= quote.length * 0.6) matches.add(row.botId)
       }
@@ -1733,7 +1732,7 @@ export function install(rt) {
             })
             const room = rt.roomOf(body.sessionId)
             const target = room === undefined ? undefined : quotedReplyTarget(room, text)
-            if (target !== undefined && room.members.includes(target.botId) && rt.botOf(target.botId) !== undefined) {
+            if (target !== undefined && room.members?.includes(target.botId) && rt.botOf(target.botId) !== undefined) {
               const quote = target.quoteLines.map(line => `> ${line}`).join('\n')
               const note = `[群「${room.name}」的回复]\n用户回复了你的消息：\n${quote}\n\n${target.reply || '(见群内消息)'}`
               const wakeId = requestId === undefined ? undefined : `group-reply:${room.id}:${requestId}`
