@@ -972,7 +972,7 @@ export function install(rt) {
     if (quote.length < 8 || !Number.isFinite(seq) || seq < 1) return undefined
     const matches = new Set()
     try {
-      for (const row of rt.groupRows(room.id, Math.max(1, seq - 400), seq)) {
+      for (const row of rt.ledger.range(`group-${room.id}`, Math.max(1, seq - 400), seq)) {
         if (row.kind !== undefined || typeof row.botId !== 'string' || row.botId === '') continue
         const body = normalize(row.text)
         if (body.startsWith(quote.slice(0, 200)) && body.length >= quote.length * 0.6) matches.add(row.botId)
