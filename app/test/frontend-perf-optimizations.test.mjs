@@ -3,7 +3,7 @@
 // 2. Eager first-load bundle size/request budgets and lazy chunk separation in ui/dist
 // 3. Structural sharing in indexRoster() & deepEqual() in ds-bot/src/client/sources.js
 // 4. Cached Intl.DateTimeFormat helpers in ds-bot/src/client/text.js
-// 5. Boot state + opening DM session prefetch handoff in app/ui/src/boot-prefetch.js
+// 5. Boot state prefetch handoff in app/ui/src/boot-prefetch.js
 import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -16,7 +16,7 @@ import { deepEqual, indexRoster } from '../../ds-bot/src/client/sources.js'
 import { STORAGE } from '../../ds-bot/src/client/storage.js'
 import { persistPrefs } from '../../ds-bot/src/client/team-core/store.js'
 import { clockLabel, clockTime, messageClock, relativeShort } from '../../ds-bot/src/client/text.js'
-import { claimPrefetchedSessionFollow, consumeInitialStatePrefetch } from '../ui/src/boot-prefetch.js'
+import { consumeInitialStatePrefetch, startInitialStatePrefetch } from '../ui/src/boot-prefetch.js'
 
 const distDir = fileURLToPath(new URL('../ui/dist', import.meta.url))
 
@@ -161,9 +161,25 @@ test('cached Intl date formatters in text.js return consistent formatted strings
   assert.equal(clockTime(-8.64e15 - 1), 'Invalid Date')
 })
 
-test('boot-prefetch consumer handles empty/unmatched state safely', () => {
+test('boot prefetch shares the roster request without opening a conversation', async (t) => {
   assert.equal(consumeInitialStatePrefetch('en'), null)
-  assert.equal(claimPrefetchedSessionFollow('s-none', { onEvent: () => {} }), null)
+  const requests = []
+  const state = { mainBotId: 'chief', bots: [{ id: 'chief', sessionId: 'long-conversation' }] }
+  t.mock.method(globalThis, 'fetch', async (url, { body }) => {
+    requests.push([url, JSON.parse(body).endpoint])
+    return Response.json({ ok: true, value: state })
+  })
+  let conversationOpens = 0
+  const boot = startInitialStatePrefetch('zh', () => {
+    conversationOpens++
+    return { close() {} }
+  })
+  assert.equal(startInitialStatePrefetch('zh'), boot)
+  assert.equal(consumeInitialStatePrefetch('zh'), boot)
+  assert.deepEqual(await boot, state)
+  assert.deepEqual(requests, [['api/bot', 'state']])
+  assert.equal(conversationOpens, 0)
+  assert.equal(consumeInitialStatePrefetch('zh'), null)
 })
 
 test('openingModel matches opening.js target dismissal, rollover suppression, and failure reason', () => {

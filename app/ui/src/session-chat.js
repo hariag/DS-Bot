@@ -28,7 +28,6 @@ import { FailureCell, failureText } from '../../../ds-bot/src/client/turn-error.
 import { ViaTag, contentParts, mentionableBots } from '../../../ds-bot/src/client/user-message.js'
 import { AnsweredReply } from '../../../ds-bot/src/client/widget-cell.js'
 import { openSessionFollow } from './api.js'
-import { claimPrefetchedSessionFollow } from './boot-prefetch.js'
 import { ComputerToolView, isComputerToolName } from './browser-computer-tool-views.js'
 import { ClassicFeedbackActions, ClassicFeedbackDialog, useSessionFeedback } from './classic-feedback.js'
 import { DeliveredImage } from './delivered-image.js'
@@ -609,23 +608,15 @@ export function useSessionFollow({ sessionId, parent, mode, enabled, feed, readO
         setState(current => (openedRef.current ? current : { ...current, failed: true, loading: false }))
       }
     }
-    const prefetched = openFollowRef.current === openSessionFollow && !onClassicStats
-      ? claimPrefetchedSessionFollow(sessionId, { parent, mode, onEvent: onFollowEvent, after: afterCursor })
-      : null
-    const handle = prefetched
-      ? prefetched.handle
-      : openFollowRef.current({
-        sessionId,
-        ...(parent ? { parent } : {}),
-        ...(mode ? { mode } : {}),
-        max: PAGE_SIZE,
-        after: afterCursor,
-        ...(onClassicStats && !parent ? { stats: true } : {}),
-      }, onFollowEvent)
+    const handle = openFollowRef.current({
+      sessionId,
+      ...(parent ? { parent } : {}),
+      ...(mode ? { mode } : {}),
+      max: PAGE_SIZE,
+      after: afterCursor,
+      ...(onClassicStats && !parent ? { stats: true } : {}),
+    }, onFollowEvent)
     followRef.current = handle
-    if (prefetched && prefetched.queued.length > 0) {
-      for (const [ev, data] of prefetched.queued) onFollowEvent(ev, data)
-    }
     return () => {
       if (key && logRef.current?.header && logRef.current.writing === null) {
         writeCachedSessionLog(cache, key, {
