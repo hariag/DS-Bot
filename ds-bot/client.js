@@ -82874,7 +82874,7 @@ function ReleaseEditor({ item, tasks, busy, canWrite, save }) {
 function BoardRows({ rows: rows2, view, states, open }) {
   const stateNames = new Map(states.map((state) => [state.id, state.name]));
   return rows2.map((item) => {
-    const hint = view === "tasks" ? [item.identifier, stateNames.get(item.stateId) ?? item.statusGroup, t(PRIORITIES.find(([key]) => key === item.priority)?.[1] ?? "None")] : [releaseLabel(item.status), t("{count} work items", { count: item.taskIds.length })];
+    const hint = view === "tasks" ? [item.identifier, stateNames.get(item.stateId) ?? item.statusGroup, t(PRIORITIES.find(([key]) => key === item.priority)?.[1] ?? "None")] : [releaseLabel(item.status), Array.isArray(item.taskIds) ? t("{count} work items", { count: item.taskIds.length }) : ""];
     return (0, import_react89.createElement)(
       SettingRow,
       { key: item.id, label: item.title ?? item.name, hint: hint.filter(Boolean).join(" · ") },
@@ -82912,18 +82912,52 @@ function PlaneBoard({ scope, project, close, request: request2 = call, initialCa
   const [busy, setBusy] = (0, import_react89.useState)(false);
   const [refreshing, setRefreshing] = (0, import_react89.useState)(false);
   const reading = (0, import_react89.useRef)(null);
+  const readingDetail = (0, import_react89.useRef)(null);
   const saving = (0, import_react89.useRef)(false);
   const attempt = (0, import_react89.useRef)(null);
   const active = (0, import_react89.useRef)(false);
   const firstCard = (0, import_react89.useRef)(initialCardId);
   const roomId = scope.id;
+  const openRecord = (0, import_react89.useCallback)(async (type, id) => {
+    readingDetail.current?.abort();
+    const controller = new AbortController();
+    readingDetail.current = controller;
+    setSelected({ type, loading: true });
+    setError("");
+    try {
+      const item = await readBoard(request2, "plane-board-detail", {
+        scope: { kind: "room", id: roomId },
+        expectedProjectId: project.id,
+        type,
+        id
+      }, controller);
+      if (!active.current || controller.signal.aborted) return;
+      const links = type === "tasks" ? item?.dependencies : item?.taskIds;
+      if (item?.id !== id || typeof item.revision !== "string" || !Array.isArray(links)) throw new Error(t("Invalid board response"));
+      setSelected({ type, item });
+    } catch (caught) {
+      if (active.current && readingDetail.current === controller) {
+        setSelected(null);
+        setError(hostText(caught?.message) || t("Unable to load board"));
+      }
+    } finally {
+      if (readingDetail.current === controller) readingDetail.current = null;
+    }
+  }, [request2, roomId, project.id]);
+  const closeRecord = () => {
+    const detail = readingDetail.current;
+    readingDetail.current = null;
+    detail?.abort();
+    setSelected(null);
+    setError("");
+  };
   const load = (0, import_react89.useCallback)(async () => {
     if (reading.current || saving.current || !active.current) return;
     const controller = new AbortController();
     reading.current = controller;
     setRefreshing(true);
     try {
-      const result = await readBoard(request2, "plane-board-view", { scope: { kind: "room", id: roomId } }, controller);
+      const result = await readBoard(request2, "plane-board-view", { scope: { kind: "room", id: roomId }, summary: true }, controller);
       if (!active.current || controller.signal.aborted) return;
       if (result?.project?.id && result.project.id !== project.id) {
         sourceChanged?.();
@@ -82935,7 +82969,7 @@ function PlaneBoard({ scope, project, close, request: request2 = call, initialCa
       setData(result);
       setError("");
       const selectedItem = result.tasks.find((task) => task.id === firstCard.current);
-      if (selectedItem) setSelected({ type: "tasks", item: selectedItem });
+      if (selectedItem) void openRecord("tasks", selectedItem.id);
       firstCard.current = void 0;
     } catch (caught) {
       if (active.current && reading.current === controller) setError(hostText(caught?.message) || t("Unable to load board"));
@@ -82945,7 +82979,7 @@ function PlaneBoard({ scope, project, close, request: request2 = call, initialCa
         if (active.current) setRefreshing(false);
       }
     }
-  }, [request2, roomId, project.id, sourceChanged]);
+  }, [request2, roomId, project.id, sourceChanged, openRecord]);
   (0, import_react89.useEffect)(() => {
     active.current = true;
     void load();
@@ -82958,6 +82992,8 @@ function PlaneBoard({ scope, project, close, request: request2 = call, initialCa
       active.current = false;
       reading.current?.abort();
       reading.current = null;
+      readingDetail.current?.abort();
+      readingDetail.current = null;
       clearInterval(timer2);
       globalThis.window?.removeEventListener("focus", refresh);
     };
@@ -83002,11 +83038,8 @@ function PlaneBoard({ scope, project, close, request: request2 = call, initialCa
       selected ? (0, import_react89.createElement)(
         "div",
         null,
-        (0, import_react89.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: () => {
-          setSelected(null);
-          setError("");
-        } }, t("Back")),
-        (0, import_react89.createElement)(selected.type === "tasks" ? TaskEditor : ReleaseEditor, { key: selected.item?.id ?? "new", item: selected.item, tasks: data.tasks, states: data.states, busy, canWrite, save })
+        (0, import_react89.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: closeRecord }, t("Back")),
+        selected.loading ? (0, import_react89.createElement)(StatusAlert, { notice: t("Loading…") }) : (0, import_react89.createElement)(selected.type === "tasks" ? TaskEditor : ReleaseEditor, { key: selected.item?.id ?? "new", item: selected.item, tasks: data.tasks, states: data.states, busy, canWrite, save })
       ) : (0, import_react89.createElement)(
         "div",
         null,
@@ -83027,7 +83060,7 @@ function PlaneBoard({ scope, project, close, request: request2 = call, initialCa
         (0, import_react89.createElement)(
           SettingSection,
           null,
-          rows2.length === 0 ? (0, import_react89.createElement)(EmptyState, null, t("No matching items.")) : (0, import_react89.createElement)(BoardRows, { rows: rows2, view, states: data.states, open: (item) => setSelected({ type: view, item }) })
+          rows2.length === 0 ? (0, import_react89.createElement)(EmptyState, null, t("No matching items.")) : (0, import_react89.createElement)(BoardRows, { rows: rows2, view, states: data.states, open: (item) => void openRecord(view, item.id) })
         )
       )
     )

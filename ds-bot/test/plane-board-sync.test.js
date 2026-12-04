@@ -17,12 +17,13 @@ const boardKey = 'mock-plane-api-key'
 
 async function startPlane(t, { legacy = false } = {}) {
   const states = ['unstarted', 'started', 'completed', 'cancelled'].map(id => ({ id, name: id, group: id }))
-  const items = new Map(), modules = new Map(), members = new Map(), relations = new Map()
+  const items = new Map(), modules = new Map(), members = new Map(), relations = new Map(), requests = []
   let next = 0
+  let limitedCollection
   const version = () => `version-${++next}`
   const server = createServer(async (request, response) => {
-    const send = (data, status = 200) => {
-      response.writeHead(status, { 'content-type': 'application/json' })
+    const send = (data, status = 200, headers = {}) => {
+      response.writeHead(status, { 'content-type': 'application/json', ...headers })
       response.end(status === 204 ? undefined : JSON.stringify(data))
     }
     try {
@@ -32,6 +33,8 @@ async function startPlane(t, { legacy = false } = {}) {
       if (!root) return send({}, 404)
       const [kind, id, child, target] = url.pathname.slice(root[0].length).split('/').filter(Boolean)
       const method = request.method
+      requests.push({ method, kind, id, child })
+      if (method === 'GET' && kind === limitedCollection) return send({ detail: 'private upstream fixture' }, 429, { 'retry-after': '12' })
       let raw = ''
       for await (const chunk of request) raw += chunk.toString()
       const body = raw === '' ? {} : JSON.parse(raw)
@@ -108,7 +111,10 @@ async function startPlane(t, { legacy = false } = {}) {
     assert.equal(response.ok, true)
     return response.json()
   }
-  return { baseUrl, workspace: 'testing', projectId, token: boardKey, direct, members, states: Object.fromEntries(states.map(state => [state.group, state.id])) }
+  return {
+    baseUrl, workspace: 'testing', projectId, token: boardKey, direct, members, requests,
+    limitReads: collection => { limitedCollection = collection }, states: Object.fromEntries(states.map(state => [state.group, state.id])),
+  }
 }
 
 function prepareHome(t, target) {
@@ -133,6 +139,9 @@ function startBoard(home, target) {
     return register(options)
   }
   const rt = createRuntime(ctx, { home, github: false, diagnosticsFile: false })
+  const failures = []
+  const noteFailure = rt.noteFailure
+  rt.noteFailure = entry => { failures.push(entry); return noteFailure?.(entry) }
   rt.secretValue = name => name === 'TEST_PLANE_VAULT_REFERENCE' ? target.token : undefined
   if (target.pace !== undefined) {
     installBoard(rt, { createClient: options => createPlaneBoardClient({ ...options, getToken: async () => {
@@ -152,11 +161,94 @@ function startBoard(home, target) {
     return result.value
   }
   return {
-    raw, call, stop: () => ctx.dispose(), view: () => call('plane-board-view'),
+    raw, call, failures, stop: () => ctx.dispose(), view: () => call('plane-board-view'),
     skip: (count = 1) => { sequence += count },
     command: (type, values) => call('plane-board-command', { type, expectedProjectId: target.projectId, operationId: `operation-${++sequence}`, ...values }),
   }
 }
+
+test('Plane board summary loads 79 items without fetching relations or release members', async t => {
+  const target = await startPlane(t)
+  const items = []
+  for (let index = 0; index < 79; index++) items.push(await target.direct('POST', '/work-items/', { name: `Work item ${index + 1}` }))
+  const [task, dependency] = items
+  const release = await target.direct('POST', '/modules/', { name: 'Release', status: 'planned' })
+  await target.direct('POST', '/modules/', { name: 'Other release', status: 'planned' })
+  await target.direct('POST', `/work-items/${task.id}/dependencies/`, { relation_type: 'blocked_by', work_item_ids: [dependency.id, 'outside-project'] })
+  await target.direct('POST', `/modules/${release.id}/module-issues/`, { issues: [task.id, dependency.id] })
+  const app = startBoard(prepareHome(t, target), target)
+  t.after(app.stop)
+  await app.call('plane-session-context', { sessionId: scope.id, projectId })
+
+  target.requests.length = 0
+  const summary = await app.call('plane-board-view', { summary: true })
+  assert.equal(summary.tasks.length, 79)
+  assert.equal(summary.releases.length, 2)
+  assert.equal(summary.states.length, 4)
+  assert.equal(summary.tasks[0].title, task.name)
+  assert.deepEqual(summary.tasks.filter(item => item.revision !== undefined || item.dependencies !== undefined), [])
+  assert.equal(summary.releases[0].revision, undefined)
+  assert.equal(summary.releases[0].taskIds, undefined)
+  assert.ok(target.requests.every(request => request.method === 'GET' && request.id === undefined))
+
+  target.requests.length = 0
+  const wrongProject = await app.raw('plane-board-detail', { expectedProjectId: 'wrong-project', type: 'tasks', id: task.id })
+  assert.equal(wrongProject.ok, false)
+  assert.deepEqual(target.requests, [])
+  const taskDetail = await app.call('plane-board-detail', { expectedProjectId: projectId, type: 'tasks', id: task.id })
+  assert.equal(taskDetail.id, task.id)
+  assert.match(taskDetail.revision, /^[a-f0-9]{24}$/)
+  assert.deepEqual(taskDetail.dependencies, [dependency.id])
+  assert.deepEqual(target.requests.filter(request => request.id !== undefined).map(({ id, child }) => [id, child]), [[task.id, undefined], [task.id, 'dependencies']])
+
+  target.requests.length = 0
+  const releaseDetail = await app.call('plane-board-detail', { expectedProjectId: projectId, type: 'releases', id: release.id })
+  assert.equal(releaseDetail.id, release.id)
+  assert.match(releaseDetail.revision, /^[a-f0-9]{24}$/)
+  assert.deepEqual(releaseDetail.taskIds, [task.id, dependency.id])
+  assert.deepEqual(target.requests.map(({ id, child }) => [id, child]), [[release.id, undefined], [release.id, 'module-issues']])
+
+  const actor = { id: 'qa-bot' }
+  const session = { agent: { id: 'qa-session' } }
+  const tool = {
+    roomOf: id => id === scope.id ? { id, members: [actor.id] } : undefined,
+    botOf: id => id === actor.id ? actor : undefined,
+    selfOf: id => id === session.agent.id ? actor.id : undefined,
+    groupOwners: new Map([[session.agent.id, { roomId: scope.id }]]),
+    hasPlaneBoardAssociation: id => id === scope.id,
+    planeBoardBinding: () => ({ id: projectId, identifier: 'LOGIN', name: 'Login acceptance', workspace: target.workspace, baseUrl: target.baseUrl }),
+    secretValue: () => target.token,
+  }
+  installBoard(tool)
+  target.requests.length = 0
+  const all = await tool.planeBoardTool(session, { action: 'list' })
+  assert.equal(all.items.length, 79)
+  assert.ok(target.requests.every(request => request.method === 'GET' && request.id === undefined))
+
+  target.requests.length = 0
+  const filtered = await tool.planeBoardTool(session, { action: 'list', releaseId: release.id })
+  assert.deepEqual(filtered.items.map(item => item.id), [task.id, dependency.id])
+  assert.deepEqual(target.requests.filter(request => request.id !== undefined).map(({ id, child }) => [id, child]), [[release.id, undefined], [release.id, 'module-issues']])
+
+  target.requests.length = 0
+  assert.deepEqual(await tool.planeBoardTool(session, { action: 'show', taskId: task.id }), taskDetail)
+  assert.deepEqual(target.requests.filter(request => request.id !== undefined).map(({ id, child }) => [id, child]), [[task.id, undefined], [task.id, 'dependencies']])
+})
+
+test('Plane board reads report sanitized throttling and preserve Retry-After', async t => {
+  const target = await startPlane(t)
+  const app = startBoard(prepareHome(t, target), target)
+  t.after(app.stop)
+  await app.call('plane-session-context', { sessionId: scope.id, projectId })
+  target.limitReads('states')
+
+  const response = await app.raw('plane-board-view', { summary: true })
+  assert.equal(response.ok, false)
+  assert.deepEqual(response.error, { message: 'Plane returned HTTP 429.', code: 'bot/refused', details: { planeCode: 'rate-limited', retryAfter: 12 } })
+  assert.deepEqual(app.failures.filter(entry => entry.code === 'plane/rate-limited'), [
+    { source: 'api', text: 'plane-board-view: Plane rate limited the request.', code: 'plane/rate-limited' },
+  ])
+})
 
 async function loginCase(t, target, legacy) {
   const { direct, members, projectId, states } = target

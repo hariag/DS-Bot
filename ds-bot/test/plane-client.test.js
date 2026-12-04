@@ -165,7 +165,14 @@ test('linked groups open only the authoritative Plane board and fence stale writ
   const prerequisite = { ...task, id: 'prerequisite', identifier: 'TEAM-2', title: 'Required work' }
   const view = await fixture(t, ({ endpoint, payload }) => {
     if (endpoint === 'plane-board-source') return reply({ kind: 'plane', project: linked })
-    if (endpoint === 'plane-board-view') return reply({ project: linked, tasks: [task, prerequisite], releases: [], states })
+    if (endpoint === 'plane-board-view') {
+      assert.equal(payload.summary, true)
+      return reply({ project: linked, tasks: [task, prerequisite].map(({ revision, dependencies, ...item }) => item), releases: [], states })
+    }
+    if (endpoint === 'plane-board-detail') {
+      assert.deepEqual(payload, { scope, expectedProjectId: 'board', type: 'tasks', id: task.id })
+      return reply(task)
+    }
     assert.equal(endpoint, 'plane-board-command')
     return Response.json({ ok: false, error: { code: 'bot/refused', message: payload.expectedRevision === task.revision ? 'Unexpected revision' : 'Plane work item changed.' } })
   })
@@ -244,7 +251,13 @@ test('Plane board restores the same cancelled work item and assigns it to a late
   let release = { id: 'v4', name: 'v4', description: '', status: 'planned', taskIds: [], revision: 'release-1' }
   const view = await fixture(t, ({ endpoint, payload }) => {
     if (endpoint === 'plane-board-source') return reply({ kind: 'plane', project: linked })
-    if (endpoint === 'plane-board-view') return reply({ project: linked, tasks: [task], releases: [release], states })
+    if (endpoint === 'plane-board-view') {
+      assert.equal(payload.summary, true)
+      const { revision: taskRevision, dependencies, ...taskSummary } = task
+      const { revision: releaseRevision, taskIds, ...releaseSummary } = release
+      return reply({ project: linked, tasks: [taskSummary], releases: [releaseSummary], states })
+    }
+    if (endpoint === 'plane-board-detail') return reply(payload.type === 'tasks' ? task : release)
     assert.equal(endpoint, 'plane-board-command')
     if (payload.type === 'task-update') task = { ...task, stateId: payload.stateId, revision: 'task-2' }
     if (payload.type === 'release-members') release = { ...release, taskIds: payload.add, revision: 'release-2' }
