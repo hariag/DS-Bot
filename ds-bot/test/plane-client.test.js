@@ -263,6 +263,20 @@ test('a conversation change leaves no detached board portal behind', async (t) =
   assert.equal(document.querySelector('[data-bt-board-portal]'), null)
 })
 
+test('closing a populated Plane board dismisses it even while its parent stays mounted', async (t) => {
+  const linked = project('board', 'Team board')
+  let closed = 0
+  const view = await fixture(t, ({ endpoint }) => reply(endpoint === 'plane-board-source'
+    ? { kind: 'plane', project: linked }
+    : { project: linked, tasks: [], releases: [], states: [] }))
+  await view.render(h(TaskBoard, { scope: { kind: 'room', id: 'linked-group' }, title: 'Group', close: () => closed++ }))
+  assert.match(document.querySelector('[role=dialog]').textContent, /Team board · Plane/u)
+  await view.click('[role=dialog] button[aria-label="Close"]')
+  assert.equal(closed, 1)
+  assert.equal(document.querySelector('[data-bt-board-portal]'), null)
+  assert.equal(document.querySelector('[role=dialog]'), null)
+})
+
 test('Plane board restores the same cancelled work item and assigns it to a later release', async (t) => {
   const linked = project('board', 'Login')
   const states = [{ id: 'todo', name: 'To do', group: 'unstarted' }, { id: 'cancelled', name: 'Cancelled', group: 'cancelled' }]
