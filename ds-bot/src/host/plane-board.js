@@ -50,18 +50,20 @@ function taskView(item, states, project, dependencies) {
     id: item.id, identifier: item.identifier ?? (item.sequence_id == null ? item.id : `${project.identifier}-${item.sequence_id}`),
     title: item.name, description: typeof description === 'string' ? description : '',
     stateId: state, statusGroup: states.get(state)?.group ?? 'unknown', priority: item.priority ?? 'none',
-    revision: taskRevision(item, dependencies), dependencies, url: `${project.url}/issues/${encodeURIComponent(item.id)}`,
+    ...(dependencies === undefined ? {} : { revision: taskRevision(item, dependencies), dependencies }),
+    url: `${project.url}/issues/${encodeURIComponent(item.id)}`,
   }
 }
 
 function releaseView(module, items, project) {
   const description = typeof module.description === 'string' ? module.description : ''
   const saved = module.status === 'cancelled' ? description.match(historicalMembership) : null
-  const taskIds = [...new Set([...items.map(item => item.id), ...(saved?.[1].split(',') ?? [])])].sort()
+  const taskIds = items === undefined ? undefined : [...new Set([...items.map(item => item.id), ...(saved?.[1].split(',') ?? [])])].sort()
   return {
     id: module.id, name: module.name, description: saved === null ? description : description.slice(0, saved.index),
-    status: module.status, revision: revision([module.id, module.updated_at, module.name, description, module.status, taskIds]),
-    taskIds, url: `${project.url}/modules/${encodeURIComponent(module.id)}`,
+    status: module.status,
+    ...(taskIds === undefined ? {} : { revision: revision([module.id, module.updated_at, module.name, description, module.status, taskIds]), taskIds }),
+    url: `${project.url}/modules/${encodeURIComponent(module.id)}`,
   }
 }
 
@@ -115,12 +117,18 @@ export function install(rt, { createClient = createPlaneBoardClient } = {}) {
     return binding
   }
 
-  async function view(binding, signal) {
+  async function view(binding, signal, summary = false) {
     const api = clients(binding)
     const project = publicProject(binding)
     const options = { signal }
     const [items, states, modules] = await Promise.all([api.listWorkItems(undefined, options), api.listStates(options), api.listModules(undefined, options)])
     const stateById = new Map(states.map(item => [item.id, item]))
+    const publicStates = states.map(({ id, name, group }) => ({ id, name, group }))
+    if (summary) return {
+      project, states: publicStates,
+      tasks: items.map(item => taskView(item, stateById, project)),
+      releases: modules.map(module => releaseView(module, undefined, project)),
+    }
     const projectItemIds = new Set(items.map(item => item.id))
     const [tasks, releases] = await Promise.all([
       mapBatches(items, async item => {
@@ -129,7 +137,26 @@ export function install(rt, { createClient = createPlaneBoardClient } = {}) {
       }),
       mapBatches(modules, async module => releaseView(module, await api.listModuleWorkItems(module.id, options), project)),
     ])
-    return { project, tasks, releases, states: states.map(({ id, name, group }) => ({ id, name, group })) }
+    return { project, tasks, releases, states: publicStates }
+  }
+
+  async function detail(binding, { type, id }, signal) {
+    if (!recordId(id) || (type !== 'tasks' && type !== 'releases')) throw boardError('Choose a valid Plane record.')
+    const api = clients(binding)
+    const project = publicProject(binding)
+    const options = { signal }
+    if (type === 'tasks') {
+      const [items, states, item] = await Promise.all([api.listWorkItems(undefined, options), api.listStates(options), api.getWorkItem(id, options)])
+      const projectItemIds = new Set(items.map(record => record.id))
+      if (!projectItemIds.has(id)) throw boardError('This work item is unavailable in the bound Plane project.', 'bot/not-found')
+      const dependencies = await dependenciesOf(api, id, { ...options, projectItemIds })
+      return taskView(item, new Map(states.map(state => [state.id, state])), project, dependencies)
+    }
+    const module = await api.getModule(id, options)
+    if (binding.legacy && !(await api.listModules(undefined, options)).some(record => record.id === id)) {
+      throw boardError('This release is unavailable in the bound Plane project.', 'bot/not-found')
+    }
+    return releaseView(module, await api.listModuleWorkItems(id, options), project)
   }
 
   async function command(body, binding, guard) {
@@ -271,7 +298,13 @@ export function install(rt, { createClient = createPlaneBoardClient } = {}) {
       return binding === undefined ? { kind: 'local' } : { kind: 'plane', project: publicProject(binding) }
     }
     const binding = requireBinding(scope, body.expectedProjectId)
-    if (endpoint === 'plane-board-view') return view(binding, signal)
+    if (endpoint === 'plane-board-view') return view(binding, signal, body.summary === true)
+    if (endpoint === 'plane-board-detail') {
+      if (body.expectedProjectId !== binding.id) throw boardError('Reopen the Plane board to read this record.', 'bot/refused')
+      const result = await detail(binding, body, signal)
+      requireBinding(scope, binding.id, keyOf(binding))
+      return result
+    }
     if (body.expectedProjectId !== binding.id) throw boardError('Reopen the Plane board before saving.', 'bot/refused')
     const key = keyOf(binding)
     const guard = () => {
@@ -296,16 +329,12 @@ export function install(rt, { createClient = createPlaneBoardClient } = {}) {
       throw boardError('Task board is unavailable in this conversation.', 'bot/refused')
     }
     const binding = requireBinding({ kind: 'room', id: roomId })
-    const api = clients(binding)
-    const project = publicProject(binding)
-    if (args.action === 'show') {
-      const [item, states, dependencies] = await Promise.all([api.getWorkItem(args.taskId), api.listStates(), dependenciesOf(api, args.taskId)])
-      return taskView(item, new Map(states.map(state => [state.id, state])), project, dependencies)
-    }
+    if (args.action === 'show') return detail(binding, { type: 'tasks', id: args.taskId })
     if (args.action !== 'list') throw boardError('Use the group’s Plane board to confirm edits to Plane work items.', 'bot/refused')
-    const snapshot = await view(binding)
-    const release = snapshot.releases.find(record => record.id === args.releaseId)
-    const records = args.kind === 'release' ? snapshot.releases : snapshot.tasks.filter(item => args.releaseId === undefined || release?.taskIds.includes(item.id))
+    const { project, tasks, releases } = await view(binding, undefined, true)
+    const selectedRelease = args.kind === 'release' ? undefined : releases.find(record => record.id === args.releaseId)
+    const members = selectedRelease === undefined ? undefined : await detail(binding, { type: 'releases', id: selectedRelease.id })
+    const records = args.kind === 'release' ? releases : tasks.filter(item => args.releaseId === undefined || members?.taskIds.includes(item.id))
     const query = typeof args.query === 'string' ? args.query.toLowerCase() : ''
     return { source: 'plane', project, items: records.filter(item => [item.id, item.identifier, item.name, item.title].some(part => part?.toLowerCase().includes(query))).slice(0, 100) }
   }

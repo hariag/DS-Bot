@@ -156,7 +156,7 @@ function BoardRows({ rows, view, states, open }) {
   return rows.map(item => {
     const hint = view === 'tasks'
       ? [item.identifier, stateNames.get(item.stateId) ?? item.statusGroup, t(PRIORITIES.find(([key]) => key === item.priority)?.[1] ?? 'None')]
-      : [releaseLabel(item.status), t('{count} work items', { count: item.taskIds.length })]
+      : [releaseLabel(item.status), Array.isArray(item.taskIds) ? t('{count} work items', { count: item.taskIds.length }) : '']
     return h(SettingRow, { key: item.id, label: item.title ?? item.name, hint: hint.filter(Boolean).join(' · ') },
       h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => open(item) }, t('Details')))
   })
@@ -181,18 +181,49 @@ export function PlaneBoard({ scope, project, close, request = call, initialCardI
   const [busy, setBusy] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
   const reading = useRef(null)
+  const readingDetail = useRef(null)
   const saving = useRef(false)
   const attempt = useRef(null)
   const active = useRef(false)
   const firstCard = useRef(initialCardId)
   const roomId = scope.id
+  const openRecord = useCallback(async (type, id) => {
+    readingDetail.current?.abort()
+    const controller = new AbortController()
+    readingDetail.current = controller
+    setSelected({ type, loading: true })
+    setError('')
+    try {
+      const item = await readBoard(request, 'plane-board-detail', {
+        scope: { kind: 'room', id: roomId }, expectedProjectId: project.id, type, id,
+      }, controller)
+      if (!active.current || controller.signal.aborted) return
+      const links = type === 'tasks' ? item?.dependencies : item?.taskIds
+      if (item?.id !== id || typeof item.revision !== 'string' || !Array.isArray(links)) throw new Error(t('Invalid board response'))
+      setSelected({ type, item })
+    } catch (caught) {
+      if (active.current && readingDetail.current === controller) {
+        setSelected(null)
+        setError(hostText(caught?.message) || t('Unable to load board'))
+      }
+    } finally {
+      if (readingDetail.current === controller) readingDetail.current = null
+    }
+  }, [request, roomId, project.id])
+  const closeRecord = () => {
+    const detail = readingDetail.current
+    readingDetail.current = null
+    detail?.abort()
+    setSelected(null)
+    setError('')
+  }
   const load = useCallback(async () => {
     if (reading.current || saving.current || !active.current) return
     const controller = new AbortController()
     reading.current = controller
     setRefreshing(true)
     try {
-      const result = await readBoard(request, 'plane-board-view', { scope: { kind: 'room', id: roomId } }, controller)
+      const result = await readBoard(request, 'plane-board-view', { scope: { kind: 'room', id: roomId }, summary: true }, controller)
       if (!active.current || controller.signal.aborted) return
       if (result?.project?.id && result.project.id !== project.id) { sourceChanged?.(); return }
       if (!result?.project?.id || !Array.isArray(result.tasks) || !Array.isArray(result.releases) || !Array.isArray(result.states)) {
@@ -201,14 +232,14 @@ export function PlaneBoard({ scope, project, close, request = call, initialCardI
       setData(result)
       setError('')
       const selectedItem = result.tasks.find(task => task.id === firstCard.current)
-      if (selectedItem) setSelected({ type: 'tasks', item: selectedItem })
+      if (selectedItem) void openRecord('tasks', selectedItem.id)
       firstCard.current = undefined
     } catch (caught) {
       if (active.current && reading.current === controller) setError(hostText(caught?.message) || t('Unable to load board'))
     } finally {
       if (reading.current === controller) { reading.current = null; if (active.current) setRefreshing(false) }
     }
-  }, [request, roomId, project.id, sourceChanged])
+  }, [request, roomId, project.id, sourceChanged, openRecord])
   useEffect(() => {
     active.current = true
     void load()
@@ -219,6 +250,8 @@ export function PlaneBoard({ scope, project, close, request = call, initialCardI
       active.current = false
       reading.current?.abort()
       reading.current = null
+      readingDetail.current?.abort()
+      readingDetail.current = null
       clearInterval(timer)
       globalThis.window?.removeEventListener('focus', refresh)
     }
@@ -259,8 +292,9 @@ export function PlaneBoard({ scope, project, close, request = call, initialCardI
     h('div', { className: 'bt-plane-board-content' },
     h(StatusAlert, { error }),
     selected ? h('div', null,
-      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: () => { setSelected(null); setError('') } }, t('Back')),
-      h(selected.type === 'tasks' ? TaskEditor : ReleaseEditor, { key: selected.item?.id ?? 'new', item: selected.item, tasks: data.tasks, states: data.states, busy, canWrite, save }))
+      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: closeRecord }, t('Back')),
+      selected.loading ? h(StatusAlert, { notice: t('Loading…') })
+        : h(selected.type === 'tasks' ? TaskEditor : ReleaseEditor, { key: selected.item?.id ?? 'new', item: selected.item, tasks: data.tasks, states: data.states, busy, canWrite, save }))
       : h('div', null,
         h(SettingSection, null,
           h(SettingRow, { label: h(Segmented, { value: view, label: t('View') }, [['tasks', 'Work items'], ['releases', 'Releases']].map(([id, label]) =>
@@ -269,5 +303,5 @@ export function PlaneBoard({ scope, project, close, request = call, initialCardI
           h(PlaneLink, { href: data.project.url ?? project.url })),
           h(SettingRow, { label: h(SearchInput, { value: search, onChange: setSearch }) }, canWrite ? h('button', { type: 'button', className: 'bt-send bt-soft-sm', onClick: () => setSelected({ type: view }) }, newLabel) : null)),
         h(SettingSection, null,
-          rows.length === 0 ? h(EmptyState, null, t('No matching items.')) : h(BoardRows, { rows, view, states: data.states, open: item => setSelected({ type: view, item }) })))))
+          rows.length === 0 ? h(EmptyState, null, t('No matching items.')) : h(BoardRows, { rows, view, states: data.states, open: item => void openRecord(view, item.id) })))))
 }
