@@ -1405,6 +1405,37 @@ test('a post during a running round with report_back gets the replies of the mem
   assert.doesNotMatch(text(report), /看一下文档|Writer/)
 })
 
+test('a standalone named group request reports before an unrelated long-running member finishes', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const host = await start(t, undefined, undefined, undefined, { d: { name: 'Reviewer', role: 'Lead' } }, undefined, { mainBotIds: ['a', 'd'] })
+  await host.tool('post_to_group', { group: 'Ops', message: '@Writer check the migration' }, 'a')
+  const first = host.round('c-isolated-first', host.takePost())
+  await settle(() => host.agentOf('gb').calls.length === 1)
+  host.begin('gb')
+  host.emit('gb', 'tool/call', { callId: 'long-work', name: 'pwsh', arguments: '{}' })
+  t.mock.timers.tick(ROOM_WORK_GRACE_MS)
+  await settle(() => first() !== undefined)
+  assert.equal(host.agentOf('a').calls.length, 0)
+
+  await host.tool('post_to_group', { group: 'Ops', message: '@Tester check the release' }, 'd')
+  const second = host.round('c-isolated-second', host.takePost())
+  await settle(() => host.agentOf('gc').calls.length === 1)
+  host.begin('gc')
+  host.finish('gc', 'RELEASE-CHECK-RESULT')
+  await settle(() => second() !== undefined && host.agentOf('d').calls.length === 1)
+  assert.match(text(host.agentOf('d').calls[0]), /RELEASE-CHECK-RESULT/)
+  assert.equal(host.agentOf('a').calls.length, 0)
+
+  host.emit('gb', 'tool/result', { callId: 'long-work' })
+  host.finish('gb', 'MIGRATION-CHECK-RESULT')
+  await settle(() => host.agentOf('r1').calls.length === 1)
+  const late = host.round('c-isolated-late', host.takePost())
+  await settle(() => late() !== undefined && host.agentOf('a').calls.length === 1)
+  assert.match(text(host.agentOf('a').calls[0]), /MIGRATION-CHECK-RESULT/)
+  assert.doesNotMatch(text(host.agentOf('a').calls[0]), /RELEASE-CHECK-RESULT/)
+  assert.equal(host.agentOf('d').calls.length, 1)
+})
+
 test('a late reply during a running round is logged at once, called in that round and not repeated', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const host = await start(t)
