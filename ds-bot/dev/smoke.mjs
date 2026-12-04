@@ -53,6 +53,9 @@ async function api(endpoint, payload = {}) {
     method: 'POST',
     headers: { 'content-type': 'application/json', cookie },
     body: JSON.stringify({ endpoint, payload }),
+  }).catch(error => {
+    const code = error.cause?.code ?? error.code
+    throw new Error(`${endpoint}: ${error.message}${code ? ` (${code})` : ''}`, { cause: error })
   })
   const result = await response.json()
   if (!result.ok) throw new Error(`${endpoint}: ${result.error?.message ?? JSON.stringify(result)}`)
@@ -313,9 +316,11 @@ await step('a Bot outside the group does not read it', async () => {
   // session has the memory tools; wait for the kickoff's model call to land.
   const mark = mockLog().length
   const outsider = await api('create-bot', { name: 'Outsider', role: 'Tester', instructions: 'Test.' })
-  for (const deadline = Date.now() + STEP_TIMEOUT_MS; Date.now() < deadline; await sleep(200)) {
-    if (mockLog().slice(mark).some(entry => String(entry.first).includes('just created you'))) break
-  }
+  // The setup prompt and memory precede the kickoff, so check the last message.
+  const receivedKickoff = () => mockLog().slice(mark).some(entry => /just created you|用户刚创建了你/.test(String(entry.last)))
+  const deadline = Date.now() + STEP_TIMEOUT_MS
+  while (!receivedKickoff() && Date.now() < deadline) await sleep(200)
+  if (!receivedKickoff()) throw new Error('Outsider kickoff did not reach the mock model')
   await settle()
   return send(outsider.id, '回忆 out')
 }, (_value, calls) => expect(saidText(calls, /记忆里有：\nNothing in your memory and the team memory mentions "out"/), 'Outsider found it'))
@@ -349,7 +354,8 @@ const writerParts = () => (botNamed('Writer').segments ?? []).length
 const partsBeforeWork = writerParts()
 const workMark = mockLog().length
 for (const round of [1, 2, 3]) {
-  await step(`Writer keeps working ${round}`, () => send(botNamed('Writer').id, `长文 30 阶段未完 第${round}节`))
+  // Several replies cross the check line without the latest retained reply filling it again.
+  await step(`Writer keeps working ${round}`, () => send(botNamed('Writer').id, `长文 14 阶段未完 第${round}节`))
 }
 await step('Writer condensed in place, not switched', () => api('state'), () => {
   const calls = mockLog().slice(workMark)
