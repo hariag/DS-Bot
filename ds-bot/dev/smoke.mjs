@@ -49,10 +49,15 @@ async function login() {
 
 const cookie = await login()
 async function api(endpoint, payload = {}) {
-  const response = await fetch(`${BASE}/api/bot`, {
+  const request = () => fetch(`${BASE}/api/bot`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', cookie },
     body: JSON.stringify({ endpoint, payload }),
+  })
+  // A reset while polling does not warrant retrying the mutation that preceded it.
+  const response = await request().catch(error => {
+    if (endpoint === 'state' && error.cause?.code === 'ECONNRESET') return request()
+    throw error
   }).catch(error => {
     const code = error.cause?.code ?? error.code
     throw new Error(`${endpoint}: ${error.message}${code ? ` (${code})` : ''}`, { cause: error })
