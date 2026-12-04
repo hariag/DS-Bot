@@ -463,7 +463,15 @@ await step('Chief sees its attached MCP and skill', () => send(chief().id, '查�
 })
 
 const capabilityRoom = await api('create-room', { name: 'Capability smoke', members: [chief().id, botNamed('Coder').id], admin: chief().id })
-await step('Chief first group turn sees its attached MCP and skill', () => send(capabilityRoom.id, '查能力 smoke'), (_value, calls) => {
+await step('Chief first group turn sees its attached MCP and skill', async () => {
+  const chiefId = chief().id
+  await send(capabilityRoom.id, '查能力 smoke')
+  for (const deadline = Date.now() + STEP_TIMEOUT_MS; Date.now() < deadline; await sleep(200)) {
+    const log = state().rooms[capabilityRoom.id]?.log ?? []
+    if (log.some(line => line.botId === chiefId && line.kind === undefined && line.text?.startsWith('Chief 能力：'))) return
+  }
+  throw new Error("Chief's capability reply did not reach the group")
+}, (_value, calls) => {
   const report = reportOf(calls, 'Chief')
   return expect(report?.endsWith(sees), `Chief reported ${report} in the group`)
 })
