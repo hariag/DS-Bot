@@ -1,4 +1,4 @@
-import { createElement as h, useCallback, useEffect, useRef, useState } from 'react'
+import { createElement as h, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { call } from './api.js'
 import { noteClientError } from './diagnostics.js'
 import { hostText, t } from './i18n.js'
@@ -244,6 +244,7 @@ export function PlaneBoard({ scope, project, close, request = call, initialCardI
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
+  const content = useRef(null)
   const reading = useRef(null)
   const readingDetail = useRef(null)
   const readingCycles = useRef(null)
@@ -252,6 +253,7 @@ export function PlaneBoard({ scope, project, close, request = call, initialCardI
   const active = useRef(false)
   const firstCard = useRef(initialCardId)
   const roomId = scope.id
+  useLayoutEffect(() => { if (content.current) content.current.scrollTop = 0 }, [view, layout])
   const openRecord = useCallback(async (type, id) => {
     readingDetail.current?.abort()
     const controller = new AbortController()
@@ -401,23 +403,24 @@ export function PlaneBoard({ scope, project, close, request = call, initialCardI
   const waitingForCycles = cycleList && !cycles.items && !cycles.error
   const refreshList = cycleList ? loadCycles : load
   return h(Dialog, { title, label: title, className: 'bt-plane-board-dialog', size: 'lg', focusTrap: true, onClose: close },
-    h('div', { className: 'bt-plane-board-content' },
+    h('div', { className: 'bt-plane-board-content', ref: content },
     h(StatusAlert, { error }),
-    selected ? h('div', null,
+    selected ? h('div', { className: 'bt-plane-board-detail' },
       h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: closeRecord }, t('Back')),
       selected.loading ? h(StatusAlert, { notice: t('Loading…') })
         : h(Editors[selected.type], { key: selected.item?.id ?? 'new', item: selected.item, tasks: data.tasks, states: data.states, busy, canWrite, save })) : null,
       h('div', { hidden: Boolean(selected) },
-        h('div', { className: 'bt-plane-board-toolbar' },
-          h(Choice, { value: view, label: t('View'), options: VIEWS, pick: id => { setView(id); setSearch('') } }),
-          h('div', { className: 'bt-plane-board-actions' },
-            h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: cycleList ? cycles.pending : refreshing, onClick: () => void refreshList() }, t('Refresh')),
-            h(PlaneLink, { href: data.project.url ?? project.url }))),
-        h('div', { className: 'bt-plane-board-toolbar' },
-          view === 'tasks' ? h(Choice, { value: layout, label: t('Layout'), options: LAYOUTS, pick: setLayout }) : null,
-          h('div', { className: 'bt-plane-board-actions' },
-            h(SearchInput, { value: search, onChange: setSearch }),
-            canWrite ? h('button', { type: 'button', className: 'bt-send bt-soft-sm', onClick: () => setSelected({ type: view }) }, t(NEW_LABELS[view])) : null)),
+        h('div', { className: 'bt-plane-board-controls' },
+          h('div', { className: 'bt-plane-board-toolbar' },
+            h(Choice, { value: view, label: t('View'), options: VIEWS, pick: id => { setView(id); setSearch('') } }),
+            h('div', { className: 'bt-plane-board-actions' },
+              h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: cycleList ? cycles.pending : refreshing, onClick: () => void refreshList() }, t('Refresh')),
+              h(PlaneLink, { href: data.project.url ?? project.url }))),
+          h('div', { className: 'bt-plane-board-toolbar' },
+            view === 'tasks' ? h(Choice, { value: layout, label: t('Layout'), options: LAYOUTS, pick: setLayout }) : null,
+            h('div', { className: 'bt-plane-board-actions' },
+              h(SearchInput, { value: search, onChange: setSearch }),
+              canWrite ? h('button', { type: 'button', className: 'bt-send bt-soft-sm', onClick: () => setSelected({ type: view }) }, t(NEW_LABELS[view])) : null))),
         cycleList ? h(StatusAlert, { error: cycles.error, notice: waitingForCycles ? t('Loading…') : '' }) : null,
         view === 'tasks'
           ? h(PlaneWorkItems, { layout, items: rows, states: data.states, onOpen: item => void openRecord('tasks', item.id) })

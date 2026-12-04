@@ -40285,25 +40285,26 @@ function stepMenuFocus(menu, event, trigger) {
 
 // src/client/plane-board-layouts-css.js
 var PLANE_BOARD_LAYOUTS_CSS = `
-.bt-plane-work-layout{min-width:0;color:var(--bt-ink)}
-.bt-plane-work-layout small,.bt-plane-work-muted{display:block;margin:0;color:var(--bt-ink-2);font-size:12px;line-height:1.4}
-.bt-plane-work-layout h4{display:flex;align-items:center;gap:8px;margin:0;font-size:13px;min-height:23px}
+.bt-plane-work-layout{min-width:0;color:var(--bt-ink);font-size:14px;line-height:1.45}
+.bt-plane-work-layout small,.bt-plane-work-muted{display:block;margin:0;color:var(--bt-ink-2);font-size:13px;line-height:1.4}
+.bt-plane-work-layout h4{display:flex;align-items:center;gap:8px;margin:0;font-size:14px;line-height:20px;font-weight:600;min-height:24px}
 .bt-plane-work-layout button:focus-visible,.bt-plane-work-layout [tabindex]:focus-visible{outline:2px solid var(--bt-accent);outline-offset:1px}
 .bt-plane-work-count{color:var(--bt-ink-2);font-variant-numeric:tabular-nums;font-weight:400}
 .bt-plane-work-list{list-style:none;padding:0;margin:0;border:1px solid var(--bt-line);border-radius:10px;background:var(--bt-card)}
-.bt-plane-work-list-item{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:12px;padding:9px 12px}
+.bt-plane-work-list-item{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:16px;padding:12px 14px}
 .bt-plane-work-list-item+.bt-plane-work-list-item{border-top:1px solid var(--bt-line)}
 .bt-plane-work-list-item strong,.bt-plane-work-card strong,.bt-plane-work-link{overflow-wrap:anywhere}
+.bt-plane-work-list-item strong,.bt-plane-work-card strong{display:block;margin-bottom:3px;font-weight:600}
 .bt-plane-work-kanban,.bt-plane-work-scroll{max-width:100%;overflow:auto;border-radius:10px}
-.bt-plane-work-kanban{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(174px,1fr);gap:8px;padding:3px}
-.bt-plane-work-column{min-width:0;display:flex;flex-direction:column;gap:8px;padding:9px;border:1px solid var(--bt-line);border-radius:10px;background:var(--bt-sidebar)}
-.bt-plane-work-card{min-width:0;display:block;width:100%;padding:8px 9px;border:1px solid var(--bt-line);border-radius:7px;background:var(--bt-card);text-align:left;color:inherit;font:inherit;cursor:pointer}
+.bt-plane-work-kanban{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(208px,1fr);align-items:start;gap:12px;padding:2px 2px 10px}
+.bt-plane-work-column{min-width:0;display:flex;flex-direction:column;gap:10px;padding:12px;border:1px solid var(--bt-line);border-radius:12px;background:var(--bt-sidebar)}
+.bt-plane-work-card{min-width:0;display:block;width:100%;padding:10px 12px;border:1px solid var(--bt-line);border-radius:9px;background:var(--bt-card);text-align:left;color:inherit;font:inherit;cursor:pointer}
 .bt-plane-work-card:hover,.bt-plane-work-link:hover{background:var(--bt-hover)}
-.bt-plane-work-table{width:100%;min-width:530px;border-spacing:0;border:1px solid var(--bt-line);border-radius:10px;background:var(--bt-card)}
-.bt-plane-work-table th,.bt-plane-work-table td{padding:8px 10px;text-align:left;vertical-align:top;border-bottom:1px solid var(--bt-line)}
-.bt-plane-work-table th{background:var(--bt-sidebar);font-size:12px;color:var(--bt-ink-2)}
+.bt-plane-work-table{width:100%;min-width:580px;border-spacing:0;border:1px solid var(--bt-line);border-radius:10px;background:var(--bt-card)}
+.bt-plane-work-table th,.bt-plane-work-table td{padding:10px 14px;text-align:left;vertical-align:top;border-bottom:1px solid var(--bt-line)}
+.bt-plane-work-table th{background:var(--bt-sidebar);font-size:13px;font-weight:600;color:var(--bt-ink-2)}
 .bt-plane-work-table tr:last-child td{border-bottom:0}
-.bt-plane-work-link{display:inline-block;max-width:100%;padding:2px 3px;border:0;border-radius:4px;background:none;color:inherit;text-align:left;font:inherit;cursor:pointer}
+.bt-plane-work-link{display:inline-block;max-width:100%;padding:2px 3px;border:0;border-radius:4px;background:none;color:inherit;text-align:left;font:inherit;font-weight:500;cursor:pointer}
 .bt-plane-work-unscheduled{display:flex;flex-direction:column;gap:6px;padding:9px 11px;border:1px solid var(--bt-line);border-radius:10px;background:var(--bt-card)}
 .bt-plane-work-unscheduled>div{display:flex;flex-wrap:wrap;gap:4px 8px}
 .bt-plane-work-calendar,.bt-plane-work-timeline{display:flex;flex-direction:column;gap:10px}
@@ -40320,7 +40321,7 @@ var PLANE_BOARD_LAYOUTS_CSS = `
 .bt-plane-work-day.is-outside{background:var(--bt-main);color:var(--bt-ink-3)}
 .bt-plane-work-day time[aria-current]{color:var(--bt-accent);font-weight:600}
 .bt-plane-work-calendar-events{position:relative;padding:26px 0 5px;grid-auto-rows:22px;pointer-events:none}
-.bt-plane-work-event{--bt-plane-work-color:var(--bt-accent);display:block;height:19px;padding:0 5px;border:0;border-inline-start:2px solid var(--bt-plane-work-color);border-radius:4px;background:color-mix(in srgb,var(--bt-plane-work-color) 14%,var(--bt-card));color:var(--bt-ink);text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font:inherit;font-size:11px;cursor:pointer}
+.bt-plane-work-event{--bt-plane-work-color:var(--bt-accent);display:block;height:21px;padding:0 6px;border:0;border-inline-start:2px solid var(--bt-plane-work-color);border-radius:5px;background:color-mix(in srgb,var(--bt-plane-work-color) 14%,var(--bt-card));color:var(--bt-ink);text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font:inherit;font-size:12px;cursor:pointer}
 .bt-plane-work-event:hover{background:color-mix(in srgb,var(--bt-plane-work-color) 23%,var(--bt-card))}
 .bt-plane-work-event[data-priority="urgent"]{--bt-plane-work-color:var(--bt-danger)}
 .bt-plane-work-event[data-priority="high"]{--bt-plane-work-color:var(--bt-star)}
@@ -43017,13 +43018,19 @@ body[data-ds-dark-theme] .bt-menu{background:color-mix(in srgb,var(--bt-card) 96
 .bt-plane-session>.bt-sel{min-width:0;max-width:110px}
 .bt-ui-dialog-mask.bt-plane-board-status-mask{background:transparent;pointer-events:none}
 .bt-plane-board-status-mask>.bt-ui-dialog{pointer-events:auto}
-.bt-plane-board-dialog{width:min(1120px,100%)}
+.bt-plane-board-dialog{--bt-plane-board-gutter:clamp(12px,1.5vw,24px);width:min(1560px,100%);max-height:min(900px,calc(100% - 16px))}
+.bt-plane-board-dialog>.bt-ui-dialog-head{padding:16px var(--bt-plane-board-gutter) 10px;border-bottom:1px solid var(--bt-line)}
+.bt-plane-board-dialog .bt-ui-dialog-title{font-size:18px;line-height:24px}
 .bt-plane-board-content{min-height:0;overflow:auto;padding:12px 16px 16px}
+.bt-plane-board-dialog>.bt-plane-board-content{overflow-anchor:none;scrollbar-gutter:stable;padding:0 var(--bt-plane-board-gutter) 18px;font-size:14px;line-height:1.45}
+.bt-plane-board-content>.bt-error,.bt-plane-board-detail{margin-top:12px}
+.bt-plane-board-controls{position:sticky;top:0;z-index:3;display:grid;gap:8px;padding:12px 0;margin-bottom:14px;border-bottom:1px solid var(--bt-line);background:var(--bt-main)}
 .bt-plane-board-toolbar,.bt-plane-board-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-width:0}
-.bt-plane-board-toolbar{justify-content:space-between;margin-bottom:8px}
+.bt-plane-board-toolbar{justify-content:space-between}
 .bt-plane-board-actions{margin-inline-start:auto}
-.bt-plane-board-actions .bt-ui-search{flex:1 1 105px;max-width:190px}
+.bt-plane-board-actions .bt-ui-search{flex:1 1 105px;width:clamp(140px,18vw,240px)}
 .bt-plane-board-toolbar>.bt-seg{max-width:100%;overflow-x:auto;scrollbar-width:thin}
+.bt-plane-board-toolbar>.bt-seg button{font-weight:500}
 .bt-plane-board-content .bt-plane-board-field{flex-direction:column;align-items:stretch;gap:6px}
 .bt-plane-board-field>.bt-set-copy{flex:none}
 .bt-plane-board-area{min-height:76px;height:auto;padding:8px 11px;resize:vertical}
@@ -83416,6 +83423,7 @@ function PlaneBoard({ scope, project, close, request: request2 = call, initialCa
   const [error, setError] = (0, import_react90.useState)("");
   const [busy, setBusy] = (0, import_react90.useState)(false);
   const [refreshing, setRefreshing] = (0, import_react90.useState)(false);
+  const content = (0, import_react90.useRef)(null);
   const reading = (0, import_react90.useRef)(null);
   const readingDetail = (0, import_react90.useRef)(null);
   const readingCycles = (0, import_react90.useRef)(null);
@@ -83424,6 +83432,9 @@ function PlaneBoard({ scope, project, close, request: request2 = call, initialCa
   const active = (0, import_react90.useRef)(false);
   const firstCard = (0, import_react90.useRef)(initialCardId);
   const roomId = scope.id;
+  (0, import_react90.useLayoutEffect)(() => {
+    if (content.current) content.current.scrollTop = 0;
+  }, [view, layout]);
   const openRecord = (0, import_react90.useCallback)(async (type, id) => {
     readingDetail.current?.abort();
     const controller = new AbortController();
@@ -83589,11 +83600,11 @@ function PlaneBoard({ scope, project, close, request: request2 = call, initialCa
     { title, label: title, className: "bt-plane-board-dialog", size: "lg", focusTrap: true, onClose: close },
     (0, import_react90.createElement)(
       "div",
-      { className: "bt-plane-board-content" },
+      { className: "bt-plane-board-content", ref: content },
       (0, import_react90.createElement)(StatusAlert, { error }),
       selected ? (0, import_react90.createElement)(
         "div",
-        null,
+        { className: "bt-plane-board-detail" },
         (0, import_react90.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: closeRecord }, t("Back")),
         selected.loading ? (0, import_react90.createElement)(StatusAlert, { notice: t("Loading…") }) : (0, import_react90.createElement)(Editors[selected.type], { key: selected.item?.id ?? "new", item: selected.item, tasks: data.tasks, states: data.states, busy, canWrite, save })
       ) : null,
@@ -83602,27 +83613,31 @@ function PlaneBoard({ scope, project, close, request: request2 = call, initialCa
         { hidden: Boolean(selected) },
         (0, import_react90.createElement)(
           "div",
-          { className: "bt-plane-board-toolbar" },
-          (0, import_react90.createElement)(Choice, { value: view, label: t("View"), options: VIEWS, pick: (id) => {
-            setView(id);
-            setSearch("");
-          } }),
+          { className: "bt-plane-board-controls" },
           (0, import_react90.createElement)(
             "div",
-            { className: "bt-plane-board-actions" },
-            (0, import_react90.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: cycleList ? cycles.pending : refreshing, onClick: () => void refreshList() }, t("Refresh")),
-            (0, import_react90.createElement)(PlaneLink, { href: data.project.url ?? project.url })
-          )
-        ),
-        (0, import_react90.createElement)(
-          "div",
-          { className: "bt-plane-board-toolbar" },
-          view === "tasks" ? (0, import_react90.createElement)(Choice, { value: layout, label: t("Layout"), options: LAYOUTS2, pick: setLayout }) : null,
+            { className: "bt-plane-board-toolbar" },
+            (0, import_react90.createElement)(Choice, { value: view, label: t("View"), options: VIEWS, pick: (id) => {
+              setView(id);
+              setSearch("");
+            } }),
+            (0, import_react90.createElement)(
+              "div",
+              { className: "bt-plane-board-actions" },
+              (0, import_react90.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: cycleList ? cycles.pending : refreshing, onClick: () => void refreshList() }, t("Refresh")),
+              (0, import_react90.createElement)(PlaneLink, { href: data.project.url ?? project.url })
+            )
+          ),
           (0, import_react90.createElement)(
             "div",
-            { className: "bt-plane-board-actions" },
-            (0, import_react90.createElement)(SearchInput, { value: search, onChange: setSearch }),
-            canWrite ? (0, import_react90.createElement)("button", { type: "button", className: "bt-send bt-soft-sm", onClick: () => setSelected({ type: view }) }, t(NEW_LABELS[view])) : null
+            { className: "bt-plane-board-toolbar" },
+            view === "tasks" ? (0, import_react90.createElement)(Choice, { value: layout, label: t("Layout"), options: LAYOUTS2, pick: setLayout }) : null,
+            (0, import_react90.createElement)(
+              "div",
+              { className: "bt-plane-board-actions" },
+              (0, import_react90.createElement)(SearchInput, { value: search, onChange: setSearch }),
+              canWrite ? (0, import_react90.createElement)("button", { type: "button", className: "bt-send bt-soft-sm", onClick: () => setSelected({ type: view }) }, t(NEW_LABELS[view])) : null
+            )
           )
         ),
         cycleList ? (0, import_react90.createElement)(StatusAlert, { error: cycles.error, notice: waitingForCycles ? t("Loading…") : "" }) : null,

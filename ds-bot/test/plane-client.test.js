@@ -216,7 +216,10 @@ test('Plane work item layouts reuse the same data and date edits write to the op
   await view.render(h(TaskBoard, { scope, title: 'Login', close() {} }))
   const options = { List: '.bt-plane-work-list-item button', Board: '.bt-plane-work-card', Calendar: '.bt-plane-work-calendar-event', Table: 'table tbody button', Timeline: '.bt-plane-work-timeline-event' }
   for (const [name, selector] of Object.entries(options)) {
+    const content = document.querySelector('.bt-plane-board-content')
+    if (name !== 'List') content.scrollTop = 260
     await view.clickText(name)
+    assert.equal(content.scrollTop, 0, 'a new layout starts at the top')
     assert.ok(document.querySelector(selector), name)
     await view.click(selector)
     assert.equal(document.querySelector('input[required]').value, task.title)
