@@ -51,6 +51,31 @@ test('uses complete project-scoped v1 paging and partial Work Item writes', asyn
   ])
 })
 
+test('normalizes paginated cycle work item IDs and scopes the exact membership writes', async () => {
+  const project = `${base('v1')}/`
+  const members = `${project}cycles/cycle/cycle-issues/`
+  const { client, calls } = clientWith(({ path, query, method }) => {
+    if (path === project) return response({ id: PROJECT, timezone: 'Asia/Shanghai' })
+    if (method === 'GET' && path === members) return response(query.cursor === undefined
+      ? { results: [row('current', { bridge_id: 'link-a' })], next_page_results: true, next_cursor: 'more' }
+      : { results: [row('link-b', { issue: 'legacy', cycle: 'cycle' }), row('link-c', { issue: row('expanded'), cycle: 'cycle' })] })
+    if (method === 'GET' && path.includes('/wrong-project/')) {
+      return response({ results: [row('link-d', { issue: { id: 'foreign-item', project: 'outside-project' } })] })
+    }
+    if (method === 'POST' && path === members) return response([])
+    if (method === 'DELETE' && path === `${members}legacy/`) return response(null, 204)
+    assert.fail(`Unexpected ${method} ${path}`)
+  })
+  assert.equal((await client.getProject()).timezone, 'Asia/Shanghai')
+  assert.deepEqual((await client.listCycleWorkItems('cycle')).map(item => item.id), ['current', 'legacy', 'expanded'])
+  await assert.rejects(client.listCycleWorkItems('wrong-project'), { code: 'scope-mismatch' })
+  await client.addCycleWorkItems('cycle', ['added', 'added'])
+  await client.removeCycleWorkItem('cycle', 'legacy')
+  assert.deepEqual(calls.filter(call => call.method !== 'GET').map(({ method, path, fields }) => [method, path, fields]), [
+    ['POST', members, { issues: ['added'] }], ['DELETE', `${members}legacy/`, undefined],
+  ])
+})
+
 test('probes a legacy Work Item route with GET and never retries a write after uncertain failure', async () => {
   const { client, calls } = clientWith(({ path, method }) => {
     if (path.endsWith('/work-items/')) return response({}, 404)

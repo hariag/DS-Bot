@@ -15,11 +15,13 @@ const projectId = 'login-project'
 const apiRoot = `/api/v1/workspaces/testing/projects/${projectId}`
 const boardKey = 'mock-plane-api-key'
 
-async function startPlane(t, { legacy = false } = {}) {
+async function startPlane(t, { legacy = false, cyclesEnabled = false, timezone = 'UTC' } = {}) {
   const states = ['unstarted', 'started', 'completed', 'cancelled'].map(id => ({ id, name: id, group: id }))
   const items = new Map(), modules = new Map(), members = new Map(), relations = new Map(), requests = []
+  const cycles = new Map(), cycleMembers = new Map()
   let next = 0
   let limitedCollection
+  let loseCycleCreateResponse = false
   const version = () => `version-${++next}`
   const server = createServer(async (request, response) => {
     const send = (data, status = 200, headers = {}) => {
@@ -33,12 +35,13 @@ async function startPlane(t, { legacy = false } = {}) {
       if (!root) return send({}, 404)
       const [kind, id, child, target] = url.pathname.slice(root[0].length).split('/').filter(Boolean)
       const method = request.method
-      requests.push({ method, kind, id, child })
-      if (method === 'GET' && kind === limitedCollection) return send({ detail: 'private upstream fixture' }, 429, { 'retry-after': '12' })
+      requests.push({ method, kind, id, child, target })
+      if (method === 'GET' && limitedCollection !== undefined && kind === limitedCollection) return send({ detail: 'private upstream fixture' }, 429, { 'retry-after': '12' })
       let raw = ''
       for await (const chunk of request) raw += chunk.toString()
       const body = raw === '' ? {} : JSON.parse(raw)
       const list = records => send({ results: [...records], next_page_results: false })
+      if (kind === undefined && method === 'GET') return send({ id: projectId, timezone })
       if (kind === 'states' && method === 'GET') return list(states)
       if (root[1] === 'v2' && legacy) return send({}, 404)
       if (kind === 'work-items' || kind === 'issues') {
@@ -63,6 +66,48 @@ async function startPlane(t, { legacy = false } = {}) {
             return send({}, 201)
           }
           if (method === 'DELETE') { blocked.delete(target); return send(undefined, 204) }
+        }
+      }
+      if (kind === 'cycles' && cyclesEnabled) {
+        const withCounts = cycle => ({ ...cycle, total_issues: cycleMembers.get(cycle.id).size,
+          completed_issues: [...cycleMembers.get(cycle.id)].filter(id => items.get(id)?.state === 'completed').length })
+        if (id === undefined && method === 'GET') {
+          assert.equal(url.searchParams.get('cycle_view'), 'all')
+          return list([...cycles.values()].map(withCounts))
+        }
+        if (id === undefined && method === 'POST') {
+          const cycle = { id: `cycle-${next + 1}`, project: projectId, ...body, updated_at: version() }
+          cycles.set(cycle.id, cycle)
+          cycleMembers.set(cycle.id, new Set())
+          if (loseCycleCreateResponse) {
+            loseCycleCreateResponse = false
+            return send({}, 503)
+          }
+          return send(cycle, 201)
+        }
+        const cycle = cycles.get(id)
+        if (!cycle) return send({}, 404)
+        if (child === undefined && method === 'GET') return send(withCounts(cycle))
+        if (child === undefined && method === 'PATCH') return send(Object.assign(cycle, body, { updated_at: version() }))
+        if (child === 'cycle-issues') {
+          const set = cycleMembers.get(id)
+          if (method === 'GET') {
+            if (!legacy) return list([...set].map(id => items.get(id)))
+            return list([...set].map(issue => ({ id: `link-${issue}`, issue, cycle: id, project: projectId })))
+          }
+          if (method === 'POST') {
+            assert.deepEqual(Object.keys(body), ['issues'])
+            for (const issue of body.issues) {
+              assert.ok(items.has(issue))
+              for (const other of cycleMembers.values()) other.delete(issue)
+              set.add(issue)
+            }
+            return send([], 200)
+          }
+          if (method === 'DELETE') {
+            assert.ok(set.delete(target))
+            return send(undefined, 204)
+          }
         }
       }
       if (kind === 'modules') {
@@ -113,6 +158,7 @@ async function startPlane(t, { legacy = false } = {}) {
   }
   return {
     baseUrl, workspace: 'testing', projectId, token: boardKey, direct, members, requests,
+    loseNextCycleCreateResponse: () => { loseCycleCreateResponse = true },
     limitReads: collection => { limitedCollection = collection }, states: Object.fromEntries(states.map(state => [state.group, state.id])),
   }
 }
@@ -190,6 +236,7 @@ test('Plane board summary loads 79 items without fetching relations or release m
   assert.equal(summary.releases[0].revision, undefined)
   assert.equal(summary.releases[0].taskIds, undefined)
   assert.ok(target.requests.every(request => request.method === 'GET' && request.id === undefined))
+  assert.equal(target.requests.some(request => request.kind === 'cycles'), false)
 
   target.requests.length = 0
   const wrongProject = await app.raw('plane-board-detail', { expectedProjectId: 'wrong-project', type: 'tasks', id: task.id })
@@ -233,6 +280,93 @@ test('Plane board summary loads 79 items without fetching relations or release m
   target.requests.length = 0
   assert.deepEqual(await tool.planeBoardTool(session, { action: 'show', taskId: task.id }), taskDetail)
   assert.deepEqual(target.requests.filter(request => request.id !== undefined).map(({ id, child }) => [id, child]), [[task.id, undefined], [task.id, 'dependencies']])
+})
+
+test('Plane board lazily reads and changes cycles, dates and scoped membership', async t => {
+  const target = await startPlane(t, { legacy: true, cyclesEnabled: true, timezone: 'Asia/Shanghai' })
+  const old = await target.direct('POST', '/cycles/', {
+    name: 'Existing cycle', start_date: '2026-12-06T16:00:01Z', end_date: '2026-12-13T15:59:00Z',
+  })
+  const draft = await target.direct('POST', '/cycles/', { name: 'Draft cycle' })
+  const app = startBoard(prepareHome(t, target), target)
+  t.after(app.stop)
+  await app.call('plane-session-context', { sessionId: scope.id, projectId })
+
+  target.requests.length = 0
+  for (const expectedProjectId of ['outside-project', undefined]) {
+    const wrongProject = await app.raw('plane-board-cycles', { expectedProjectId })
+    assert.equal(wrongProject.error.code, 'bot/refused')
+  }
+  assert.deepEqual(target.requests, [])
+  const { cycles } = await app.call('plane-board-cycles', { expectedProjectId: projectId })
+  assert.deepEqual(cycles.map(({ id, startDate, endDate, totalItems, completedItems, taskIds }) => [id, startDate, endDate, totalItems, completedItems, taskIds]), [
+    [old.id, '2026-12-07', '2026-12-13', 0, 0, undefined], [draft.id, null, null, 0, 0, undefined],
+  ])
+  assert.deepEqual(target.requests.map(({ kind, id }) => [kind, id]), [['cycles', undefined], [undefined, undefined]])
+  assert.match(cycles[0].url, new RegExp(`/cycles/${old.id}$`))
+
+  const task = await app.command('task-create', { title: 'Dated work', startDate: '2026-12-07', targetDate: '2026-12-10' })
+  assert.deepEqual([task.startDate, task.targetDate], ['2026-12-07', '2026-12-10'])
+  const later = await app.command('task-update', { taskId: task.id, expectedRevision: task.revision, targetDate: '2026-12-11' })
+  assert.deepEqual([later.startDate, later.targetDate], ['2026-12-07', '2026-12-11'])
+  const taskDetail = await app.call('plane-board-detail', { expectedProjectId: projectId, type: 'tasks', id: task.id })
+  assert.deepEqual([taskDetail.startDate, taskDetail.targetDate], ['2026-12-07', '2026-12-11'])
+  const cleared = await app.command('task-update', { taskId: task.id, expectedRevision: taskDetail.revision, targetDate: null })
+  assert.deepEqual([cleared.startDate, cleared.targetDate], ['2026-12-07', null])
+  await target.direct('PATCH', `/work-items/${task.id}/`, { cycle_id: old.id })
+  const summary = await app.call('plane-board-view', { summary: true })
+  assert.equal(summary.tasks.find(item => item.id === task.id).cycleId, old.id)
+  const withCycle = await app.call('plane-board-detail', { expectedProjectId: projectId, type: 'tasks', id: task.id })
+
+  const create = { type: 'cycle-create', expectedProjectId: projectId, operationId: 'cycle-create-operation',
+    name: 'New cycle', description: 'Milestone', startDate: '2026-12-14', endDate: '2026-12-21' }
+  target.loseNextCycleCreateResponse()
+  const created = await app.call('plane-board-command', create)
+  assert.deepEqual([created.name, created.startDate, created.endDate, created.taskIds], ['New cycle', '2026-12-14', '2026-12-21', []])
+  assert.equal((await app.call('plane-board-command', create)).id, created.id)
+  assert.equal(target.requests.filter(({ kind, method }) => kind === 'cycles' && method === 'POST').length, 1)
+  const saved = await app.command('cycle-update', { cycleId: created.id, expectedRevision: created.revision,
+    description: 'Updated milestone', endDate: '2026-12-22' })
+  assert.deepEqual([saved.description, saved.startDate, saved.endDate], ['Updated milestone', '2026-12-14', '2026-12-22'])
+  await target.direct('POST', `/cycles/${old.id}/cycle-issues/`, { issues: [task.id] })
+
+  const cmd = (type, fields) => app.raw('plane-board-command', { type, expectedProjectId: projectId, operationId: 'cycle-guard-check', ...fields })
+  target.requests.length = 0
+  assert.equal((await cmd('cycle-members', { cycleId: created.id, expectedRevision: saved.revision, add: ['outside-project'] })).error.code, 'bot/invalid')
+  assert.equal((await cmd('cycle-update', { cycleId: created.id, expectedRevision: saved.revision, startDate: null })).error.code, 'bot/invalid')
+  assert.equal((await cmd('cycle-create', { name: 'Bad date', startDate: '2026-02-29', endDate: '2026-03-04' })).error.code, 'bot/invalid')
+  assert.equal((await cmd('task-update', { taskId: task.id, expectedRevision: withCycle.revision, targetDate: '2026-12-05' })).error.code, 'bot/invalid')
+  assert.ok(target.requests.every(request => request.method === 'GET'))
+
+  const assigned = await app.command('cycle-members', { cycleId: created.id, expectedRevision: saved.revision, add: [task.id] })
+  assert.deepEqual(assigned.taskIds, [task.id])
+  assert.notEqual(assigned.revision, saved.revision)
+  assert.equal(assigned.totalItems, 1)
+  const detail = id => app.call('plane-board-detail', { expectedProjectId: projectId, type: 'cycles', id })
+  assert.deepEqual(await detail(created.id), assigned)
+  assert.deepEqual((await detail(old.id)).taskIds, [])
+  const stale = await cmd('cycle-members', { cycleId: created.id, expectedRevision: saved.revision, remove: [task.id] })
+  assert.equal(stale.error.code, 'bot/refused')
+
+  const removed = await app.command('cycle-members', { cycleId: created.id, expectedRevision: assigned.revision, remove: [task.id] })
+  assert.deepEqual(removed.taskIds, [])
+  assert.equal(removed.totalItems, 0)
+  assert.deepEqual(target.requests.filter(({ method }) => method === 'DELETE'), [
+    { method: 'DELETE', kind: 'cycles', id: created.id, child: 'cycle-issues', target: task.id },
+  ])
+  assert.equal((await target.direct('GET', `/work-items/${task.id}/`)).id, task.id)
+})
+
+test('Plane cycle unavailability leaves the work item summary readable', async t => {
+  const target = await startPlane(t)
+  const app = startBoard(prepareHome(t, target), target)
+  t.after(app.stop)
+  await app.call('plane-session-context', { sessionId: scope.id, projectId })
+  assert.deepEqual((await app.call('plane-board-view', { summary: true })).tasks, [])
+  assert.equal(target.requests.some(request => request.kind === 'cycles'), false)
+  const response = await app.raw('plane-board-cycles', { expectedProjectId: projectId })
+  assert.deepEqual(response.error, { message: 'Cycles are unavailable for this Plane project.', code: 'bot/refused',
+    details: { planeCode: 'feature-unavailable' } })
 })
 
 test('Plane board reads report sanitized throttling and preserve Retry-After', async t => {

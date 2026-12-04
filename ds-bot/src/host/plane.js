@@ -4,7 +4,7 @@ import { install as installDispatcher } from './plane-dispatcher.js'
 import { install as installBoard } from './plane-board.js'
 import { PlaneBoardError } from './plane-board-client.js'
 
-const boardReads = new Set(['plane-board-source', 'plane-board-view', 'plane-board-detail'])
+const boardReads = new Set(['plane-board-source', 'plane-board-view', 'plane-board-detail', 'plane-board-cycles'])
 const boardEndpoints = new Set([...boardReads, 'plane-board-command'])
 const endpoints = new Set(['plane-settings', 'plane-projects', 'plane-settings-save', 'plane-session-context', ...boardEndpoints])
 const publicErrors = new Set(['bot/invalid', 'bot/refused', 'bot/not-found'])
