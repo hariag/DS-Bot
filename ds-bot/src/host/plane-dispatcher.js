@@ -140,7 +140,7 @@ export function computeReady(items, states, config, today = new Date()) {
     if (!role) { skipped.push({ id, reason: 'no-role' }); continue }
     const target = Object.hasOwn(config.roles ?? {}, role) ? config.roles[role] : (config.legacy === false ? role : undefined)
     if (!target) { skipped.push({ id, reason: 'role-unmapped:' + role }); continue }
-    const gate = gateReason(item, config) || ((config.gates?.blockedCards ?? []).includes(id) ? 'blocked:list' : '')
+    const gate = gateReason(item, config, id)
     if (gate) { skipped.push({ id, reason: gate }); continue }
     const dependencies = projectDependencies(description, projectIdentifier)
     if (dependencies.external) { skipped.push({ id, reason: 'external-dependency' }); continue }
