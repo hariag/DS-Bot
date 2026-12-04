@@ -473,7 +473,7 @@ test('SettingsDialog opens on Overview, lists 10 nav groups, and switches discre
     assert.equal(textOf(findAll(toolsTree, n => n.type === 'h2')[0]), 'Tools')
     assert.deepEqual(
       findAll(anchorsOf(toolsTree), n => n.type === 'button').map(textOf),
-      ['Computer use', 'Browser', 'Web search', 'Capabilities', 'Secrets'],
+      ['Computer use', 'Browser', 'Web search', 'Capabilities', 'Secrets', 'Plane'],
     )
     assert.ok(desktopSlotCalls.some(c => c.name === 'settings.section' && c.opts.only === 'web-search'))
 

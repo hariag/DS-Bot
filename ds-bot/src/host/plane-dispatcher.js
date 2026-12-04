@@ -1,37 +1,63 @@
 // Plane source adapter: turns dispatchable Plane work items into coordination works
 // and lets the existing durable scheduler deliver them to idle Bots.
 //
-// Design: plugins/plane-dispatcher/DESIGN.md
-// Modes: shadow (log only), dry-run (plan only, no work), live (createWork + kickScheduler + nudges).
-import { existsSync, mkdirSync, readFileSync, appendFileSync, writeFileSync, statSync } from 'node:fs'
+// Modes: shadow (observe), dry-run (plan), live (queue work and post follow-ups).
+import { createHash } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, appendFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { fenceQuotedText, inlineUntrusted } from '../shared/quoted-text-fence.js'
+import { maskSecrets } from '../shared/secret-mask.js'
 
 export const DEFAULTS = Object.freeze({
-  enabled: false,
-  mode: 'shadow',
+  enabled: true,
+  mode: 'live',
   tickMs: 10_000,
   planePollMs: 30_000,
-  baseUrl: 'https://ops.fanttec.com',
-  workspace: 'fanttec',
-  projectId: 'd3478691-78fe-4943-98e8-aedcf5425b44',
-  projectIdentifier: 'VOINSIGHT',
   tokenName: 'PLANE_API_TOKEN',
   maxDispatchPerMin: 3,
   busySkipTtlMs: 5 * 60_000,
   roles: {},
-  gates: { skipText: ['需用户', '授权', '决策', 'release'], blockedCards: ['VOINSIGHT-43', 'VOINSIGHT-58'] },
+  gates: { skipText: ['需用户', '授权', '决策', 'release'], blockedCards: [] },
   followup: {
     enabled: true,
     idleMinutes: 10,
     cooldownMinutes: 120,
-    roomName: 'VoiceInsight 项目组',
-    sender: '项目经理',
     maxPerTick: 2,
   },
 })
 
-const TERMINAL = new Set(['d86a865e-12e4-4528-b91c-c42c176872c4', 'da027204-9bfc-40d3-ad28-bfb00fdb12cf'])
+const MODES = new Set(['shadow', 'dry-run', 'live'])
 const PRIORITY_WEIGHT = { urgent: 400, high: 300, medium: 200, low: 100, none: 0 }
+const MAX_PLANE_PAGES = 10
+
+function projectConfig(binding, fallback) {
+  if (typeof binding?.baseUrl !== 'string' || typeof binding.workspace !== 'string' || !binding.workspace.trim()
+    || typeof binding.projectId !== 'string' || !binding.projectId.trim()) return undefined
+  let url
+  try { url = new URL(binding.baseUrl) } catch { return undefined }
+  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) return undefined
+  const baseUrl = url.href.replace(/\/+$/, '')
+  const workspace = binding.workspace.trim()
+  const projectId = binding.projectId.trim()
+  const projectKey = createHash('sha256').update(JSON.stringify([baseUrl, workspace, projectId])).digest('hex').slice(0, 24)
+  return {
+    ...binding, baseUrl, workspace, projectId, projectKey, legacy: binding.legacy === true,
+    projectIdentifier: typeof binding.projectIdentifier === 'string' && binding.projectIdentifier.trim() !== '' ? binding.projectIdentifier.trim() : undefined,
+    tokenName: binding.tokenName ?? fallback.tokenName ?? DEFAULTS.tokenName,
+    roles: { ...binding.roles },
+    gates: { ...DEFAULTS.gates, ...binding.gates },
+    followup: { ...DEFAULTS.followup, ...binding.followup },
+  }
+}
+
+function projectTrace(project) {
+  return { bindingId: project.id ?? project.projectId, projectId: project.projectId, projectIdentifier: project.projectIdentifier, workspace: project.workspace }
+}
+
+const credentialHash = token => typeof token === 'string' && token.trim() !== '' ? createHash('sha256').update(token).digest('hex') : null
+const referenceId = value => typeof value === 'string' ? value : value?.id
+const descriptionOf = item => [item.description_html, item.description_stripped, item.description]
+  .find(value => typeof value === 'string' && value.trim() !== '') ?? ''
 
 export function parseRole(html) {
   const text = String(html ?? '').replace(/<[^>]+>/g, ' ')
@@ -42,20 +68,29 @@ export function parseRole(html) {
   return role
 }
 
-// Dependencies are written in card descriptions as "依赖 35、41" or "依赖 VOINSIGHT-35".
-// Only the clause after 依赖 is parsed; unknown numbers are ignored.
-export function dependencyRefs(html) {
+function dependencyClause(html) {
   const text = String(html ?? '').replace(/<[^>]+>/g, ' ')
-  const m = /依赖\s*[：:]?\s*([^\n。；;]+)/.exec(text)
-  if (!m) return []
+  return /依赖\s*[：:]?\s*([^\n。；;]+)/.exec(text)?.[1] ?? ''
+}
+
+function projectDependencies(html, projectIdentifier) {
+  const prefix = String(projectIdentifier).toUpperCase()
   const refs = new Set()
-  for (const hit of m[1].matchAll(/VOINSIGHT-(\d+)/gi)) refs.add(Number(hit[1]))
-  for (const hit of m[1].matchAll(/(?<![\dA-Za-z])(\d{1,4})(?![\dA-Za-z])/g)) refs.add(Number(hit[1]))
-  return [...refs]
+  let external = false
+  for (const hit of dependencyClause(html).matchAll(/\b([a-z][a-z0-9_-]*)-(\d+)\b|\b(\d{1,4})\b/gi)) {
+    if (hit[1] === undefined || hit[1].toUpperCase() === prefix) refs.add(Number(hit[2] ?? hit[3]))
+    else external = true
+  }
+  return { refs: [...refs], external }
+}
+
+// Numeric dependencies are scoped to the card's own project.
+export function dependencyRefs(html, projectIdentifier = '') {
+  return projectDependencies(html, projectIdentifier).refs
 }
 
 export function gateReason(item, config, ref = item.identifier) {
-  const text = String(item.description_html ?? '').replace(/<[^>]+>/g, ' ')
+  const text = descriptionOf(item).replace(/<[^>]+>/g, ' ')
   const blocked = config.gates?.blockedCards ?? []
   if (blocked.includes(ref) || blocked.includes(item.identifier) || blocked.includes(item.id)) return 'blocked:list'
   for (const word of config.gates?.skipText ?? []) {
@@ -72,11 +107,10 @@ export function score(item, today = new Date()) {
   return overdue * 1000 + (PRIORITY_WEIGHT[item.priority] ?? 0) + Math.min(age, 90)
 }
 
-// Pure planner: returns { ready, skipped, active }.
 // ready = unstarted cards whose role maps and dependencies are satisfied (no due-date gate).
 // active = In Progress / In Review cards, used only for owner-idle follow-ups, never re-dispatched.
 export function computeReady(items, states, config, today = new Date()) {
-  const parentIds = new Set(items.map(i => i.parent).filter(Boolean))
+  const parentIds = new Set(items.map(i => referenceId(i.parent)).filter(Boolean))
   const bySeq = new Map()
   for (const item of items) {
     if (item.sequence_id != null) bySeq.set(Number(item.sequence_id), item)
@@ -84,41 +118,158 @@ export function computeReady(items, states, config, today = new Date()) {
   const skipped = []
   const ready = []
   const active = []
+  const excluded = []
+  let terminal = 0
   for (const item of items) {
-    const state = states[item.state]
+    const state = states[referenceId(item.state)]
+    const description = descriptionOf(item)
     const group = String(state?.group ?? '').toLowerCase()
-    const id = item.identifier ?? (item.sequence_id != null ? (config.projectIdentifier ?? 'VOINSIGHT') + '-' + item.sequence_id : String(item.id).slice(0, 8))
-    if (group === 'completed' || group === 'cancelled' || TERMINAL.has(item.state)) { continue }
-    if (item.id && parentIds.has(item.id)) continue
+    const projectIdentifier = config.projectIdentifier ?? 'PLANE'
+    const id = item.identifier ?? (item.sequence_id != null ? `${projectIdentifier}-${item.sequence_id}` : String(item.id).slice(0, 8))
+    if (group === 'completed' || group === 'cancelled') { terminal++; continue }
+    if (item.id && parentIds.has(item.id)) { excluded.push({ id, reason: 'parent-card' }); continue }
     if (group !== 'backlog' && group !== 'unstarted') {
       if (group === 'started' || group === 'in_review') {
-        active.push({ id, role: parseRole(item.description_html), state: group, updatedAt: item.updated_at, name: item.name, sequence: item.sequence_id, gate: gateReason(item, config, id) })
+        active.push({ id, role: parseRole(description), state: group, updatedAt: item.updated_at, name: item.name, sequence: item.sequence_id, gate: gateReason(item, config, id) })
+      } else {
+        excluded.push({ id, reason: state ? 'ineligible-state-group' : 'state-not-found' })
       }
       continue
     }
-    const role = parseRole(item.description_html)
+    const role = parseRole(description)
     if (!role) { skipped.push({ id, reason: 'no-role' }); continue }
-    const target = config.roles?.[role]
+    const target = Object.hasOwn(config.roles ?? {}, role) ? config.roles[role] : (config.legacy === false ? role : undefined)
     if (!target) { skipped.push({ id, reason: 'role-unmapped:' + role }); continue }
     const gate = gateReason(item, config) || ((config.gates?.blockedCards ?? []).includes(id) ? 'blocked:list' : '')
     if (gate) { skipped.push({ id, reason: gate }); continue }
-    const deps = dependencyRefs(item.description_html)
-    const pending = deps.filter(dep => {
+    const dependencies = projectDependencies(description, projectIdentifier)
+    if (dependencies.external) { skipped.push({ id, reason: 'external-dependency' }); continue }
+    const pending = dependencies.refs.filter(dep => {
       const other = bySeq.get(dep)
       if (other === undefined) return false
-      const otherGroup = String(states[other.state]?.group ?? '').toLowerCase()
+      const otherGroup = String(states[referenceId(other.state)]?.group ?? '').toLowerCase()
       return otherGroup !== 'completed'
     })
-    if (pending.length > 0) { skipped.push({ id, reason: 'deps-pending:' + pending.map(d => 'VOINSIGHT-' + d).join(',') }); continue }
+    if (pending.length > 0) {
+      const refs = pending.map(d => bySeq.get(d)?.identifier ?? `${projectIdentifier}-${d}`)
+      skipped.push({ id, reason: 'deps-pending:' + refs.join(',') })
+      continue
+    }
     ready.push({ item, id, role, target, score: score(item, today) })
   }
   ready.sort((a, b) => b.score - a.score)
-  return { ready, skipped, active }
+  return { ready, skipped, active, excluded, terminal }
 }
 
 function todayUtc() {
   const now = new Date()
   return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()))
+}
+
+function planeWorkText(card, revision, title, project) {
+  const item = card.item
+  const plainDescription = String(item.description_stripped ?? '').trim()
+    || descriptionOf(item).replace(/<br\s*\/?>|<\/(?:p|li|h[1-6])>/gi, '\n').replace(/<[^>]*>/g, '').replace(/&nbsp;/gi, ' ').trim()
+  const description = maskSecrets(plainDescription)
+  const details = [title, `Project ${inlineUntrusted(project.projectIdentifier ?? project.projectId, 80)} in workspace ${inlineUntrusted(project.workspace, 80)}`, `Revision ${revision}`]
+  if (item.priority) details.push(`Priority ${inlineUntrusted(item.priority, 30)}`)
+  if (item.target_date) details.push(`Target date ${inlineUntrusted(item.target_date, 30)}`)
+  if (description) details.push(description.length > 12_000 ? `${description.slice(0, 12_000)}\n[Open the Plane work item for the full description.]` : description)
+  return 'Handle the assigned Plane work item. Check the current card and its acceptance criteria before acting, and record progress and evidence on that same card. Respect the project’s approval boundaries and report any blocker with its owner.\n\n'
+    + fenceQuotedText(details.join('\n'), 'Plane work item details')
+}
+
+function workProgress(work, inboxSeq) {
+  return {
+    workStatus: work.status,
+    deliveryAttempt: work.deliveryAttempt,
+    // This watermark advances when an attempt is reserved, before DSH receives it.
+    attemptedThroughSeq: work.lastDeliveredSeq,
+    lastConsumedSeq: work.lastConsumedSeq,
+    ...(inboxSeq !== undefined ? { consumed: work.lastConsumedSeq >= inboxSeq } : {}),
+  }
+}
+
+const DISPATCH_ERROR_CODES = new Set([
+  'request-not-ready', 'ERR_SQLITE_ERROR', 'ERR_SQLITE_CONSTRAINT',
+  'coordination/claim_mismatch', 'coordination/closed', 'coordination/invalid_argument',
+  'coordination/not_found', 'coordination/open_failed', 'coordination/privacy_escalation',
+  'coordination/readonly', 'coordination/work_paused', 'coordination/work_terminal',
+  'bot/unknown', 'plugin/disposed', 'session/not_found',
+])
+
+const dispatchErrorCode = error => DISPATCH_ERROR_CODES.has(error?.code) ? error.code : 'unexpected'
+
+function busyDetails(work) {
+  return {
+    kind: work?.switching ? 'session-switch' : work?.roomId ? 'group-work' : 'foreground-work',
+    ...(Number.isFinite(work?.since) ? { since: work.since } : {}),
+  }
+}
+
+function admitPlaneWork(db, { card, bot, project, workId, revision, sessionId, executionKind, workspaceDir }) {
+  const item = card.item
+  const apiIdempotencyKey = project.legacy ? `plane:${item.id}:${revision}` : `plane:${project.projectKey}:${item.id}:${revision}`
+  const dedupKey = `${apiIdempotencyKey}:request`
+  const title = `${inlineUntrusted(card.id, 80)} ${inlineUntrusted(maskSecrets(String(item.name ?? '')), 120)}`.trim()
+  const privacyScoped = bot.private === true
+  const plane = { ...projectTrace(project), projectKey: project.projectKey, cardId: item.id, identifier: card.id, revision, role: card.role }
+  return db.transaction(() => {
+    const { created, work } = db.createWork({
+      workId,
+      botId: bot.id,
+      kind: 'task',
+      status: 'idle',
+      priority: item.priority === 'urgent' || item.priority === 'high' ? 'interactive' : 'background',
+      title,
+      originKind: 'plane',
+      apiIdempotencyKey,
+      sessionId,
+      executionKind,
+      workspaceDir,
+      workspaceMode: workspaceDir ? 'write' : 'isolated',
+      privacyScoped,
+      meta: { plane },
+    })
+    if (!created) {
+      if (work.workId !== workId || work.apiIdempotencyKey !== apiIdempotencyKey || work.kind !== 'task'
+        || work.botId !== bot.id || work.meta?.plane?.cardId !== item.id || work.meta.plane.revision !== revision
+        || (work.meta.plane.projectKey !== undefined && work.meta.plane.projectKey !== project.projectKey)) {
+        return { outcome: 'work-conflict', workStatus: work.status }
+      }
+      const [firstMessage] = db.listInbox(workId, { limit: 1 })
+      // Only recover the empty rows written by the old dispatcher. Leave previously bound,
+      // delivered, or otherwise modified work in the hands of the normal scheduler.
+      if (work.status !== 'idle' || work.sessionId || work.originKind || work.parentWorkId || work.meta.pendingSessionBind
+        || work.claimToken || work.activeDeliveryKey || work.deliveryAttempt !== 0 || work.lastDeliveredSeq !== 0
+        || work.lastConsumedSeq !== 0 || work.revision !== 1 || work.privacyScoped !== privacyScoped || firstMessage
+        || db.listWaits({ workId, limit: 1 }).length !== 0
+        || db.listCalls({ parentWorkId: workId, limit: 1 }).length !== 0 || db.listCalls({ childWorkId: workId, limit: 1 }).length !== 0) {
+        const inboxSeq = firstMessage?.dedupKey === dedupKey ? firstMessage.seq : undefined
+        return { outcome: 'deduplicated', inboxSeq, ...workProgress(work, inboxSeq) }
+      }
+      db.rebindSession(workId, sessionId, { executionKind, workspaceDir })
+      db.updateWorkMeta(workId, { plane })
+    }
+    const text = planeWorkText(card, revision, title, project)
+    const received = db.receiveMessage({
+      workId,
+      kind: 'request',
+      dedupKey,
+      senderAddress: 'system:plane',
+      bodyPreview: text.slice(0, 400),
+      payload: { text, senderName: 'Plane' },
+    })
+    if (!received.accepted || !received.readyEnqueued) {
+      throw Object.assign(new Error('Plane request did not enter the ready queue'), { code: 'request-not-ready' })
+    }
+    return {
+      outcome: created ? 'queued' : 'recovered',
+      workStatus: received.work.status,
+      inboxSeq: received.message.seq,
+      readyEnqueued: true,
+    }
+  })
 }
 
 export function install(rt) {
@@ -127,26 +278,30 @@ export function install(rt) {
   const logPath = join(dir, 'dispatcher.jsonl')
   const statusPath = join(dir, 'status.json')
   const nudgesPath = join(dir, 'nudges.json')
-  let config = loadConfig(configPath)
-  let configMtime = 0
+  let config
+  try { config = currentConfig() } catch { config = { ...DEFAULTS, enabled: false, projects: [] } }
   let lastNudge = {}
-  try { if (existsSync(nudgesPath)) lastNudge = JSON.parse(readFileSync(nudgesPath, 'utf8')) } catch {}
-  const status = { enabled: config.enabled, mode: config.mode, lastTickAt: null, lastPlaneOkAt: null, lastError: null, lastErrorAt: null, open: 0, ready: 0, dispatched: 0, followups: 0, skipped: [] }
+  try { if (existsSync(nudgesPath)) lastNudge = { ...JSON.parse(readFileSync(nudgesPath, 'utf8')) } } catch {}
+  const status = { enabled: config.enabled, mode: MODES.has(config.mode) ? config.mode : 'invalid', lastTickAt: null, lastPlaneOkAt: null, lastError: null, lastErrorAt: null, lastErrorStage: null, open: 0, ready: 0, dispatched: 0, followups: 0, skipped: [], projects: [] }
   let timer = null
+  let inFlight = null
   let stopped = false
-  let lastPollAt = 0
-  let cache = { items: [], states: {}, fetchedAt: 0 }
+  const projectStates = new Map()
   let dispatches = []
+  let logFailed = false
+  let idleDecision
 
-  rt.planeDispatcherStatus = () => ({ ...status, config: { enabled: config.enabled, mode: config.mode, tickMs: config.tickMs, planePollMs: config.planePollMs, followup: config.followup } })
-
-  if (!config.enabled) return
+  rt.planeDispatcherStatus = () => ({ ...status, config: { enabled: config.enabled, mode: status.mode, tickMs: config.tickMs, planePollMs: config.planePollMs, followup: config.followup } })
 
   const log = entry => {
     try {
       mkdirSync(dir, { recursive: true })
       appendFileSync(logPath, JSON.stringify(entry) + '\n')
-    } catch {}
+      logFailed = false
+    } catch {
+      if (!logFailed) rt.warn?.('ds-bot: could not write the Plane dispatcher decision log')
+      logFailed = true
+    }
   }
   const saveStatus = () => {
     try {
@@ -158,143 +313,402 @@ export function install(rt) {
     try { writeFileSync(nudgesPath, JSON.stringify(lastNudge)) } catch {}
   }
 
-  async function plane(path) {
-    const token = typeof rt.secretValue === 'function' ? rt.secretValue(config.tokenName) : undefined
-    if (!token) throw new Error('missing secret ' + config.tokenName)
-    const res = await fetch(config.baseUrl.replace(/\/$/, '') + path, { headers: { 'X-API-Key': token, Accept: 'application/json' } })
-    if (!res.ok) throw new Error('plane ' + res.status)
-    return res.json()
-  }
-
-  async function refreshPlane() {
-    const base = '/api/v1/workspaces/'
-    const q = base + encodeURIComponent(config.workspace) + '/projects/' + encodeURIComponent(config.projectId)
-    const statesOut = await plane(q + '/states/?per_page=100')
-    const states = {}
-    for (const s of statesOut.results ?? []) states[s.id] = s
-    const items = []
-    let cursor = null
-    for (let page = 0; page < 10; page++) {
-      const out = await plane(q + '/issues/?per_page=100' + (cursor ? '&cursor=' + encodeURIComponent(cursor) : ''))
-      items.push(...(out.results ?? []))
-      cursor = out.next_cursor
-      if (!out.next_page_results) break
-    }
-    cache = { items, states, fetchedAt: Date.now() }
-    status.lastPlaneOkAt = new Date().toISOString()
-    status.open = items.filter(i => !TERMINAL.has(i.state)).length
-  }
-
-  function maybeReloadConfig() {
+  async function plane(project, path, stage, token, signal) {
+    const failure = (message, status) => Object.assign(new Error(message), { planeStage: stage, planeStatus: status })
+    let res
     try {
-      const mtime = statSync(configPath).mtimeMs
-      if (mtime !== configMtime) { configMtime = mtime; config = loadConfig(configPath); status.enabled = config.enabled; status.mode = config.mode }
-    } catch {}
+      res = await fetch(project.baseUrl + path, { headers: { 'X-API-Key': token, Accept: 'application/json' }, signal, redirect: 'error' })
+    } catch (error) {
+      const code = error?.cause?.code ?? error?.code
+      const networkCode = ['ECONNREFUSED', 'ECONNRESET', 'ENOTFOUND', 'ETIMEDOUT', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_SOCKET'].includes(code)
+      throw failure(networkCode ? `fetch failed (${code})` : 'fetch failed')
+    }
+    if (!res.ok) throw failure(Number.isInteger(res.status) ? `Plane HTTP ${res.status}` : 'Plane HTTP error', res.status)
+    try { return await res.json() } catch { throw failure('invalid Plane response JSON') }
   }
 
-  async function nudge(followups) {
+  async function readPages(project, path, stage, token, signal) {
+    const failure = message => Object.assign(new Error(message), { planeStage: stage })
+    const results = new Map()
+    const cursors = new Set()
+    let cursor
+    for (let page = 1; page <= MAX_PLANE_PAGES; page++) {
+      const out = await plane(project, `${path}?per_page=100${cursor === undefined ? '' : `&cursor=${encodeURIComponent(cursor)}`}`, stage, token, signal)
+      if (!Array.isArray(out?.results)) throw failure(`invalid Plane ${stage.slice(6)} response`)
+      for (const row of out.results) {
+        if (typeof row?.id !== 'string' || row.id === '') throw failure(`invalid Plane ${stage.slice(6)} record`)
+        results.set(row.id, row)
+      }
+      if (!out.next_page_results) return { items: [...results.values()], pages: page, truncated: false }
+      if (page === MAX_PLANE_PAGES) return { items: [...results.values()], pages: page, truncated: true }
+      cursor = out.next_cursor
+      if (typeof cursor !== 'string' || cursor === '' || cursors.has(cursor)) throw failure('invalid Plane pagination cursor')
+      cursors.add(cursor)
+    }
+  }
+
+  async function refreshPlane(project, token, issueRoute = project.legacy ? 'issues' : 'work-items') {
+    const path = `/api/v1/workspaces/${encodeURIComponent(project.workspace)}/projects/${encodeURIComponent(project.projectId)}`
+    const signal = AbortSignal.timeout(10_000)
+    const statePage = await readPages(project, `${path}/states/`, 'plane-states', token, signal)
+    let issuePage
+    try {
+      issuePage = await readPages(project, `${path}/${issueRoute}/`, 'plane-issues', token, signal)
+    } catch (error) {
+      if (error?.planeStatus !== 404 && error?.planeStatus !== 405) throw error
+      issueRoute = issueRoute === 'issues' ? 'work-items' : 'issues'
+      issuePage = await readPages(project, `${path}/${issueRoute}/`, 'plane-issues', token, signal)
+    }
+    return {
+      ...issuePage,
+      issueRoute,
+      states: Object.fromEntries(statePage.items.map(state => [state.id, state])),
+      statePages: statePage.pages,
+      truncated: statePage.truncated || issuePage.truncated,
+      fetchedAt: Date.now(),
+    }
+  }
+
+  function currentConfig() {
+    const managed = rt.planeSettings?.runtimeConfig?.()
+    const raw = managed ?? loadConfig(configPath)
+    const selected = { ...DEFAULTS, ...Object.fromEntries(Object.entries(raw).filter(([, value]) => value !== undefined)) }
+    const projects = new Map()
+    const bindings = Array.isArray(selected.projects) ? selected.projects : [{ ...selected, legacy: true }]
+    for (const binding of bindings) {
+      const project = projectConfig(binding, selected)
+      if (project && binding.enabled !== false) projects.set(project.projectKey, project)
+    }
+    return { ...selected, projects: [...projects.values()] }
+  }
+
+  function mayDispatch(project, tokenHash) {
+    if (stopped || rt.readOnly?.() !== undefined) return false
+    try {
+      const active = currentConfig()
+      const binding = active.projects.find(candidate => candidate.projectKey === project.projectKey)
+      return active.enabled === true && active.mode === 'live' && JSON.stringify(binding) === JSON.stringify(project)
+        && credentialHash(rt.secretValue?.(project.tokenName)) === tokenHash
+    } catch { return false }
+  }
+
+  async function nudge(project, followups, outcomes, projectStatus, tokenHash) {
     if (followups.length === 0) return []
     const rooms = rt.state?.rooms ?? {}
-    const room = Object.values(rooms).find(r => r?.name === config.followup.roomName)
-    const sender = typeof rt.findBot === 'function' ? rt.findBot(config.followup.sender) : undefined
-    if (!room || !sender?.id || typeof rt.postToRoom !== 'function') return []
+    const room = project.followup.roomId ? rooms[project.followup.roomId]
+      : project.followup.roomName ? Object.values(rooms).find(r => r?.name === project.followup.roomName) : undefined
+    const sender = project.followup.sender ? rt.findBot?.(project.followup.sender) : undefined
+    const blocked = !room ? 'room-not-found' : !sender?.id ? 'sender-not-found'
+      : Array.isArray(room.members) && !room.members.includes(sender.id) ? 'sender-not-in-room'
+        : typeof rt.postToRoom !== 'function' ? 'post-unavailable' : null
+    if (blocked) {
+      outcomes.push(...followups.map(f => ({ id: f.id, outcome: blocked })))
+      return []
+    }
     const sent = []
     for (const f of followups) {
+      if (!mayDispatch(project, tokenHash)) { outcomes.push({ id: f.id, outcome: 'binding-changed' }); continue }
+      const selected = rt.planeRoomProjectId?.(room.id)
+      if (selected != null && selected !== project.projectId) { outcomes.push({ id: f.id, outcome: 'session-project-mismatch' }); continue }
+      if (Array.isArray(room.members) && !room.members.includes(f.botId)) { outcomes.push({ id: f.id, outcome: 'owner-not-in-room' }); continue }
       const text = '@' + f.target + ' ' + f.id + ' 在制但 ' + f.minutes + ' 分钟无更新，请回一行进展（下一步/阻塞）；不要重开工作。'
+      const key = `${project.projectKey}:${f.id}`
       try {
-        await rt.postToRoom(room, sender, text, { quiet: true })
-        lastNudge[f.id] = Date.now()
-        sent.push(f.id)
+        const receipt = await rt.postToRoom(room, sender, text, { quiet: true })
+        lastNudge[key] = Date.now()
+        if (Number.isSafeInteger(receipt?.seq)) {
+          sent.push(f.id)
+          outcomes.push({ id: f.id, route: 'visible', outcome: 'posted', seq: receipt.seq })
+        } else {
+          outcomes.push({ id: f.id, route: 'visible', outcome: 'post-unconfirmed' })
+        }
       } catch (error) {
-        status.lastError = 'nudge:' + (error?.message ?? String(error))
+        projectStatus.lastError = 'nudge post failed'
+        projectStatus.lastErrorStage = 'nudge'
+        projectStatus.lastErrorAt = new Date().toISOString()
+        if (error?.delivered === true) lastNudge[key] = Date.now()
+        outcomes.push({ id: f.id, route: 'visible', outcome: error?.delivered === true ? 'post-accepted-state-error' : 'post-failed' })
       }
     }
-    if (sent.length > 0) saveNudges()
+    if (outcomes.some(result => result.outcome !== 'post-failed')) saveNudges()
     return sent
   }
 
-  async function tick() {
-    if (stopped) return
-    maybeReloadConfig()
-    if (!config.enabled) { status.enabled = false; return }
-    status.lastTickAt = new Date().toISOString()
-    try {
-      if (Date.now() - lastPollAt >= config.planePollMs) {
-        lastPollAt = Date.now()
-        await refreshPlane()
+  function tick() {
+    if (inFlight === null) inFlight = runTick().finally(() => { inFlight = null })
+    return inFlight
+  }
+
+  async function pollProject(project, interval) {
+    let state = projectStates.get(project.projectKey)
+    if (state === undefined) {
+      state = { cache: { items: [], states: {}, fetchedAt: 0, pages: 0, statePages: 0, truncated: false }, lastPollAt: 0, tokenHash: null, lastError: null, lastErrorStage: null, lastErrorAt: null }
+      projectStates.set(project.projectKey, state)
+    }
+    let source = 'cache'
+    let token
+    try { token = rt.secretValue?.(project.tokenName) } catch { /* Credential unavailable, including a locked vault. */ }
+    const tokenHash = credentialHash(token)
+    if (state.tokenHash !== tokenHash) state.lastPollAt = 0
+    state.tokenHash = tokenHash
+    if (tokenHash === null) {
+      state.lastError = 'missing Plane credential'
+      state.lastErrorStage = 'plane-credential'
+      state.lastErrorAt = status.lastTickAt
+    } else if (Date.now() - state.lastPollAt >= interval) {
+      source = 'poll'
+      state.lastPollAt = Date.now()
+      try {
+        state.cache = await refreshPlane(project, token, state.cache.issueRoute)
+        state.lastError = null
+        state.lastErrorStage = null
+      } catch (error) {
+        state.lastError = error?.planeStage ? error.message : 'dispatcher stage failed'
+        state.lastErrorStage = error?.planeStage ?? 'plane-refresh'
+        state.lastErrorAt = status.lastTickAt
       }
-      status.lastError = null
-      const { ready, skipped, active } = computeReady(cache.items, cache.states, config, todayUtc())
-      status.ready = ready.length
-      status.skipped = skipped.slice(0, 20)
+    }
+    return { state, source }
+  }
+
+  async function runProject(project, { state, source }) {
+    const cache = state.cache
+    const trace = projectTrace(project)
+    const projectStatus = {
+      ...trace, lastPlaneOkAt: cache.fetchedAt > 0 ? new Date(cache.fetchedAt).toISOString() : null,
+      lastError: state.lastError, lastErrorStage: state.lastErrorStage, lastErrorAt: state.lastErrorAt,
+      open: 0, ready: 0, followups: 0, skipped: [],
+    }
+    status.projects.push(projectStatus)
+    let stage = 'plan'
+    const inventory = () => ({
+      source,
+      lastOkAt: projectStatus.lastPlaneOkAt,
+      ageMs: cache.fetchedAt > 0 ? Date.now() - cache.fetchedAt : null,
+      pages: cache.pages,
+      statePages: cache.statePages,
+      issueRoute: cache.issueRoute,
+      truncated: cache.truncated,
+      fetched: cache.items.length,
+    })
+    const logProject = entry => {
+      projectStatus.decision = entry.decision
+      log({ at: status.lastTickAt, mode: config.mode, project: trace, ...entry })
+    }
+    if (source === 'poll' && state.lastErrorStage) {
+      logProject({ decision: 'error', plane: inventory(), stage: state.lastErrorStage, error: state.lastError })
+      return
+    }
+    if (state.lastErrorStage || cache.fetchedAt === 0) {
+      logProject({ decision: cache.fetchedAt === 0 ? 'waiting-for-plane' : 'plane-data-stale', plane: inventory(), stage: state.lastErrorStage, error: state.lastError })
+      return
+    }
+    if (cache.truncated) {
+      projectStatus.lastError = 'Plane pagination limit reached'
+      projectStatus.lastErrorStage = 'plane-pagination'
+      projectStatus.lastErrorAt = status.lastTickAt
+      logProject({ decision: 'plane-data-incomplete', plane: inventory(), stage: projectStatus.lastErrorStage, error: projectStatus.lastError })
+      return
+    }
+    try {
+      const { ready, skipped, active, excluded, terminal } = computeReady(cache.items, cache.states, project, todayUtc())
+      projectStatus.open = cache.items.length - terminal
+      projectStatus.ready = ready.length
+      projectStatus.skipped = skipped.slice(0, 20)
       const busyView = typeof rt.workView === 'function' ? rt.workView() : {}
       const followups = []
-      if (config.followup?.enabled) {
-        const ignore = config.followup?.ignoreCards ?? []
+      const followupChecks = []
+      if (project.followup?.enabled) {
+        const ignore = project.followup?.ignoreCards ?? []
         for (const a of active) {
-          if (a.gate || ignore.includes(a.id)) continue
-          const target = config.roles?.[a.role]
-          if (!target) continue
-          const bot = typeof rt.findBot === 'function' ? rt.findBot(target) : undefined
-          if (!bot?.id || busyView[bot.id] !== undefined) continue
+          const check = { id: a.id, state: a.state }
+          followupChecks.push(check)
+          if (a.gate) { check.outcome = 'blocked'; check.reason = a.gate; continue }
+          if (ignore.includes(a.id)) { check.outcome = 'ignored'; continue }
+          if (!a.role) { check.outcome = 'no-role'; continue }
+          const target = Object.hasOwn(project.roles, a.role) ? project.roles[a.role] : (project.legacy ? undefined : a.role)
+          if (!target) { check.outcome = 'role-unmapped'; continue }
+          check.target = target
+          const { bot, reason } = resolveTarget(project, { ...a, target })
+          if (reason) { check.outcome = reason; continue }
+          if (!bot?.id) { check.outcome = 'missing-bot'; continue }
+          if (busyView[bot.id] !== undefined) {
+            check.outcome = 'busy-bot'
+            check.busy = busyDetails(busyView[bot.id])
+            continue
+          }
           const updated = Date.parse(a.updatedAt)
-          if (!Number.isFinite(updated)) continue
+          if (!Number.isFinite(updated)) { check.outcome = 'invalid-updated-at'; continue }
           const age = Date.now() - updated
-          if (age < (config.followup.idleMinutes ?? 10) * 60_000) continue
-          const last = lastNudge[a.id] ?? 0
-          if (Date.now() - last < (config.followup.cooldownMinutes ?? 120) * 60_000) continue
-          followups.push({ id: a.id, target, minutes: Math.floor(age / 60_000) })
+          check.idleMinutes = Math.floor(age / 60_000)
+          if (age < project.followup.idleMinutes * 60_000) { check.outcome = 'below-idle-threshold'; continue }
+          const last = lastNudge[`${project.projectKey}:${a.id}`] ?? (project.legacy ? lastNudge[a.id] : undefined) ?? 0
+          const cooldownLeft = project.followup.cooldownMinutes * 60_000 - (Date.now() - last)
+          if (cooldownLeft > 0) {
+            check.outcome = 'cooldown'
+            check.cooldownRemainingSeconds = Math.ceil(cooldownLeft / 1000)
+            continue
+          }
+          check.outcome = 'candidate'
+          followups.push({ id: a.id, target, minutes: check.idleMinutes, botId: bot.id })
         }
       }
-      const picked = followups.slice(0, config.followup?.maxPerTick ?? 2)
-      status.followups = picked.length
-      const entry = { at: status.lastTickAt, mode: config.mode, open: status.open, ready: ready.map(r => ({ id: r.id, role: r.role, target: r.target, score: r.score })), followups: picked, skipped }
-      if (config.mode === 'shadow') { log(entry); saveStatus(); return }
-      if (config.mode === 'dry-run') { log({ ...entry, planned: true }); saveStatus(); return }
+      const picked = followups.slice(0, project.followup.maxPerTick)
+      projectStatus.followups = picked.length
+      const pickedIds = new Set(picked.map(card => card.id))
+      for (const check of followupChecks) {
+        if (check.outcome === 'candidate') check.outcome = pickedIds.has(check.id) ? 'selected' : 'per-tick-limit'
+      }
+      const decision = config.mode === 'shadow' ? 'observe-only' : config.mode === 'dry-run' ? 'plan-only' : 'live'
+      const entry = {
+        decision,
+        plane: inventory(),
+        open: projectStatus.open,
+        dispatchDecision: ready.length === 0 ? 'no-eligible-cards' : decision,
+        ready: ready.map(r => ({ id: r.id, role: r.role, target: r.target, score: r.score, ...(decision === 'live' ? {} : { outcome: decision }) })),
+        dispatchPolicy: { maxPerMinute: config.maxDispatchPerMin },
+        eligibility: { terminal, active: active.length, excluded },
+        followupDecision: !project.followup?.enabled ? 'disabled' : picked.length === 0 ? 'no-selected-cards' : decision,
+        followups: picked.map(({ id, target, minutes }) => ({ id, target, minutes })),
+        followupPolicy: { enabled: project.followup?.enabled === true, idleMinutes: project.followup.idleMinutes, cooldownMinutes: project.followup.cooldownMinutes, maxPerTick: project.followup.maxPerTick },
+        followupChecks,
+        skipped,
+      }
+      if (config.mode === 'shadow') { logProject(entry); return }
+      if (config.mode === 'dry-run') { logProject({ ...entry, planned: true }); return }
       // live
+      stage = 'dispatch'
       const now = Date.now()
       dispatches = dispatches.filter(t => now - t < 60_000)
-      let sent = 0
-      for (const r of ready) {
-        if (sent >= config.maxDispatchPerMin || dispatches.length >= config.maxDispatchPerMin) break
-        const bot = typeof rt.findBot === 'function' ? rt.findBot(r.target) : undefined
-        if (!bot?.id) continue
-        if (busyView[bot.id] !== undefined) { entry.skipped.push({ id: r.id, reason: 'busy-skip:' + r.target }); continue }
-        const revision = r.item.revision ?? 1
-        const workId = 'plane-' + r.item.id + '-r' + revision
+      entry.dispatchPolicy.usedAtTickStart = dispatches.length
+      for (const [index, card] of ready.entries()) {
+        const attempt = entry.ready[index]
+        if (!mayDispatch(project, state.tokenHash)) { attempt.outcome = 'binding-changed'; continue }
+        if (dispatches.length >= config.maxDispatchPerMin) {
+          attempt.outcome = 'rate-limit'
+          if (dispatches.length > 0) attempt.retryAfterSeconds = Math.ceil((dispatches[0] + 60_000 - now) / 1000)
+          continue
+        }
+        const { bot, sessionId, reason } = resolveTarget(project, card)
+        if (reason) { attempt.outcome = reason; continue }
+        if (!bot?.id) { attempt.outcome = 'missing-bot'; continue }
+        attempt.botId = bot.id
+        if (busyView[bot.id] !== undefined) {
+          attempt.outcome = 'busy-bot'
+          attempt.busy = busyDetails(busyView[bot.id])
+          continue
+        }
+        if (!sessionId) { attempt.outcome = 'missing-session'; continue }
+        if (typeof card.item.id !== 'string' || card.item.id === '') { attempt.outcome = 'invalid-card-id'; continue }
+        const revision = card.item.revision ?? 1
+        const workId = `plane-${project.legacy ? '' : `${project.projectKey}-`}${card.item.id}-r${revision}`
+        attempt.workId = workId
+        let db
         try {
-          const created = rt.coordDb?.createWork?.({
-            workId,
-            botId: bot.id,
-            kind: 'task',
-            status: 'idle',
-            priority: (r.item.priority === 'urgent' || r.item.priority === 'high') ? 'interactive' : 'background',
-            title: r.id + ' ' + String(r.item.name ?? '').slice(0, 120),
-            apiIdempotencyKey: 'plane:' + r.item.id + ':' + revision,
-            meta: { plane: { cardId: r.item.id, identifier: r.id, revision, role: r.role } },
-          })
-          if (created?.created) {
-            await rt.kickScheduler?.({ botId: bot.id, workId })
-            dispatches.push(now)
-            sent++
-            entry.dispatched = (entry.dispatched ?? 0) + 1
-            r.outcome = 'dispatched'
-          } else { r.outcome = 'deduplicated' }
+          db = rt.coordDb
+          if (!db || db.readonly || db.isClosed()) { attempt.outcome = 'coordination-unavailable'; continue }
+          const executionKind = rt.localAgentCapability?.(bot.id)?.executionKind ?? 'dsh'
+          const workspaceDir = bot.workDir ?? rt.teamFolder?.()
+          Object.assign(attempt, admitPlaneWork(db, { card, project, bot, workId, revision, sessionId, executionKind, workspaceDir }))
         } catch (error) {
-          entry.skipped.push({ id: r.id, reason: 'error:' + (error?.message ?? 'unknown') })
+          attempt.outcome = 'admission-error'
+          attempt.errorCode = dispatchErrorCode(error)
+          continue
+        }
+        if (!attempt.readyEnqueued) continue
+        dispatches.push(now)
+        // This historical counter tracks durable admissions. Delivery is reported separately.
+        status.dispatched++
+        entry.dispatched = (entry.dispatched ?? 0) + 1
+        if (typeof rt.kickScheduler !== 'function') { attempt.scheduler = 'unavailable'; continue }
+        try {
+          await rt.kickScheduler({ botId: bot.id, workId, throwOnError: true })
+          attempt.scheduler = 'kick-requested'
+        } catch (error) {
+          attempt.scheduler = 'kick-error'
+          attempt.schedulerErrorCode = dispatchErrorCode(error)
+          if (error?.delivered === true) attempt.enqueuedBeforeKickError = true
+        }
+        try {
+          const work = db.getWork(workId)
+          if (work) attempt.afterKick = workProgress(work, attempt.inboxSeq)
+        } catch {
+          attempt.readback = 'unavailable'
         }
       }
-      status.dispatched += sent
-      const nudged = await nudge(picked)
+      stage = 'nudge'
+      entry.nudgeAttempts = []
+      const nudged = await nudge(project, picked, entry.nudgeAttempts, projectStatus, state.tokenHash)
       if (nudged.length > 0) entry.nudged = nudged
-      log(entry)
-      saveStatus()
+      logProject(entry)
     } catch (error) {
-      status.lastError = error?.message ?? String(error)
-      status.lastErrorAt = new Date().toISOString()
-      log({ at: status.lastTickAt, error: status.lastError })
-      saveStatus()
+      projectStatus.lastErrorStage = error?.planeStage ?? stage
+      projectStatus.lastError = error?.planeStage ? error.message : 'dispatcher stage failed'
+      projectStatus.lastErrorAt = status.lastTickAt
+      logProject({ decision: 'error', stage: projectStatus.lastErrorStage, error: projectStatus.lastError, plane: inventory() })
     }
+  }
+
+  function resolveTarget(project, card) {
+    if (typeof rt.resolvePlaneDispatchTarget === 'function') return rt.resolvePlaneDispatchTarget(project, card) ?? { reason: 'missing-session' }
+    const bot = rt.findBot?.(card.target)
+    return { bot, sessionId: bot?.id ? rt.chatOf?.(bot.id) : undefined }
+  }
+
+  async function runTick() {
+    if (stopped || rt.readOnly?.() !== undefined) return
+    status.lastTickAt = new Date().toISOString()
+    let selected
+    try { selected = currentConfig() } catch {
+      status.lastError = 'invalid dispatcher configuration'
+      status.lastErrorStage = 'config'
+      status.lastErrorAt = status.lastTickAt
+      saveStatus()
+      return
+    }
+    config = selected
+    status.enabled = config.enabled === true
+    status.mode = MODES.has(config.mode) ? config.mode : 'invalid'
+    status.lastPlaneOkAt = null
+    status.projects = []
+    status.open = 0
+    status.ready = 0
+    status.followups = 0
+    status.skipped = []
+    status.lastError = null
+    status.lastErrorStage = null
+    const activeKeys = new Set(config.projects.map(project => project.projectKey))
+    for (const key of projectStates.keys()) if (!activeKeys.has(key)) projectStates.delete(key)
+    const decision = status.mode === 'invalid' ? 'invalid-mode' : !status.enabled ? 'disabled' : config.projects.length === 0 ? 'waiting-for-bindings' : undefined
+    if (decision !== undefined) {
+      if (status.mode === 'invalid') {
+        status.lastError = 'invalid dispatcher mode'
+        status.lastErrorStage = 'config'
+        status.lastErrorAt = status.lastTickAt
+      }
+      if (decision !== idleDecision) log({ at: status.lastTickAt, mode: status.mode, decision, stage: status.lastErrorStage, error: status.lastError })
+      idleDecision = decision
+      saveStatus()
+      return
+    }
+    idleDecision = undefined
+    const snapshots = await Promise.all(config.projects.map(project => pollProject(project, config.planePollMs)))
+    if (stopped || rt.readOnly?.() !== undefined) return
+    for (const [index, project] of config.projects.entries()) await runProject(project, snapshots[index])
+    for (const project of status.projects) {
+      status.open += project.open
+      status.ready += project.ready
+      status.followups += project.followups
+      status.skipped.push(...project.skipped.map(row => ({ ...row, projectId: project.projectId })))
+      if (project.lastPlaneOkAt > (status.lastPlaneOkAt ?? '')) status.lastPlaneOkAt = project.lastPlaneOkAt
+      if (project.lastError && status.lastError === null) {
+        status.lastError = project.lastError
+        status.lastErrorStage = project.lastErrorStage
+        status.lastErrorAt = project.lastErrorAt
+      }
+    }
+    status.skipped = status.skipped.slice(0, 20)
+    saveStatus()
   }
 
   const stop = () => { stopped = true; if (timer) clearInterval(timer); timer = null }
@@ -311,8 +725,8 @@ export function loadConfig(configPath) {
   return {
     ...DEFAULTS,
     ...raw,
-    roles: { ...DEFAULTS.roles, ...(raw.roles ?? {}) },
-    gates: { ...DEFAULTS.gates, ...(raw.gates ?? {}) },
-    followup: { ...DEFAULTS.followup, ...(raw.followup ?? {}) },
+    roles: { ...DEFAULTS.roles, ...raw.roles },
+    gates: { ...DEFAULTS.gates, ...raw.gates },
+    followup: { ...DEFAULTS.followup, ...raw.followup },
   }
 }

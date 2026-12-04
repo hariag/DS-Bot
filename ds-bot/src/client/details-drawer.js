@@ -17,6 +17,8 @@ import { MemberApprovals, MemberState, StopMemberWork, StopRoomWork, useMemberWo
 import { canSetGoal, goalView, hasGoalAdmin } from './goal.js'
 import { PermissionPicker, presetDanger, presetName } from './permission-picker.js'
 import { GroupTaskBoard } from './group-task-board.js'
+import { usePlaneBoardSource } from './plane-board.js'
+import { StatusAlert } from './ui/controls.js'
 import { GroupDelegations } from './group-delegations.js'
 import { BotConnectors } from './connectors.js'
 import { ComputerView } from './computer.js'
@@ -187,6 +189,7 @@ function MemberRow({ member, entry, room, roster, actions }) {
 function GroupOverview({ room, roster, actions, usage, useWork, useComputer, openSettings }) {
   const members = room.members.map(id => roster.byId[id]).filter(Boolean)
   const { entries } = useMemberWork(room, useWork, useComputer)
+  const board = usePlaneBoardSource({ kind: 'room', id: room.id })
   return [
     room.notice
       ? h(About, { key: 'notice', title: 'Notice', text: room.notice })
@@ -200,7 +203,10 @@ function GroupOverview({ room, roster, actions, usage, useWork, useComputer, ope
         key: member.id, member, entry: entries.find(item => item.id === member.id), room, roster, actions,
       })))),
     h(GroupDelegations, { key: 'delegations', room, roster, actions, useWork }),
-    h('div', { key: 'tasks' }, h(GroupTaskBoard, { room, roster, actions })),
+    h('div', { key: 'tasks' },
+      board.source?.kind === 'local' ? h(GroupTaskBoard, { room, roster, actions })
+        : board.source?.kind === 'plane' ? h('button', { type: 'button', className: 'bt-more', onClick: () => actions.openInboxTaskBoard?.(room.id) }, t('Open Plane task board'))
+          : h(StatusAlert, { error: board.error })),
     h('div', { key: 'goal' }, h('div', { className: 'bt-section-title' }, t('Goal')),
       h('div', { className: 'bt-kv' },
         room.goal

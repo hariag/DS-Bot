@@ -252,7 +252,7 @@ export function install(rt) {
     const participants = [task.owner, task.reviewer]
     if (task.scope.startsWith('room:')) {
       const room = rt.roomOf(task.scope.slice(5))
-      return !!room && Array.isArray(room.members) && participants.every(id => id === 'user'
+      return !!room && !rt.hasPlaneBoardAssociation?.(room.id) && Array.isArray(room.members) && participants.every(id => id === 'user'
         || (Object.hasOwn(rt.state.bots, id) && rt.state.bots[id]?.private !== true && room.members.includes(id)))
     }
     if (!task.scope.startsWith('personal:') || task.scope.slice(9) !== task.owner) return false
@@ -911,7 +911,11 @@ export function install(rt) {
   rt.projectCoordinationPrompt = project.prompt
   let redoPreparation
   const boardCall = (endpoint, payload = {}) => endpoint === 'board-image' ? imageCall(payload) : run(async () => {
-    const { api, store, goalEditor } = service(), scope = payload.scope
+    const scope = payload.scope
+    if (scope?.kind === 'room' && rt.hasPlaneBoardAssociation?.(scope.id)) {
+      throw Object.assign(new Error('This group uses the Plane task board.'), { code:'bot/refused' })
+    }
+    const { api, store, goalEditor } = service()
     const missingRoom = scope?.kind === 'room' && !rt.roomOf(scope.id)
     if (missingRoom && (!retiredBoardEndpoints.has(endpoint) || endpoint === 'board-command' && ['create','confirm-delivery','goal-task-edit','goal-history-title','goal-card-details','goal-card-comment','goal-image-remove'].includes(payload.type))) {
       throw Object.assign(new Error('This action is unavailable without an active group'), { code:'bot/invalid' })

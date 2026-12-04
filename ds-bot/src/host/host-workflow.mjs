@@ -9,6 +9,8 @@ export function installHostWorkflow(rt, { defineTool, getStore, run, verifyBindi
   const facade = {
     invoke(exec, args) { return run(async () => {
       if (closed || typeof getStore !== 'function') throw new Error('Task service is unavailable')
+      const plane = await rt.planeBoardTool?.(exec, args)
+      if (plane !== undefined) return plane
       const store = await getStore()
       if (closed) throw new Error('Task service is unavailable')
       if (!workflow || workflow.store !== store) throw new Error('Task service is not bound to this journal')

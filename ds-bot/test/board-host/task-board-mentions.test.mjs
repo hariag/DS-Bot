@@ -14,7 +14,7 @@ const loadTaskBoardHelpers = async () => {
       b.onResolve({ filter: /^(react|react-dom|\.\/api\.js|\.\/i18n\.js)$/ }, args => ({ path: args.path, namespace: 'shim' }))
       b.onLoad({ filter: /.*/, namespace: 'shim' }, args => {
         if (args.path === 'react') {
-          return { contents: 'export const createElement = () => null; export function useEffect() {} export function useLayoutEffect() {} export function useCallback(fn) { return fn } export function useRef() { return { current: null } } export function useState(v) { return [typeof v === "function" ? v() : v, () => {}] }' }
+          return { contents: 'export const Fragment = Symbol(); export const createElement = () => null; export function useEffect() {} export function useLayoutEffect() {} export function useCallback(fn) { return fn } export function useId() { return "id" } export function useMemo(fn) { return fn() } export function useRef() { return { current: null } } export function useState(v) { return [typeof v === "function" ? v() : v, () => {}] }' }
         }
         if (args.path === 'react-dom') return { contents: 'export const createPortal = () => null; export const flushSync = fn => fn()' }
         if (args.path.endsWith('i18n.js')) return { contents: 'export const dateLocale = () => "zh-CN"; export const hostText = x => x; export const t = x => x' }

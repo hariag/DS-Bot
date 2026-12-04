@@ -5,6 +5,7 @@ import { createElement as h, useLayoutEffect, useMemo, useRef, useState } from '
 import { FishLogo } from '../../../ds-bot/src/client/dsh-primitives.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
 import { ArchiveIcon, DotsIcon, FolderIcon, PencilIcon, PlusIcon, SidebarIcon } from '../../../ds-bot/src/client/icons.js'
+import { PlaneSessionPicker } from '../../../ds-bot/src/client/plane-session.js'
 import { relativeShort } from '../../../ds-bot/src/client/text.js'
 import { activityTime } from '../../../ds-bot/src/shared/conversation-order.js'
 
@@ -249,6 +250,7 @@ export function ClassicHeader({ sessionId, agent, useSessions, useSessionStatus,
   const named = !blank && title.trim() !== ''
   const label = named ? title : t('New session')
   const showActions = !readOnly && Boolean(agent) && hasRow && !blank
+  const planePicker = sessionId ? h(PlaneSessionPicker, { sessionId, readOnly }) : null
 
   if (inlineRename && agent) {
     const commit = (keep) => {
@@ -298,7 +300,7 @@ export function ClassicHeader({ sessionId, agent, useSessions, useSessionStatus,
   }
 
   if (blank) {
-    return h('header', { className: 'dsb-classic-bar', 'data-blank': '' })
+    return h('header', { className: 'dsb-classic-bar', 'data-blank': '' }, planePicker)
   }
 
   return h('header', {
@@ -316,7 +318,7 @@ export function ClassicHeader({ sessionId, agent, useSessions, useSessionStatus,
       'aria-haspopup': 'menu',
       title: t('Session actions'),
       onClick: openActionsMenu,
-    }, h(DotsIcon)) : null))
+    }, h(DotsIcon)) : null, planePicker))
 }
 
 export function AgentEmptyHero({ cwd, actions, readOnly = false, noSession = false }) {

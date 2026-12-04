@@ -1,0 +1,242 @@
+import assert from 'node:assert/strict'
+import { createRequire } from 'node:module'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { test } from 'node:test'
+import { act, createElement as h } from 'react'
+import { planeAddress, PlaneSettingsPage } from '../src/client/plane-settings.js'
+import { PlaneSessionPicker } from '../src/client/plane-session.js'
+import { TaskBoard } from '../src/client/task-board.js'
+
+const require = createRequire(new URL('../dev/harness/package.json', import.meta.url))
+const { JSDOM } = require('jsdom')
+const project = (id, name) => ({ id, name, identifier: id.toUpperCase(), workspace: 'team' })
+const reply = value => Response.json({ ok: true, value })
+
+async function fixture(t, respond) {
+  const dom = new JSDOM('<div id="root"></div>', { pretendToBeVisual: true, url: 'https://bot.example.test/' })
+  const previous = { window: globalThis.window, document: globalThis.document, fetch: globalThis.fetch, IS_REACT_ACT_ENVIRONMENT: globalThis.IS_REACT_ACT_ENVIRONMENT }
+  const requests = []
+  Object.assign(globalThis, {
+    window: dom.window,
+    document: dom.window.document,
+    IS_REACT_ACT_ENVIRONMENT: true,
+    fetch: async (_url, options) => {
+      const request = JSON.parse(options.body)
+      requests.push(request)
+      return respond(request, options.signal)
+    },
+  })
+  const { createRoot } = await import('react-dom/client')
+  const root = createRoot(document.getElementById('root'))
+  t.after(() => {
+    act(() => root.unmount())
+    dom.window.close()
+    Object.assign(globalThis, previous)
+  })
+  const edit = (selector, text) => act(() => {
+    const input = document.querySelector(selector)
+    Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value').set.call(input, text)
+    input.dispatchEvent(new dom.window.Event('input', { bubbles: true }))
+  })
+  return {
+    requests, edit,
+    render: element => act(async () => root.render(element)),
+    tick: () => act(async () => sleep(450)),
+    click: selector => act(async () => document.querySelector(selector).click()),
+    clickText: text => act(async () => [...document.querySelectorAll('button')].find(button => button.textContent === text).click()),
+  }
+}
+
+test('Plane URL keeps a workspace link, accepts a server URL, and rejects credentials in the URL', () => {
+  assert.deepEqual(planeAddress(' https://plane.example.test/team/ '), { url: 'https://plane.example.test/team', server: 'https://plane.example.test', fromUrl: 'team', workspace: 'team' })
+  assert.deepEqual(planeAddress('https://plane.example.test/plane/api/v1/workspaces/team/projects/'), { url: 'https://plane.example.test/plane/api/v1/workspaces/team/projects', server: 'https://plane.example.test/plane', fromUrl: 'team', workspace: 'team' })
+  assert.deepEqual(planeAddress('https://plane.example.test/plane/', 'team'), { url: 'https://plane.example.test/plane', server: 'https://plane.example.test/plane', fromUrl: 'plane', workspace: 'team' })
+  assert.equal(planeAddress('https://app.plane.so/team/projects').server, 'https://api.plane.so')
+  assert.equal(planeAddress('https://plane.example.test/').workspace, '')
+  assert.equal(planeAddress('https://user@plane.example.test/team'), null)
+  assert.equal(planeAddress('file:///private/'), null)
+})
+
+test('Plane settings can disable dispatch while the vault is locked', async (t) => {
+  const settings = { baseUrl: 'https://plane.example.test/plane', workspace: 'team', hasApiKey: false, enabled: true, boundProjects: [project('plan', 'Plan')] }
+  const view = await fixture(t, ({ endpoint }) => reply(endpoint === 'plane-settings' ? settings : { ...settings, enabled: false }))
+  await view.render(h(PlaneSettingsPage))
+  assert.equal(document.querySelector('button[type=submit]').disabled, true)
+  await view.click('[role=switch]')
+  assert.equal(document.querySelector('button[type=submit]').disabled, false)
+  await view.click('button[type=submit]')
+  assert.deepEqual(view.requests, [
+    { endpoint: 'plane-settings', payload: {} },
+    { endpoint: 'plane-settings-save', payload: { baseUrl: settings.baseUrl, workspace: 'team', enabled: false, projectIds: ['plan'] } },
+  ])
+})
+
+test('saved Plane key is write-only and discovery ignores stale results when the server changes', async (t) => {
+  const oldSettings = { baseUrl: 'https://old.example.test/plane', workspace: 'team', hasApiKey: true, boundProjects: [project('old', 'Previous project')] }
+  let resolveOld
+  let oldSignal
+  const fresh = project('fresh', 'Current project')
+  const view = await fixture(t, (request, signal) => {
+    if (request.endpoint === 'plane-settings') return reply(oldSettings)
+    if (request.endpoint === 'plane-settings-save') return reply({ baseUrl: request.payload.baseUrl, workspace: 'team', hasApiKey: true, enabled: request.payload.enabled, boundProjects: [fresh] })
+    if (request.payload.baseUrl === oldSettings.baseUrl) {
+      oldSignal = signal
+      return new Promise(resolve => { resolveOld = resolve })
+    }
+    return reply({ projects: [fresh] })
+  })
+  await view.render(h(PlaneSettingsPage))
+  assert.equal(document.querySelector('input[type=password]').value, '')
+  assert.equal(document.querySelector('[role=switch]').getAttribute('aria-checked'), 'true')
+  await view.tick()
+  assert.deepEqual(view.requests[1].payload, { baseUrl: oldSettings.baseUrl, workspace: 'team' })
+
+  view.edit('input[type=url]', 'https://new.example.test/team')
+  await view.tick()
+  assert.equal(view.requests.length, 2, 'saved credentials are not reused with a different server')
+  assert.equal(oldSignal.aborted, true)
+  view.edit('input[type=password]', 'synthetic-fixture-value')
+  await view.tick()
+  assert.deepEqual(view.requests[2].payload, { baseUrl: 'https://new.example.test/team', workspace: 'team', apiKey: 'synthetic-fixture-value' })
+  await act(async () => resolveOld(reply({ projects: [project('late', 'Stale project')] })))
+  assert.match(document.body.textContent, /Current project/)
+  assert.doesNotMatch(document.body.textContent, /Stale project|Previous project/)
+
+  await view.click('[role=switch]')
+  await view.click('input[type=checkbox]')
+  await view.click('button[type=submit]')
+  assert.deepEqual(view.requests[3], { endpoint: 'plane-settings-save', payload: {
+    baseUrl: 'https://new.example.test/team', workspace: 'team', enabled: false, projectIds: ['fresh'], apiKey: 'synthetic-fixture-value',
+  } })
+  assert.equal(document.querySelector('input[type=password]').value, '')
+})
+
+test('Plane chooser saves and clears the project for the visible session', async (t) => {
+  const projects = [project('plan', 'Plan')]
+  const chosen = new Map()
+  const view = await fixture(t, ({ payload }) => {
+    if (Object.hasOwn(payload, 'projectId')) chosen.set(payload.sessionId, payload.projectId)
+    return reply({ projectId: chosen.get(payload.sessionId) ?? null, projects })
+  })
+  await view.render(h(PlaneSessionPicker, { sessionId: 'session-one' }))
+  const button = 'button[aria-label="Plane project"]'
+  await view.click(button)
+  await act(async () => [...document.querySelectorAll('[role=option]')].find(option => option.textContent.includes('PLAN')).click())
+  assert.deepEqual(view.requests[1], { endpoint: 'plane-session-context', payload: { sessionId: 'session-one', projectId: 'plan' } })
+  assert.match(document.querySelector(button).textContent, /PLAN/)
+  await view.click(button)
+  await act(async () => [...document.querySelectorAll('[role=option]')].find(option => option.textContent.includes('No Plane project')).click())
+  assert.deepEqual(view.requests.find(({ payload }) => payload.projectId === null), { endpoint: 'plane-session-context', payload: { sessionId: 'session-one', projectId: null } })
+  await view.render(h(PlaneSessionPicker, { sessionId: 'session-two', readOnly: true }))
+  assert.deepEqual(view.requests.at(-1).payload, { sessionId: 'session-two' })
+  assert.equal(document.querySelector(button).disabled, true)
+})
+
+test('group project settings and the current group header share the association', async (t) => {
+  let projectId = null
+  const projects = [project('board', 'Work board')]
+  const opened = []
+  const view = await fixture(t, ({ payload }) => {
+    if (payload.sessionId === 'unconfigured') return reply({ projectId: null, projects: [] })
+    if (Object.hasOwn(payload, 'projectId')) projectId = payload.projectId
+    return reply({ projectId, projects })
+  })
+  await view.render(h('div', null,
+    h(PlaneSessionPicker, { sessionId: 'group-current-part' }),
+    h(PlaneSessionPicker, { sessionId: 'group', label: 'Associate a Plane project', openSettings: page => opened.push(page) })))
+  await view.click('button[aria-label="Associate a Plane project"]')
+  await act(async () => [...document.querySelectorAll('[role=option]')].find(option => option.textContent.includes('BOARD')).click())
+  assert.match(document.querySelector('button[aria-label="Plane project"]').textContent, /BOARD/)
+  assert.deepEqual(view.requests.find(({ payload }) => payload.projectId === 'board')?.payload, { sessionId: 'group', projectId: 'board' })
+  await view.click('button[aria-label="Plane project"]')
+  await act(async () => [...document.querySelectorAll('[role=option]')].find(option => option.textContent.includes('No Plane project')).click())
+  assert.match(document.querySelector('button[aria-label="Associate a Plane project"]').textContent, /No Plane project/)
+
+  await view.render(h(PlaneSessionPicker, { sessionId: 'unconfigured', label: 'Associate a Plane project', openSettings: page => opened.push(page) }))
+  await view.click('button')
+  assert.deepEqual(opened, ['plane'])
+})
+
+test('linked groups open only the authoritative Plane board and fence stale writes to its project', async (t) => {
+  const scope = { kind: 'room', id: 'linked-group' }
+  const linked = { ...project('board', 'Team board'), url: 'https://plane.example.test/team/projects/board' }
+  const states = [{ id: 'todo', name: 'To do', group: 'unstarted' }, { id: 'cancelled', name: 'Cancelled', group: 'cancelled' }]
+  let task = { id: 'task', identifier: 'TEAM-1', title: 'From Plane', description: '', stateId: 'todo', statusGroup: 'unstarted', priority: 'high', revision: 'first', dependencies: [] }
+  const prerequisite = { ...task, id: 'prerequisite', identifier: 'TEAM-2', title: 'Required work' }
+  const view = await fixture(t, ({ endpoint, payload }) => {
+    if (endpoint === 'plane-board-source') return reply({ kind: 'plane', project: linked })
+    if (endpoint === 'plane-board-view') return reply({ project: linked, tasks: [task, prerequisite], releases: [], states })
+    assert.equal(endpoint, 'plane-board-command')
+    return Response.json({ ok: false, error: { code: 'bot/refused', message: payload.expectedRevision === task.revision ? 'Unexpected revision' : 'Plane work item changed.' } })
+  })
+  await view.render(h(TaskBoard, { scope, title: 'Group', close() {} }))
+  assert.deepEqual(view.requests.map(request => request.endpoint), ['plane-board-source', 'plane-board-view'])
+  assert.match(document.body.textContent, /Team board · Plane.*From Plane/u)
+  assert.equal(window.localStorage.length, 0)
+  await view.clickText('Details')
+  task = { ...task, title: 'Edited remotely', revision: 'second' }
+  await act(async () => window.dispatchEvent(new window.Event('focus')))
+  assert.equal(document.querySelector('input[required]').value, 'From Plane')
+  view.edit('input[required]', 'Local draft')
+  await view.click('input[type=checkbox]')
+  await view.clickText('Save')
+  const command = view.requests.at(-1)
+  assert.equal(command.endpoint, 'plane-board-command')
+  assert.equal(command.payload.expectedProjectId, 'board')
+  assert.equal(command.payload.expectedRevision, 'first')
+  assert.deepEqual(command.payload.dependencies, ['prerequisite'])
+  assert.match(document.body.textContent, /Plane work item changed/u)
+  await view.clickText('Save')
+  assert.equal(view.requests.at(-1).payload.operationId, command.payload.operationId)
+})
+
+test('group settings can explicitly clear an unavailable association with no bound Plane projects', async (t) => {
+  let unavailable = true
+  const view = await fixture(t, ({ payload }) => {
+    if (payload.projectId === null) unavailable = false
+    return reply({ projectId: null, projects: [], unavailable })
+  })
+  await view.render(h(PlaneSessionPicker, { sessionId: 'group', label: 'Associate a Plane project', openSettings() {} }))
+  assert.match(document.body.textContent, /Unavailable Plane project/u)
+  await view.clickText('Clear Plane association')
+  assert.deepEqual(view.requests.find(({ payload }) => Object.hasOwn(payload, 'projectId'))?.payload, { sessionId: 'group', projectId: null })
+  assert.doesNotMatch(document.body.textContent, /Unavailable Plane project/u)
+})
+
+test('unresolved group board source never opens the local board', async (t) => {
+  const view = await fixture(t, () => Response.json({ ok: false, error: { code: 'bot/refused', message: 'Plane source unavailable.' } }))
+  await view.render(h(TaskBoard, { scope: { kind: 'room', id: 'unknown' }, title: 'Unknown source', close() {} }))
+  assert.deepEqual(view.requests.map(request => request.endpoint), ['plane-board-source'])
+  assert.match(document.body.textContent, /Plane source unavailable/u)
+  assert.equal(window.localStorage.length, 0)
+})
+
+test('Plane board restores the same cancelled work item and assigns it to a later release', async (t) => {
+  const linked = project('board', 'Login')
+  const states = [{ id: 'todo', name: 'To do', group: 'unstarted' }, { id: 'cancelled', name: 'Cancelled', group: 'cancelled' }]
+  let task = { id: 'captcha', identifier: 'LOGIN-3', title: 'Graphical captcha', description: '', stateId: 'cancelled', statusGroup: 'cancelled', priority: 'high', revision: 'task-1', dependencies: [] }
+  let release = { id: 'v4', name: 'v4', description: '', status: 'planned', taskIds: [], revision: 'release-1' }
+  const view = await fixture(t, ({ endpoint, payload }) => {
+    if (endpoint === 'plane-board-source') return reply({ kind: 'plane', project: linked })
+    if (endpoint === 'plane-board-view') return reply({ project: linked, tasks: [task], releases: [release], states })
+    assert.equal(endpoint, 'plane-board-command')
+    if (payload.type === 'task-update') task = { ...task, stateId: payload.stateId, revision: 'task-2' }
+    if (payload.type === 'release-members') release = { ...release, taskIds: payload.add, revision: 'release-2' }
+    return reply({})
+  })
+  await view.render(h(TaskBoard, { scope: { kind: 'room', id: 'login' }, title: 'Login', close() {} }))
+  await view.clickText('Details')
+  await view.click('button[aria-label="Status"]')
+  await view.clickText('To do')
+  await view.clickText('Save')
+  await view.clickText('Releases')
+  await view.clickText('Details')
+  await view.click('input[type=checkbox]')
+  await view.clickText('Save work items')
+  const commands = view.requests.filter(({ endpoint }) => endpoint === 'plane-board-command').map(({ payload }) => payload)
+  assert.deepEqual(commands.map(entry => [entry.type, entry.expectedProjectId]), [['task-update', 'board'], ['release-members', 'board']])
+  assert.equal(commands[0].taskId, 'captcha')
+  assert.equal(commands[0].stateId, 'todo')
+  assert.equal(commands[1].releaseId, 'v4')
+  assert.deepEqual(commands[1].add, ['captcha'])
+})
