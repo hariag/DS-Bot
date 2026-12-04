@@ -2053,7 +2053,9 @@ export function install(rt) {
     if ((rt.roomInbox.get(room.id)?.length ?? 0) > 0) return
     if (goal.nudges >= GOAL_IDLE_NUDGES) {
       goal.idle = true
+      goal.idleReason = 'nudge-limit'
       goal.revision += 1
+      goal.idleRevision = goal.revision
       goal.updatedAt = Date.now()
       await rt.save()
       // The checks went unanswered. Parking the goal keeps the room quiet, which is the

@@ -590,7 +590,10 @@ test('two goal checks without progress back off to periodic review; a user messa
   host.begin('ga')
   host.finish('ga', 'still waiting')
   await settle(() => two() !== undefined)
-  assert.equal(goal(host).idle, true)
+  const parked = goal(host)
+  assert.equal(parked.idle, true)
+  assert.equal(parked.idleReason, 'nudge-limit')
+  assert.equal(parked.idleRevision, parked.revision)
   // A user message clears the idle wait and the count starts over.
   const third = host.round('c4', host.say('@Chief new ask'))
   await settle(() => host.agentOf('ga').calls.length === 4)
@@ -598,6 +601,7 @@ test('two goal checks without progress back off to periodic review; a user messa
   host.finish('ga', '[PASS]')
   await settle(() => third() !== undefined)
   assert.deepEqual([goal(host).idle, goal(host).nudges], [undefined, 1])
+  assert.equal(goal(host).idleReason, undefined)
 })
 
 test('a paused goal and a room at work do not get a goal check', async (t) => {
