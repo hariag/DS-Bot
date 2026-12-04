@@ -1523,7 +1523,7 @@ export function install(rt) {
 
   // One card this chat was sent and has not answered yet. A button names its own
   // card, so it must never fall through to a newer card of the same kind.
-  const openCard = (conn, chatKey, cardKey) => {
+  const openCard = (conn, { key: chatKey, threadId }, cardKey) => {
     if (cardKey.startsWith('a:') && isPrivacyApprovalId(cardKey.slice(2))) return undefined
     const binding = bindingOf(conn, chatKey)
     if (binding === undefined) return undefined
@@ -1673,7 +1673,7 @@ export function install(rt) {
       await sendCardReply(conn, chat, text('privacyApprovalRefused'))
       return 'refused'
     }
-    const held = openCard(conn, chat.key, cardKey)
+    const held = openCard(conn, chat, cardKey)
     if (held === undefined) return false
     try {
       rt.answerApproval(held.cardKey.slice(2), choice)
@@ -1698,7 +1698,7 @@ export function install(rt) {
     for (const cardKey of Object.keys(data.cards).reverse()) {
       if (!cardKey.startsWith('q:') && !cardKey.startsWith('a:') && !cardKey.startsWith('v:')) continue
       if (cardKey.startsWith('a:') && isPrivacyApprovalId(cardKey.slice(2))) continue
-      const entry = openCard(conn, chatKey, cardKey)?.entry
+      const entry = openCard(conn, chat, cardKey)?.entry
       if (entry === undefined) continue
       if (entry.numbered ?? !cardKey.startsWith('v:')) return { cardKey, entry }
     }
@@ -1860,7 +1860,7 @@ export function install(rt) {
       }
       if (NUMBERS.test(body)) {
         const picked = body.trim().split(/\s+/).map(Number)
-        const held = newestOpenCard(conn, msg.chat.key)
+        const held = newestOpenCard(conn, msg.chat)
         const privacyPending = held === undefined && picked.length === 1 && (picked[0] === 1 || picked[0] === 2) && hasOpenPrivacyCard(conn, msg.chat.key)
         // Before letting a bare numeric message answer an open card, suppress redelivered
         // ordinary messages already admitted into DSH (even if `conn.seenInbound` was lost

@@ -658,6 +658,8 @@ export const KO = {
   'Reload window?': '창을 새로고침할까요?',
   'Unsent attachments will be removed.': '보내지 않은 첨부 파일은 제거됩니다.',
   'Retrying…': '재시도 중…',
+  'The retry did not start. Try again.': '재시도가 시작되지 않았습니다. 다시 시도하세요.',
+  'My task board': '내 작업 보드',
   'Continuing…': '계속하는 중…',
   '{name} paused because tool calls kept failing or repeating. Reply with guidance or click Continue.': '{name}의 도구 호출이 연속 실패하거나 반복되어 자동 일시 중지되었습니다. 안내를 입력하거나 계속을 클릭하세요.',
   '{name} paused after switching conversation parts several times without stopping. Reply with guidance or click Continue.': '{name}이(가) 여러 번 연속으로 대화 구간을 전환해 자동 일시 중지되었습니다. 안내를 입력하거나 계속을 클릭하세요.',

@@ -1467,6 +1467,7 @@ var init_zh = __esm({
       "Reload window?": "重新加载窗口？",
       "Unsent attachments will be removed.": "未发送的附件将会被移除。",
       "Retrying…": "正在重试…",
+      "The retry did not start. Try again.": "重试未启动，请再试一次。",
       "Continuing…": "正在继续…",
       "{name} paused because tool calls kept failing or repeating. Reply with guidance or click Continue.": "{name} 的工具调用连续失败或重复循环，已自动暂停。回复指导或点击「继续」。",
       "{name} paused after switching conversation parts several times without stopping. Reply with guidance or click Continue.": "{name} 已连续多次自动换段仍未结束，已自动暂停。回复指导或点击「继续」。",
@@ -5920,6 +5921,8 @@ var init_ja = __esm({
       "Reload window?": "ウィンドウを再読み込みしますか？",
       "Unsent attachments will be removed.": "未送信の添付ファイルは削除されます。",
       "Retrying…": "再試行中…",
+      "The retry did not start. Try again.": "再試行を開始できませんでした。もう一度お試しください。",
+      "My task board": "マイタスクボード",
       "Continuing…": "再開中…",
       "{name} paused because tool calls kept failing or repeating. Reply with guidance or click Continue.": "{name} のツール呼び出しが連続して失敗または反復したため自動一時停止しました。指示を入力するか「続行」をクリックしてください。",
       "{name} paused after switching conversation parts several times without stopping. Reply with guidance or click Continue.": "{name} は連続して複数回の自動パート切り替えを行ったため一時停止しました。指示を入力するか「続行」をクリックしてください。",
@@ -10717,6 +10720,8 @@ var init_ko = __esm({
       "Reload window?": "창을 새로고침할까요?",
       "Unsent attachments will be removed.": "보내지 않은 첨부 파일은 제거됩니다.",
       "Retrying…": "재시도 중…",
+      "The retry did not start. Try again.": "재시도가 시작되지 않았습니다. 다시 시도하세요.",
+      "My task board": "내 작업 보드",
       "Continuing…": "계속하는 중…",
       "{name} paused because tool calls kept failing or repeating. Reply with guidance or click Continue.": "{name}의 도구 호출이 연속 실패하거나 반복되어 자동 일시 중지되었습니다. 안내를 입력하거나 계속을 클릭하세요.",
       "{name} paused after switching conversation parts several times without stopping. Reply with guidance or click Continue.": "{name}이(가) 여러 번 연속으로 대화 구간을 전환해 자동 일시 중지되었습니다. 안내를 입력하거나 계속을 클릭하세요.",
@@ -15553,6 +15558,8 @@ var init_es = __esm({
       "Reload window?": "¿Recargar la ventana?",
       "Unsent attachments will be removed.": "Se eliminarán los archivos adjuntos sin enviar.",
       "Retrying…": "Reintentando…",
+      "The retry did not start. Try again.": "No se inició el reintento. Inténtalo de nuevo.",
+      "My task board": "Mi tablero de tareas",
       "Continuing…": "Continuando…",
       "{name} paused because tool calls kept failing or repeating. Reply with guidance or click Continue.": "{name} se pausó porque las llamadas a herramientas fallaban o se repetían sin parar. Responde con indicaciones o haz clic en Continuar.",
       "{name} paused after switching conversation parts several times without stopping. Reply with guidance or click Continue.": "{name} se pausó tras cambiar de segmento varias veces seguidas. Responde con indicaciones o haz clic en Continuar.",
@@ -20383,6 +20390,8 @@ var init_fr = __esm({
       "Reload window?": "Recharger la fenêtre ?",
       "Unsent attachments will be removed.": "Les pièces jointes non envoyées seront supprimées.",
       "Retrying…": "Nouvelle tentative…",
+      "The retry did not start. Try again.": "La nouvelle tentative n’a pas démarré. Réessayez.",
+      "My task board": "Mon tableau de tâches",
       "Continuing…": "Reprise…",
       "{name} paused because tool calls kept failing or repeating. Reply with guidance or click Continue.": "{name} s’est mis en pause car les appels d’outils échouaient ou se répétaient sans cesse. Répondez avec des instructions ou cliquez sur Continuer.",
       "{name} paused after switching conversation parts several times without stopping. Reply with guidance or click Continue.": "{name} s’est mis en pause après plusieurs changements automatiques de segment consécutifs. Répondez avec des instructions ou cliquez sur Continuer.",
@@ -25180,6 +25189,8 @@ var init_de = __esm({
       "Reload window?": "Fenster neu laden?",
       "Unsent attachments will be removed.": "Nicht gesendete Anhänge werden entfernt.",
       "Retrying…": "Wird erneut versucht…",
+      "The retry did not start. Try again.": "Der erneute Versuch wurde nicht gestartet. Versuche es erneut.",
+      "My task board": "Meine Aufgabentafel",
       "Continuing…": "Wird fortgesetzt…",
       "{name} paused because tool calls kept failing or repeating. Reply with guidance or click Continue.": "{name} wurde pausiert, weil Tool-Aufrufe wiederholt fehlschlugen oder sich wiederholten. Antworte mit Hinweisen oder klicke auf Fortfahren.",
       "{name} paused after switching conversation parts several times without stopping. Reply with guidance or click Continue.": "{name} wurde nach mehreren automatischen Abschnittswechseln pausiert. Antworte mit Hinweisen oder klicke auf Fortfahren.",
@@ -45139,7 +45150,7 @@ function CellEmpty({ className }) {
   return (0, import_react11.createElement)("span", { ref, className, hidden: true, "data-bt-empty": true });
 }
 
-// node_modules/deep-view/src/react/ui.js
+// D:/DS-Bot/ds-bot/node_modules/deep-view/src/react/ui.js
 var import_react12 = require("react");
 var FallbackMarkdown = ({ text }) => (0, import_react12.createElement)("span", null, String(text ?? ""));
 var ViewUi = (0, import_react12.createContext)({ t: (key) => key, Markdown: FallbackMarkdown });
@@ -45206,7 +45217,7 @@ function useOptionKeys(count, onPick, ownRef) {
   return count > 0 && listening2 <= 1;
 }
 
-// node_modules/deep-view/src/core/formula.js
+// D:/DS-Bot/ds-bot/node_modules/deep-view/src/core/formula.js
 var FUNCTIONS = {
   min: { args: [1, Infinity], run: (...values) => Math.min(...values.map(num)) },
   max: { args: [1, Infinity], run: (...values) => Math.max(...values.map(num)) },
@@ -45487,7 +45498,7 @@ function evaluate(tree, lookup) {
   }
 }
 
-// node_modules/deep-view/src/core/views.js
+// D:/DS-Bot/ds-bot/node_modules/deep-view/src/core/views.js
 var LAYOUT = ["stack", "row"];
 var DISPLAY = ["text", "metric", "table", "chart", "progress", "callout", "sources", "html"];
 var INPUT_TYPES = ["slider", "choice", "toggle", "number"];
@@ -46119,7 +46130,7 @@ function validateForm(node, values) {
   return { fields };
 }
 
-// node_modules/deep-view/src/react/chart.js
+// D:/DS-Bot/ds-bot/node_modules/deep-view/src/react/chart.js
 var import_react13 = require("react");
 var PALETTE = ["var(--dv-accent)", "var(--dv-ink-tangerine)", "var(--dv-ink-green)", "var(--dv-ink-violet)", "var(--dv-ink-sky)", "var(--dv-ink-rose)", "var(--dv-ink-yellow)", "var(--dv-ink-cyan)", "var(--dv-ink-magenta)"];
 var colorAt = (index) => PALETTE[index % PALETTE.length];
@@ -46558,7 +46569,7 @@ var CHART_CSS = `
 @media (prefers-reduced-motion:reduce){.dv-chart-mark,.dv-chart-dot{transition:none}.dv-chart-tip{animation:none}}
 `;
 
-// node_modules/deep-view/src/react/frame.js
+// D:/DS-Bot/ds-bot/node_modules/deep-view/src/react/frame.js
 var import_react14 = require("react");
 var THEME_VARS = [
   ["--view-ink", "--bt-ink", "--dv-ink"],
@@ -46640,7 +46651,7 @@ var HTML_CSS = `
 .dv-view-frame-stopped{margin:0;font-size:13px;line-height:18px;color:var(--dv-ink-2)}
 `;
 
-// node_modules/deep-view/src/react/card.js
+// D:/DS-Bot/ds-bot/node_modules/deep-view/src/react/card.js
 var import_react15 = require("react");
 var mdLabels2 = (ui) => ({ code: { copyLabel: ui.t("Copy"), copiedLabel: ui.t("Copied") }, footnotes: ui.t("Footnotes") });
 var TONES2 = ["good", "warn", "bad"];
@@ -47382,7 +47393,7 @@ ${CHART_CSS}
 ${HTML_CSS}
 `;
 
-// node_modules/deep-view/src/react/styles.js
+// D:/DS-Bot/ds-bot/node_modules/deep-view/src/react/styles.js
 var THEME_CSS = `
 body{
 --dv-ink:var(--dsw-alias-label-primary);
@@ -47480,7 +47491,7 @@ button.dv-q-opt:active{background:var(--dv-active)}
 @media (prefers-reduced-motion:reduce){.dv-q,.dv-view-bare,.dv-q-submit,.dv-menu,.dv-q-check{animation:none}}
 `;
 
-// node_modules/deep-view/src/react/index.js
+// D:/DS-Bot/ds-bot/node_modules/deep-view/src/react/index.js
 var DEEP_VIEW_CSS = THEME_CSS + QUESTION_CSS + WIDGET_CSS;
 
 // src/shared/im-platforms.js
@@ -48882,7 +48893,7 @@ var COMPUTER_CSS = `
 @media (max-width:768px){.bt-sel.bt-level-pick{width:100%;min-width:0;max-width:100%}}
 `;
 
-// node_modules/deep-view/src/core/reply.js
+// D:/DS-Bot/ds-bot/node_modules/deep-view/src/core/reply.js
 var REPLY_KIND = "user-question-reply";
 var REPLY_SOURCE_KIND = "deep-view-reply";
 function viewCardText(args) {
@@ -67922,7 +67933,7 @@ var GROUP_SETTINGS_CSS = `
 @media (prefers-reduced-motion:reduce){.bt-gs-pick{animation:none}}
 `;
 
-// node_modules/qrcode-generator/dist/qrcode.mjs
+// D:/DS-Bot/ds-bot/node_modules/qrcode-generator/dist/qrcode.mjs
 var qrcode = function(typeNumber, errorCorrectionLevel) {
   const PAD0 = 236;
   const PAD1 = 17;
@@ -93955,7 +93966,7 @@ function FailureCell({ node, sessionId, useRoster, useTurnClock, actions }) {
   const signedIn = account?.status === "credential-stored";
   const topUp = topUpOf(account);
   const [keying, setKeying] = (0, import_react98.useState)(false);
-  const [retry, setRetry] = (0, import_react98.useState)("idle");
+  const [retry, setRetry] = (0, import_react98.useState)(null);
   const [switching, setSwitching] = (0, import_react98.useState)("idle");
   const [error, setError] = (0, import_react98.useState)("");
   const [joining, setJoining] = (0, import_react98.useState)(null);
@@ -94034,13 +94045,16 @@ function FailureCell({ node, sessionId, useRoster, useTurnClock, actions }) {
   const asked = isHiddenTurn(roster, sessionId, data.turn);
   const retrying = !asked && typeof actions.resume === "function" && retryShown(data.code, blocked);
   const retryFirst = retrying && (fixes.length === 0 || CREDENTIAL_CODES.has(data.code));
+  const retryTarget = `${sessionId}:${data.turn}`;
+  const retryError = retry?.target === retryTarget ? retry.error : void 0;
+  const retryPending = retry?.target === retryTarget && retryError === void 0;
   const resume = () => {
-    setRetry("busy");
+    setRetry({ target: retryTarget });
     setError("");
-    void Promise.resolve(actions.resume(bot.id)).then(() => setRetry("sent"), (failure) => {
-      setRetry("idle");
-      setError(hostText(failure?.message ?? String(failure)));
-    });
+    const failRetry = (message) => setRetry((state) => state?.target === retryTarget ? { target: retryTarget, error: message } : state);
+    void Promise.resolve().then(() => actions.resume(bot.id, sessionId, data.turn)).then((started) => {
+      if (started === false) failRetry(t("The retry did not start. Try again."));
+    }).catch((failure) => failRetry(hostText(failure?.message ?? String(failure))));
   };
   const button = (fix, primary) => {
     const className = primary ? "bt-send bt-fail-go" : "bt-soft bt-soft-sm";
@@ -94054,7 +94068,7 @@ function FailureCell({ node, sessionId, useRoster, useTurnClock, actions }) {
     return (0, import_react98.createElement)("button", { key: fix, type: "button", className, "aria-expanded": toggles ? keying : void 0, onClick: () => runs[fix]() }, FIX_LABELS[fix](signedIn));
   };
   const paused = PAUSED_CODES.has(data.code);
-  const retryButton = (primary) => (0, import_react98.createElement)("button", { key: "retry", type: "button", className: primary ? "bt-send bt-fail-go" : "bt-soft bt-soft-sm", disabled: retry !== "idle", onClick: resume }, retry === "idle" ? paused ? t("Continue") : t("Retry") : paused ? t("Continuing…") : t("Retrying…"));
+  const retryButton = (primary) => (0, import_react98.createElement)("button", { key: "retry", type: "button", className: primary ? "bt-send bt-fail-go" : "bt-soft bt-soft-sm", disabled: retryPending, onClick: resume }, retryPending ? paused ? t("Continuing…") : t("Retrying…") : paused ? t("Continue") : t("Retry"));
   const row = retryFirst ? [retryButton(true), ...fixes.map((fix) => button(fix, false))] : [...fixes.map((fix, index) => button(fix, index === 0)), retrying ? retryButton(false) : null];
   if (!row.some(Boolean)) return settled();
   return (0, import_react98.createElement)(
@@ -94063,7 +94077,7 @@ function FailureCell({ node, sessionId, useRoster, useTurnClock, actions }) {
     (0, import_react98.createElement)("div", { className: "bt-fail-head" }, (0, import_react98.createElement)("span", { className: "bt-fail-dot", "aria-hidden": true }), (0, import_react98.createElement)("span", { className: "bt-fail-text" }, text)),
     (0, import_react98.createElement)("div", { className: "bt-fail-actions" }, row),
     keying && keyHere ? (0, import_react98.createElement)(ModelKeyCard, { model: { provider, providerName: providerName(roster, provider) }, actions, onSaved: () => setKeying(false) }) : null,
-    error ? (0, import_react98.createElement)("div", { className: "bt-fail-error", role: "alert" }, error) : null,
+    error || retryError ? (0, import_react98.createElement)("div", { className: "bt-fail-error", role: "alert" }, error || retryError) : null,
     (0, import_react98.createElement)(TechnicalDetails, { facts: facts2 })
   );
 }
@@ -99229,7 +99243,7 @@ function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useActivity
     drawer: ui.leftDrawer === true,
     panel: open ? { view: open.view, yielded: ui.panelYield === true } : null
   });
-  const shown = open;
+  const shown = open !== null && layout.panel !== "folded" ? open : null;
   const [kept, setKept] = (0, import_react113.useState)(shown);
   (0, import_react113.useEffect)(() => {
     if (shown) {

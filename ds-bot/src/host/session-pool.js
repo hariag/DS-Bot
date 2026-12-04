@@ -686,12 +686,12 @@ export function install(rt) {
     }
   }
 
-  async function forkManagedSession(request = {}) {
+  async function forkManagedSession(request = {}, fallback = () => ctx.sessionController.fork(request)) {
     assertActiveContext()
     const { sessionId: fromSessionId, atSeq, allowMigration } = request
     const buildForkSeed = await loadBuildForkSeed()
     if (!canOwnAgents() || buildForkSeed === undefined) {
-      return ctx.sessionController.fork(request)
+      return fallback()
     }
     if (allowMigration === false && service('sessions')?.get?.(fromSessionId) === undefined) {
       const stored = await service('sessionPersistence')?.stat?.(fromSessionId)
@@ -1113,7 +1113,8 @@ export function install(rt) {
         if (typeof sessionId === 'string' && sessionId !== '' && canOwnAgents()) {
           await rt.load?.().catch(() => {})
           if (isTeamSession(sessionId)) {
-            return forkManagedSession(request)
+            // Calling the controller again here would re-enter this wrapper on fallback.
+            return forkManagedSession(request, () => original.call(this, request, ...rest))
           }
         }
         return original.call(this, request, ...rest)

@@ -490,6 +490,19 @@ test('a senderless system request read during a turn does not create a second tu
   assert.deepEqual(delivered, [])
 })
 
+test('restored joined senderless requests do not wake a second turn', () => {
+  const { emit, delivered } = turnsHost()
+  const source = replySource('request', { exchangeId: 'caller-request', joined: [{
+    info: { kind: SOURCE_KIND, role: 'request', senderName: 'DS Bot', exchangeId: 'notice-1' },
+    text: 'The user commented on the card',
+  }] })
+  emit('b', 'turn/start', { turn: 1 })
+  emit('b', 'user/message', { content: textBlock('Check the card'), source })
+  emit('b', 'assistant/message', assistantText('Recorded the result'))
+  emit('b', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  assert.deepEqual(delivered.map(job => [job.toId, job.role, job.replyTo]), [['a', 'reply', 'caller-request']])
+})
+
 // What the turn hands back for a joined request: the request itself, to answer next.
 const deferredOf = job => [job.fromId, job.toId, job.sessionId, job.role, job.exchangeId, job.deferred, job.text]
 

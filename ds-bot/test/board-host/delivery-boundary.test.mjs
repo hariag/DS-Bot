@@ -15,6 +15,14 @@ function fixture() {
   return {rt, agent, sent}
 }
 
+test('delivery resolves the target through the installed SessionPool resolver', async () => {
+  const {rt, agent, sent} = fixture()
+  rt.ctx.sessionController.resolveAgent = async () => assert.fail('delivery bypassed the SessionPool')
+  rt.resolveAgent = async id => { assert.equal(id, 'session'); return agent }
+  await rt.deliver({toId:'bot',role:'continue',text:'Continue the chat'})
+  assert.equal(sent[0].source.role, 'continue')
+})
+
 test('pre-admission observer sees the exact message and target agent', async () => {
   const {rt, agent, sent} = fixture(); let observed
   await rt.deliver({toId:'bot',role:'request',text:'Do the task',exchangeId:'exchange'}, {

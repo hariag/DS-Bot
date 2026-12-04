@@ -3274,8 +3274,8 @@ export function install(rt) {
   // read `postedSeq` straight away), because this is the member-prompt path: the line must be
   // in `room.log` for the next member's prompt even if the book later refuses it. Only the
   // three gated paths below wait for the write before drawing.
-  const postInRound = (room, member, text, duration, claims, changes, route = roomVisible(), files = []) => {
-    say(room, { who: member.name, botId: member.id, text, route, ...(duration === undefined ? {} : { duration }), ...(claims === undefined ? {} : { claims }), ...(changes === undefined ? {} : { changes }), ...(files.length > 0 ? { presented: files } : {}) })
+  const postInRound = (room, member, text, duration, claims, changes, route = roomVisible(), files = [], roomReportIds) => {
+    say(room, { who: member.name, botId: member.id, text, route, ...(duration === undefined ? {} : { duration }), ...(claims === undefined ? {} : { claims }), ...(changes === undefined ? {} : { changes }), ...(files.length > 0 ? { presented: files } : {}), ...(roomReportIds ? { roomReportIds } : {}) })
     saveSoon()
     return room.seq
   }
@@ -3415,6 +3415,7 @@ export function install(rt) {
         ...(slot.workId ? { work: slot.workId, batchKey: slot.workId } : {}),
         ...(slot.resumedUpstream ? { resumedUpstream: true } : {}),
         ...(slot.userOriginated ? { userOriginated: true } : {}),
+        ...(slot.roomReportIds ? { roomReportIds: slot.roomReportIds } : {}),
       })
       room.seen[member.id] = seenAt
       if (meta !== undefined) rt.contextRuntime?.setGroupMeta?.(sessionId, meta, { persist: false })
@@ -3499,6 +3500,7 @@ export function install(rt) {
     goalText,
     inviteText,
     invitePosterId,
+    inviteReportId,
     dedupExcludeExchangeId,
     userOriginated = false,
   } = {}) {
@@ -3558,6 +3560,11 @@ export function install(rt) {
       slot.note = note
       slot.batch = round.batches
       if (userOriginated === true) slot.userOriginated = true
+      // Distinct invites can share a waiting slot. Replies belong to every invite that slot received.
+      if (by === undefined && !resultOnly && resumeWorkId === undefined && typeof inviteText === 'string') {
+        slot.roomReportIds ??= []
+        if (inviteReportId !== undefined && !slot.roomReportIds.includes(inviteReportId)) slot.roomReportIds.push(inviteReportId)
+      }
       if (workId !== undefined) slot.workId = workId
       if (effectiveBy === undefined) delete slot.by
       else slot.by = effectiveBy
@@ -3840,7 +3847,7 @@ export function install(rt) {
         ? roomVisible()
         : classifyBotGroupSpeech({ resultRef: slot.resultRef, activeCallId: slot.workId, askedBy: slot.by })
       const claims = body !== '' && completedSession ? claimsOf(completedSession, body, worked, (slot.explicitCalls?.size ?? 0) > 0) : undefined
-      posted.push(postInRound(room, member, body, Date.now() - startedAt, claims, changes, route, presented))
+      posted.push(postInRound(room, member, body, Date.now() - startedAt, claims, changes, route, presented, slot.roomReportIds))
     }
     // Snapshot the invites THIS turn is taking up before it starts: exactly these entries
     // retire when the turn ends. Invites posted during the turn arm the next turn, which
@@ -3904,7 +3911,7 @@ export function install(rt) {
     } else if (reply?.answer) {
       const answerText = typeof reply.text === 'string' && !isPass(reply.text) ? reply.text : ''
       if (answerText !== '' || files.length > 0) {
-        posted.push(postInRound(room, member, answerText, Date.now() - startedAt, undefined, changes, roomVisible(), files))
+        posted.push(postInRound(room, member, answerText, Date.now() - startedAt, undefined, changes, roomVisible(), files, slot.roomReportIds))
       }
       slot.status = 'waiting-answer'
     } else if (reply?.approval) {
@@ -4096,6 +4103,7 @@ export function install(rt) {
     return at(addressedMembers(invite, everyone), 'invite', invite.ordered === true)
   }
   const openingSpeakers = (room, opener) => openingCall(room, opener).speakers
+  const inviteReportId = post => post.reportBack === true ? post.reportId ?? post.sub : undefined
 
   function callPost(room, round, sender, text, extra) {
     if (round === undefined || round.closed || round.abort?.signal.aborted) {
@@ -4200,7 +4208,7 @@ export function install(rt) {
     // `by` is undefined for an invite even though a Bot posted it: no `openRoomCall` work
     // opens, so the invite registers its input for reverse-direction dedup instead — with
     // the poster's identity, so a private Bot's invite matches only for the poster.
-    callIn(round, admittedSpeakers, `${sender.name} invited you to reply`, undefined, { ordered, inviteText: extra.fullText ?? text, invitePosterId: sender.id })
+    callIn(round, admittedSpeakers, `${sender.name} invited you to reply`, undefined, { ordered, inviteText: extra.fullText ?? text, invitePosterId: sender.id, inviteReportId: inviteReportId(extra) })
     if (rt.isAdminOf(room, sender.id)) for (const peer of admittedSpeakers) rt.goalTaskWorking?.(room.id, peer.id)
     expandScopedReports(room.id, sender.id, admittedSpeakers)
     if (extra.reportBack) trackScopedReport(room, sender, extra, admittedSpeakers.map(peer => peer.id))
@@ -4279,7 +4287,7 @@ export function install(rt) {
           loggedSeq = say(room, { who: sender.name, botId: sender.id, kind: post.done ? 'done' : post.stopped ? 'stopped' : post.again ? 'cut' : 'resumed', text: '', ...(post.changes === undefined ? {} : { changes: post.changes }) })?.seq
         } else {
           const presented = presentedFiles(post.presented)
-          loggedSeq = say(room, { who: sender.name, botId: sender.id, text, exchangeId: post.exchangeId, ...(post.route ? { route: post.route } : {}), ...(post.files === undefined ? {} : { files: post.files }), ...(presented.length > 0 ? { presented } : {}), ...(post.claims === undefined ? {} : { claims: post.claims }), ...(post.changes === undefined ? {} : { changes: post.changes }), ...(post.duration === undefined ? {} : { duration: post.duration }), session: true, ...(post.late !== true && post.progress !== true ? { openingPost: true } : {}) })?.seq
+          loggedSeq = say(room, { who: sender.name, botId: sender.id, text, exchangeId: post.exchangeId, ...(post.route ? { route: post.route } : {}), ...(post.files === undefined ? {} : { files: post.files }), ...(presented.length > 0 ? { presented } : {}), ...(post.claims === undefined ? {} : { claims: post.claims }), ...(post.changes === undefined ? {} : { changes: post.changes }), ...(post.duration === undefined ? {} : { duration: post.duration }), ...(post.roomReportIds ? { roomReportIds: post.roomReportIds } : {}), session: true, ...(post.late !== true && post.progress !== true ? { openingPost: true } : {}) })?.seq
         }
         const postWithSeq = typeof loggedSeq === 'number' ? { ...post, logged: loggedSeq } : post
         const callOutcome = callPost(room, round, sender, post.text ?? '', postWithSeq)
@@ -4472,6 +4480,7 @@ export function install(rt) {
         ...(post.claims === undefined ? {} : { claims: post.claims }),
         ...(post.changes === undefined ? {} : { changes: post.changes }),
         ...(post.duration === undefined ? {} : { duration: post.duration }),
+        ...(post.roomReportIds ? { roomReportIds: post.roomReportIds } : {}),
         ...(post.goal === 'draft' ? {} : { session: true }),
         ...(post.botId !== undefined && post.late !== true && post.progress !== true ? { openingPost: true } : {}),
       }, post.references)
@@ -4654,7 +4663,8 @@ export function install(rt) {
           // own: register the invite's input (text + poster) so private-DM admission dedup
           // sees the execution while it runs — Bot-authored cold-round posts dequeue exactly
           // here, and without registration a repeat private delegation re-ran the task.
-          callIn(round, deduped.speakers, postNote ?? 'new message in the group', undefined, { ordered, inviteText: post.fullText ?? post.text ?? '', invitePosterId: poster.id })
+          callIn(round, deduped.speakers, postNote ?? 'new message in the group', undefined, { ordered, inviteText: post.fullText ?? post.text ?? '', invitePosterId: poster.id, inviteReportId: inviteReportId(post) })
+          admittedSpeakersForPost = deduped.speakers
           if (rt.isAdminOf(room, poster.id)) {
             for (const member of deduped.speakers) rt.goalTaskWorking?.(room.id, member.id)
           }
@@ -4668,6 +4678,7 @@ export function install(rt) {
           callIn(round, speakers, postNote ?? 'new message in the group', undefined, {
             ordered,
             inviteText: post.fullText ?? post.text ?? '',
+            inviteReportId: inviteReportId(post),
             ...(poster !== undefined ? { invitePosterId: poster.id } : {}),
             ...(userPost(post) || post.goal === 'draft' || post.goal === 'resume' ? { userOriginated: true } : {}),
           })
@@ -4679,7 +4690,7 @@ export function install(rt) {
       }
       if (relayParentId !== undefined && speakers.length === 0) clearPendingChildRelay(relayParentId, post.exchangeId)
       if (post.reportBack && poster !== undefined) {
-        if (multiPost) trackScopedReport(room, poster, post, (admittedSpeakersForPost ?? speakers).map(member => member.id), afterSeq)
+        if (multiPost || (post.mentions?.ids?.length ?? 0) > 0) trackScopedReport(room, poster, post, (admittedSpeakersForPost ?? speakers).map(member => member.id), afterSeq)
         else trackRoundReport(room, post, afterSeq)
       }
       admittedSpeakersForPost = undefined
@@ -5247,7 +5258,7 @@ export function install(rt) {
         // The round must not go on as if the book had the line: draw only once it landed.
         // `record.seq` is the number this line took; it is the seq the caller reports, and it
         // is known even when the write later fails (which throws and reports nothing).
-        const record = appendLine(room, { who: sender.name, botId: sender.id, text: line, route: postExtra.route, ...(files.length > 0 ? { files } : {}), ...(presented.length > 0 ? { presented } : {}), ...(postExtra.claims === undefined ? {} : { claims: postExtra.claims }), ...(postExtra.changes === undefined ? {} : { changes: postExtra.changes }), ...(postExtra.duration === undefined ? {} : { duration: postExtra.duration }), ...(postExtra.late !== true && postExtra.progress !== true ? { openingPost: true } : {}) })
+        const record = appendLine(room, { who: sender.name, botId: sender.id, text: line, route: postExtra.route, ...(files.length > 0 ? { files } : {}), ...(presented.length > 0 ? { presented } : {}), ...(postExtra.claims === undefined ? {} : { claims: postExtra.claims }), ...(postExtra.changes === undefined ? {} : { changes: postExtra.changes }), ...(postExtra.duration === undefined ? {} : { duration: postExtra.duration }), ...(postExtra.roomReportIds ? { roomReportIds: postExtra.roomReportIds } : {}), ...(postExtra.late !== true && postExtra.progress !== true ? { openingPost: true } : {}) })
         try {
           await rt.ledger.written?.(bookOf(room.id))
         } catch (error) {
@@ -5360,6 +5371,7 @@ export function install(rt) {
         ...(presented.length > 0 ? { presented } : {}),
         ...(postExtra.claims === undefined ? {} : { claims: postExtra.claims }),
         ...(postExtra.changes === undefined ? {} : { changes: postExtra.changes }),
+        ...(postExtra.roomReportIds ? { roomReportIds: postExtra.roomReportIds } : {}),
       })
       try {
         // `written` is part of the ledger contract; only a partial test facade can lack it.
@@ -5417,7 +5429,7 @@ export function install(rt) {
     }
     const tracksChildParent = !coldDuplicate && typeof postExtra.parentWorkId === 'string' && postExtra.parentWorkId !== '' && isCallRoute(postExtra.route)
     if (tracksChildParent) notePendingChildRelay(postExtra.parentWorkId, exchangeId)
-    if (tracksRelay) noteRoomRelayQueued(room.id, exchangeId, postExtra.reportId)
+    if (tracksRelay) noteRoomRelayQueued(room.id, exchangeId, postExtra.reportId, { botId: sender.id, roomReportIds: postExtra.roomReportIds })
     let enqueued = false
     try {
       const msg = createUserMessage({
@@ -5469,7 +5481,7 @@ export function install(rt) {
     const room = rt.roomOf(owner?.roomId ?? info.roomId)
     const member = rt.botOf(owner?.botId)
     if (room === undefined || member === undefined || !room.members.includes(member.id)) return
-    enterLate(room.id)
+    enterLate(room.id, member.id)
     let keepExplicit = false
     try {
       // Held step narration publishes strictly BEFORE the final reply (#2731): the flush
@@ -5492,7 +5504,11 @@ export function install(rt) {
       }
       const files = await takePresented(room.id, member.id)
       const hasFiles = files.length > 0
-      const delivered = hasFiles ? { presented: files } : {}
+      const reportContext = Array.isArray(info.roomReportIds) ? { roomReportIds: info.roomReportIds } : {}
+      const delivered = {
+        ...(hasFiles ? { presented: files } : {}),
+        ...reportContext,
+      }
       const explicitCalls = explicitCallsByExchange.get(info?.exchangeId) ?? rt.roomWaiters?.get(info?.exchangeId)?.explicitCalls
       if (rt.state.questions[sessionId] !== undefined || rt.state.views[sessionId] !== undefined) {
         keepExplicit = true
@@ -5574,6 +5590,7 @@ export function install(rt) {
             botId: member.id,
             text: isPass(text) ? '' : text,
             route: roomVisible(),
+            ...reportContext,
             ...(hasFiles ? { presented: files } : {}),
             ...(claims === undefined ? {} : { claims }),
             ...(changes === undefined ? {} : { changes }),
@@ -5655,6 +5672,7 @@ export function install(rt) {
             botId: member.id,
             text: isPass(text) ? '' : text,
             route: classifyBotGroupSpeech({ resultRef: info.resultRef, activeCallId: workId, askedBy }),
+            ...reportContext,
             ...(hasFiles ? { presented: files } : {}),
             ...(claims === undefined ? {} : { claims }),
             ...(changes === undefined ? {} : { changes }),
@@ -5712,7 +5730,7 @@ export function install(rt) {
       // the invites it snapshotted retire exactly now, never before.
       if (info?.exchangeId !== undefined) finishLateRoomExchange(info.exchangeId)
       if (!keepExplicit && info?.exchangeId !== undefined) explicitCallsByExchange.delete(info.exchangeId)
-      leaveLate(room.id)
+      leaveLate(room.id, member.id)
       void settleRoomReports(room.id).catch(error => rt.warn('ds-bot: settling reports in %s failed: %s', room.name, error))
     }
   }
@@ -5735,10 +5753,10 @@ export function install(rt) {
     ensureRoomLog(room)
     const running = [...rt.roomProgress.values()].find(round => round.roomId === room.id)
     if (running !== undefined) {
-      postInRound(room, member, text, undefined, undefined, undefined, roomVisible())
+      postInRound(room, member, text, undefined, undefined, undefined, roomVisible(), [], info?.roomReportIds)
       return
     }
-    await postToRoom(room, member, text, { progress: true, quiet: true, route: roomVisible() })
+    await postToRoom(room, member, text, { progress: true, quiet: true, route: roomVisible(), ...(Array.isArray(info?.roomReportIds) ? { roomReportIds: info.roomReportIds } : {}) })
   }
 
   const held = new Map()
@@ -6104,7 +6122,7 @@ export function install(rt) {
       return
     }
     clearPresented(room.id, member.id)
-    enterLate(room.id)
+    enterLate(room.id, member.id)
     try {
       const workId = activeWorkIdForSession(sessionId, info)
       const beforeWork = workId !== undefined ? writableDb()?.getWork(workId) : undefined
@@ -6130,7 +6148,7 @@ export function install(rt) {
     } finally {
       if (info?.exchangeId !== undefined) finishLateRoomExchange(info.exchangeId)
       if (info?.exchangeId !== undefined) explicitCallsByExchange.delete(info.exchangeId)
-      leaveLate(room.id)
+      leaveLate(room.id, member.id)
       void settleRoomReports(room.id).catch(error => rt.warn('ds-bot: settling reports in %s failed: %s', room.name, error))
     }
   }

@@ -38,6 +38,11 @@ test('v1.2 roles keep their full instructions once and receive only their availa
     for (const token of ['[Work #W… from …]', 'delegate_work', 'deliver_to="user"', '!card <code>', 'request_secret',
       'read_own_chat', 'update_bot', 'update_group', 'task_start', 'document_render', 'ds-bot-manual']) assert.ok(text.includes(token), token)
     assert.match(text, /保持 team\/ 仅用于跨项目可复用的通用提示词、规则与模板/)
+    assert.match(text, /群内用 delegate_work.*Bot 回复里的 @姓名只用于展示/)
+    assert.match(text, /设 intent="request" 并在工具消息里写 @姓名定向派工/)
+    assert.match(text, /确认工具回执后再报告已交接。对方正在等你的结果时，直接交卷，有待决问题时用 ask_back/)
+    assert.match(text, /授权限定具体版本时，执行前回读该版本，工具支持时传入预期版本校验/)
+    assert.match(text, /run_code 读取结果报错时，先用一次只读调用核对字段和类型/)
     for (const name of BUILTIN_PACKS['team-admin'].tools) assert.equal(text.includes(name), id === 'main', name)
   }
   assert.match(prompt('main'), /^## 主 Bot 职责$/m)
@@ -85,6 +90,8 @@ test('the shared Bot prompt distinguishes user mentions from same-group delegati
   assert.match(groupRule, /use intent "request" and put @Name for each assignee in the tool message/)
   assert.match(groupRule, /A summary of returned results is visible to the group and calls nobody/)
   assert.match(groupRule, /From outside a group use post_to_group/)
+  assert.match(prompt('group-worker'), /If approval is tied to a specific revision, recheck that revision.*expected-revision guard/)
+  assert.match(prompt('group-worker'), /If a run_code program fails while reading the result, inspect the fields and types with one read-only call/)
 })
 
 // 公开#1499: a Bot that is handed a saved path and finds `read` closed to a PDF has to know where to go next.
@@ -150,6 +157,10 @@ test('only the Main Bot is told it owns proactive project momentum', (t) => {
   t.after(() => ctx.dispose())
   const rule = '- You own the project\'s forward momentum: do not wait for the user to chase you or for the PM to report.'
   assert.equal(prompt('main').split(rule).length - 1, 1)
+  const patrol = prompt('main').split('\n').find(line => line.startsWith(rule))
+  assert.match(patrol, /use delegate_work for the owner or PM in the current group/)
+  assert.match(patrol, /From outside the group, use post_to_group with intent "request"/)
+  assert.match(patrol, /check the delivery receipt/)
   assert.doesNotMatch(prompt('worker'), /forward momentum/)
   assert.doesNotMatch(prompt('group-worker'), /forward momentum/)
 })

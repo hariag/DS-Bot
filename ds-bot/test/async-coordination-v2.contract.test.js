@@ -1,8 +1,8 @@
 // Wave 3 real-runtime end-to-end contract tests (Report Section 7, Scenarios 2–6).
 //
 // Exercises REAL `node:sqlite` (`coordination-db.js` WAL), REAL DSH Cordis runtime +
-// AgentLoop + ToolsService + nativeToolExecutor + JSONL persistence (compatible with both
-// native D1–D4 `DSH_HARNESS` and 0.2.2-rc.5 fallback), REAL `dsh-adapter.js`, REAL
+// AgentLoop + ToolsService + native tool registry + JSONL persistence from the pinned
+// Harness, REAL `dsh-adapter.js`, REAL
 // `room-message.js` + `groups.js` + `room-reports.js`, and REAL read-only WAL snapshots.
 import { describe, it, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
@@ -17,7 +17,7 @@ import * as jsonlPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import SessionQueryEngine from '@deepseek-ai/dsh-session-query'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolsService from '@deepseek-ai/dsh-tools'
-import * as nativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
+import * as nativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import {
@@ -141,7 +141,7 @@ async function bootRealEnv(home, { bots = {}, llmHandler, registerTools, onTurnE
   await ctx.plugin(RealSessionQuery)
   await ctx.plugin(SystemPrompt, { includeHarnessIdentity: false, includeRuntimeContext: false })
   await ctx.plugin(ToolsService)
-  await ctx.plugin(nativeToolExecutor)
+  await ctx.plugin(nativeToolRegistry)
   await ctx.plugin(AgentRegistry)
   await ctx.plugin(AgentLoop, { agents: [] })
 

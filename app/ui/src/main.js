@@ -5,7 +5,6 @@ import { ensureLocale, installLocale } from '../../../ds-bot/src/client/i18n.js'
 import { installMotionRest } from '../../../ds-bot/src/client/motion-rest.js'
 import { createLocale, setAppLocaleService } from './locale.js'
 import { App } from './app.js'
-import { openSessionFollow } from './api.js'
 import { startInitialStatePrefetch } from './boot-prefetch.js'
 import { registerEngineSettingsPlugin } from './engine-settings-bridge.js'
 import { ChatErrorBoundary } from './error-boundary.js'
@@ -45,11 +44,9 @@ installLocale(appLocale, {
   onError: (_lang, err) => { noteClientError('i18n-load', err) },
 })
 
-// Start prefetching both the active locale pack and the initial team `state` (plus its
-// opening DM session stream) immediately at T=0 so network/chunk I/O overlaps with IPC,
-// plugin setup, and initial React mount.
+// Overlap the initial roster and locale fetches with IPC and plugin setup.
 const guessedLang = appLocale.getLocale().active
-startInitialStatePrefetch(guessedLang, openSessionFollow)
+startInitialStatePrefetch(guessedLang)
 const guessedLocaleLoad = ensureLocale(guessedLang).catch((err) => {
   console.error(`ds-bot: failed to load initial locale "${guessedLang}"`, err)
   noteClientError('i18n-load', err)
@@ -116,7 +113,7 @@ void initialSystemLanguage.then(async () => {
     new Promise((resolve) => { localeTimer = setTimeout(resolve, INITIAL_LOCALE_WAIT_MS) }),
   ]).finally(() => { if (localeTimer !== null) clearTimeout(localeTimer) })
   // Start the team store immediately before first render (without blocking FCP) so
-  // already-prefetched state and session streams connect without waiting for post-paint useEffect.
+  // the roster fetch can be reused at first render.
   const team = createTeam()
   let prestartedStop = team.start()
   const safetyTimer = setTimeout(() => {

@@ -1,25 +1,18 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { Context } from '@deepseek-ai/cordis'
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
+import * as nativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
 import { goalReviewGuard } from '../src/host/goals.js'
 
-test('a later allow policy cannot bypass the real inspection tool guard', async t => {
-  let NativeToolExecutor
-  try {
-    NativeToolExecutor = await import('@deepseek-ai/dsh-tool-executor-native')
-  } catch (error) {
-    if (error?.code === 'ERR_MODULE_NOT_FOUND' && error.message.includes('@deepseek-ai/dsh-tool-executor-native')) {
-      t.skip('this DSH version does not include the native tool executor')
-      return
-    }
-    throw error
-  }
+test('a later allow policy cannot bypass the real inspection tool guard', async () => {
   const ctx = new Context()
+  await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(ToolRuntime)
-  await ctx.plugin(NativeToolExecutor)
+  await ctx.plugin(nativeToolRegistry)
   const live = new Map([['review-admin', { info: { reviewInspect: true, reviewId: 'review-1' } }]])
   let writes = 0
   try {

@@ -28,7 +28,6 @@ import { FailureCell, failureText } from '../../../ds-bot/src/client/turn-error.
 import { ViaTag, contentParts, mentionableBots } from '../../../ds-bot/src/client/user-message.js'
 import { AnsweredReply } from '../../../ds-bot/src/client/widget-cell.js'
 import { openSessionFollow } from './api.js'
-import { claimPrefetchedSessionFollow } from './boot-prefetch.js'
 import { ComputerToolView, isComputerToolName } from './browser-computer-tool-views.js'
 import { ClassicFeedbackActions, ClassicFeedbackDialog, useSessionFeedback } from './classic-feedback.js'
 import { DeliveredImage } from './delivered-image.js'
@@ -429,7 +428,7 @@ export function useSessionFollow({ sessionId, parent, mode, enabled, feed, readO
       let needReopen = false
       for (const data of batch) {
         if (data?.type === 'snapshot') gapGenRef.current += 1
-        const resyncing = data?.type === 'snapshot' && resyncRef.current
+        const resyncing = data?.type === 'snapshot' ? resyncRef.current : false
         let next
         let reloaded = false
         if (resyncing) {
@@ -440,7 +439,7 @@ export function useSessionFollow({ sessionId, parent, mode, enabled, feed, readO
           const openingFirstSeq = opening.length > 0 ? opening[0].seq : undefined
           const sameSession = prev.header?.id !== undefined && prev.header.id === data.header?.id
           const rewound = Number.isSafeInteger(data.cursor) && data.cursor < prev.cursor
-          if (!sameSession || rewound) {
+          if (resyncing === 'latest' || !sameSession || rewound) {
             next = applyFrame(emptyLog(), data)
             reloaded = true
           } else if (opening.length === 0 || prevLastSeq === undefined || prevLastSeq >= openingFirstSeq - 1) {
@@ -587,9 +586,8 @@ export function useSessionFollow({ sessionId, parent, mode, enabled, feed, readO
         clearPending()
       } else if (event === 'error') {
         if (data?.code === 'bot/stale' && !resyncRef.current) {
-          // The durable log no longer reaches this window's cursor. Reopen once without
-          // `after` and keep any already-loaded earlier pages by paging only the missing gap.
-          resyncRef.current = true
+          // An oversized gap would exceed the same budget if fetched page by page.
+          resyncRef.current = data.historyReset === true ? 'latest' : 'gap'
           reopenFollow()
           return
         }
@@ -610,23 +608,15 @@ export function useSessionFollow({ sessionId, parent, mode, enabled, feed, readO
         setState(current => (openedRef.current ? current : { ...current, failed: true, loading: false }))
       }
     }
-    const prefetched = openFollowRef.current === openSessionFollow && !onClassicStats
-      ? claimPrefetchedSessionFollow(sessionId, { parent, mode, onEvent: onFollowEvent, after: afterCursor })
-      : null
-    const handle = prefetched
-      ? prefetched.handle
-      : openFollowRef.current({
-        sessionId,
-        ...(parent ? { parent } : {}),
-        ...(mode ? { mode } : {}),
-        max: PAGE_SIZE,
-        after: afterCursor,
-        ...(onClassicStats && !parent ? { stats: true } : {}),
-      }, onFollowEvent)
+    const handle = openFollowRef.current({
+      sessionId,
+      ...(parent ? { parent } : {}),
+      ...(mode ? { mode } : {}),
+      max: PAGE_SIZE,
+      after: afterCursor,
+      ...(onClassicStats && !parent ? { stats: true } : {}),
+    }, onFollowEvent)
     followRef.current = handle
-    if (prefetched && prefetched.queued.length > 0) {
-      for (const [ev, data] of prefetched.queued) onFollowEvent(ev, data)
-    }
     return () => {
       if (key && logRef.current?.header && logRef.current.writing === null) {
         writeCachedSessionLog(cache, key, {

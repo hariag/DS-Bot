@@ -651,6 +651,8 @@ export const JA = {
   "Reload window?": "ウィンドウを再読み込みしますか？",
   "Unsent attachments will be removed.": "未送信の添付ファイルは削除されます。",
   "Retrying…": "再試行中…",
+  "The retry did not start. Try again.": "再試行を開始できませんでした。もう一度お試しください。",
+  "My task board": "マイタスクボード",
   "Continuing…": "再開中…",
   "{name} paused because tool calls kept failing or repeating. Reply with guidance or click Continue.": "{name} のツール呼び出しが連続して失敗または反復したため自動一時停止しました。指示を入力するか「続行」をクリックしてください。",
   "{name} paused after switching conversation parts several times without stopping. Reply with guidance or click Continue.": "{name} は連続して複数回の自動パート切り替えを行ったため一時停止しました。指示を入力するか「続行」をクリックしてください。",

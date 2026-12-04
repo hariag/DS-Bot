@@ -159,6 +159,29 @@ export default {
       })
     }
 
+    const deliver = (id, type, receive, ack) => {
+      if (acknowledged.has(id)) { ack(); return }
+      let delivery = handling.get(id)
+      if (delivery === undefined) {
+        delivery = Promise.resolve().then(receive).then(accepted => {
+          if (accepted === false) return false
+          acknowledged.add(id)
+          if (acknowledged.size > RECENT_DELIVERIES) acknowledged.delete(acknowledged.values().next().value)
+          return true
+        }, error => {
+          env.log?.warn?.('ds-bot im: slack %s failed: %s', type, error?.message ?? error)
+          return false
+        }).finally(() => handling.delete(id))
+        handling.set(id, delivery)
+      }
+      const deadline = performance.now() + ACK_WINDOW_MS
+      void delivery.then(done => {
+        // An unacknowledged delivery may come back with a new envelope id.
+        // A retry shares the in-flight handoff or acknowledges a completed one.
+        if (done && performance.now() < deadline) ack()
+      })
+    }
+
     // One reconnect wait, shared by every failure path: the close handler, an
     // apps.connections.open answer that can be retried, and a WebSocket
     // constructor that throws. `retryAfter` is the server's own hint in seconds;

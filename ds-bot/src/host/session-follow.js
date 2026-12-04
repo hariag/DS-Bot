@@ -22,6 +22,10 @@ export const SESSION_ROUTE = `${ROUTE}/session`
 const KEEPALIVE_MS = 20_000
 // A window that stops reading is let go once this many frames wait for it; it opens again.
 const MAX_QUEUED = 512
+const MAX_CATCH_UP_EVENTS = 8192
+const MAX_CATCH_UP_BYTES = 16 * 1024 * 1024
+const MAX_PAGE_RECORD_BYTES = 4 * 1024 * 1024
+const MAX_SINGLE_RECORD_BYTES = 7 * 1024 * 1024
 const SUBAGENT_MODES = new Set(['one-shot', 'continuable', 'unknown'])
 const SESSION_ID = /^[\w-]{1,128}$/
 
@@ -114,6 +118,25 @@ export function install(rt) {
     }),
   })
 
+  // The DSH window limits messages, not bytes. Keep a complete suffix small enough
+  // to serialize and for the desktop stream parser to accept. The rest stays pageable.
+  const boundedPage = (page) => {
+    let bytes = 0
+    const records = page.records
+    for (let index = records.length - 1; index >= 0; index--) {
+      bytes += Buffer.byteLength(JSON.stringify(records[index]))
+      if (bytes <= MAX_PAGE_RECORD_BYTES) continue
+      if (index === records.length - 1) {
+        if (bytes > MAX_SINGLE_RECORD_BYTES) {
+          throw Object.assign(new Error('A session history record exceeds the transfer limit'), { code: 'bot/stream-overflow' })
+        }
+        return { ...page, records: records.slice(-1), hasMore: page.hasMore || records.length > 1 }
+      }
+      return { ...page, records: records.slice(index + 1), hasMore: true }
+    }
+    return page
+  }
+
   const stale = message => Object.assign(new Error(message), { code: 'bot/stale' })
 
   // A reconnect names the last committed seq the window holds. DSH's follow always opens
@@ -122,9 +145,15 @@ export function install(rt) {
   const gapBefore = async (address, after, opening, maxMessages, signal) => {
     const boundary = opening.records[0]?.event?.seq ?? opening.cursor + 1
     if (!Number.isSafeInteger(boundary) || after >= boundary - 1) return []
+    const tooLarge = () => Object.assign(stale('Session reconnect is too far behind; reopen the latest history'), { historyReset: true })
+    // A stale response lets desktop reopen without a cursor. Never retain an unbounded
+    // reverse page scan while waiting to send the first event in order.
+    if (boundary - after - 1 > MAX_CATCH_UP_EVENTS) throw tooLarge()
     const pages = []
     let beforeSeq = boundary
+    let bytes = 0
     for (;;) {
+      signal.throwIfAborted()
       const request = {
         address,
         beforeSeq,
@@ -132,19 +161,24 @@ export function install(rt) {
         ...(maxMessages === undefined ? {} : { maxMessages }),
       }
       const page = await controller().events(request, signal).catch((error) => { throw windowError(error) })
-      const events = (page.records ?? []).map(record => record.event).filter(event => Number.isSafeInteger(event?.seq))
-      if (events.length === 0) {
+      const records = (page.records ?? []).map(record => record.event).filter(event => Number.isSafeInteger(event?.seq))
+      if (records.length === 0) {
         if (page.hasMore) throw stale('Session history could not be paged to the reconnect position')
         break
       }
-      pages.unshift(events)
-      const oldest = events[0].seq
+      const oldest = records[0].seq
       // Paging must move strictly backwards; a page that repeats its own cut would loop forever.
       if (oldest >= beforeSeq) throw stale('Session history could not be paged to the reconnect position')
+      const events = []
+      for (const event of records) {
+        if (event.seq <= after || event.seq >= beforeSeq) continue
+        bytes += Buffer.byteLength(JSON.stringify(event))
+        if (bytes > MAX_CATCH_UP_BYTES) throw tooLarge()
+        events.push(event)
+      }
+      pages.push(events)
       if (oldest <= after + 1) {
-        return pages.flat()
-          .filter(event => event.seq > after && event.seq < boundary)
-          .map(event => ({ type: 'event', event }))
+        return pages.reverse()
       }
       if (!page.hasMore) break
       beforeSeq = oldest
@@ -158,9 +192,12 @@ export function install(rt) {
     try {
       const first = await iterator.next()
       if (first.done) return
-      const opening = first.value
+      const opening = first.value?.type === 'snapshot' ? boundedPage(first.value) : first.value
       if (opening?.type === 'snapshot' && after !== undefined) {
-        for (const frame of await gapBefore(request.address, after, opening, request.maxMessages, signal)) yield frame
+        const pages = await gapBefore(request.address, after, opening, request.maxMessages, signal)
+        for (const events of pages) {
+          for (const event of events) yield { type: 'event', event }
+        }
       }
       yield opening
       for (;;) {
@@ -183,7 +220,7 @@ export function install(rt) {
     }
     // `events` is DSH's name for the page read (`page` stays for its own web client).
     const page = await controller().events(request, signal ?? AbortSignal.timeout(30_000)).catch((error) => { throw windowError(error) })
-    return withMentionRecords(request.address, page)
+    return withMentionRecords(request.address, boundedPage(page))
   }
 
   ctx.effect(() => ctx.connection.fetch.register({
@@ -275,7 +312,7 @@ export function install(rt) {
                 const mapped = windowError(error)
                 const code = errorCode(mapped)
                 if (code === 'bot/internal') rt.noteFailure?.({ source: 'api', text: `session follow: ${mapped.message}`, code: error?.code ?? error?.name, stack: error?.stack })
-                write('error', { code, message: mapped.message })
+                write('error', { code, message: mapped.message, ...(mapped.historyReset === true ? { historyReset: true } : {}) })
               }
             } finally {
               statsFollow?.close()
