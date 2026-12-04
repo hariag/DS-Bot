@@ -5,8 +5,9 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import { createScope } from '@deepseek-ai/dsh-scope'
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt, { renderContextSections, renderContextSnapshot } from '@deepseek-ai/dsh-system-prompt'
-import * as nativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
+import * as nativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
 import * as subagentControl from '@deepseek-ai/dsh-tool-subagent-control'
 import { ToolsService } from '@deepseek-ai/dsh-tools'
 import * as time from '@deepseek-ai/dsh-util-time'
@@ -410,9 +411,10 @@ test('a Bot schedules only into its own chat', async (t) => {
 // keep it and plugin teardown lifts the shadow cleanly.
 test('Bot Sessions shadow DSH required subagent:identity in assemble and refreshContext (#2795)', async (t) => {
   const root = new Context()
+  await root.plugin(SessionProjectionRegistry)
   await root.plugin(SystemPrompt)
   await root.plugin(ToolsService)
-  await root.plugin(nativeToolExecutor)
+  await root.plugin(nativeToolRegistry)
   root.provide('subagents', { namesOf: () => ({ self: 'lead', parent: undefined }) })
   root.provide('agents', {})
   await root.plugin(subagentControl)
@@ -421,9 +423,10 @@ test('Bot Sessions shadow DSH required subagent:identity in assemble and refresh
   let loopCtx
   await root.inject(['tools', 'systemPrompt'], (injected) => { loopCtx = injected })
 
-  root.systemPrompt.context({
+  const { systemPrompt } = loopCtx
+  systemPrompt.context({
     name: 'working-directory',
-    order: root.systemPrompt.getContextOrder('WORKING_DIRECTORY'),
+    order: systemPrompt.getContextOrder('WORKING_DIRECTORY'),
     interpolate: false,
     text: () => 'Working directory: /tmp/work',
   })
@@ -440,7 +443,7 @@ test('Bot Sessions shadow DSH required subagent:identity in assemble and refresh
     return agent
   }
 
-  const ctx = fakeContext({ services: { systemPrompt: root.systemPrompt } })
+  const ctx = fakeContext({ services: { systemPrompt } })
   // Forward ds-bot's host-level system-prompt/assemble listener onto the real Cordis root
   // so late-attached Sessions exercise both the waterfall filter and scoped shadowing.
   const originalOn = ctx.on
@@ -486,8 +489,8 @@ test('Bot Sessions shadow DSH required subagent:identity in assemble and refresh
   rt.hideBotUnusedTools(plain)
 
   for (const botAgent of [chief, roomWriter]) {
-    const assembled = await root.systemPrompt.assemble({ agent: botAgent, scope: botAgent })
-    const refreshed = root.systemPrompt.refreshContext(assembled, { agent: botAgent, scope: botAgent })
+    const assembled = await systemPrompt.assemble({ agent: botAgent, scope: botAgent })
+    const refreshed = systemPrompt.refreshContext(assembled, { agent: botAgent, scope: botAgent })
     for (const stage of [assembled, refreshed]) {
       const names = renderContextSections(stage).map(section => section.name)
       assert.deepEqual(names, ['working-directory'])
@@ -496,8 +499,8 @@ test('Bot Sessions shadow DSH required subagent:identity in assemble and refresh
   }
 
   // Late-attach path: writer enters assemble() before hideBotUnusedTools() has run.
-  const lateAssembled = await root.systemPrompt.assemble({ agent: writer, scope: writer })
-  const lateRefreshed = root.systemPrompt.refreshContext(lateAssembled, { agent: writer, scope: writer })
+  const lateAssembled = await systemPrompt.assemble({ agent: writer, scope: writer })
+  const lateRefreshed = systemPrompt.refreshContext(lateAssembled, { agent: writer, scope: writer })
   for (const stage of [lateAssembled, lateRefreshed]) {
     const names = renderContextSections(stage).map(section => section.name)
     assert.deepEqual(names, ['working-directory'])
@@ -505,13 +508,13 @@ test('Bot Sessions shadow DSH required subagent:identity in assemble and refresh
   }
 
   // Plain DSH Session still receives DSH's required subagent:identity context.
-  const plainAssembled = await root.systemPrompt.assemble({ agent: plain, scope: plain })
-  const plainRefreshed = root.systemPrompt.refreshContext(plainAssembled, { agent: plain, scope: plain })
+  const plainAssembled = await systemPrompt.assemble({ agent: plain, scope: plain })
+  const plainRefreshed = systemPrompt.refreshContext(plainAssembled, { agent: plain, scope: plain })
   assert.deepEqual(renderContextSections(plainAssembled).map(section => section.name), ['working-directory', 'subagent:identity'])
   assert.match(renderContextSnapshot(plainRefreshed), /Your name is "lead"/)
 
   // Plugin teardown disposes the scoped shadow cleanly so reload does not collide.
   await ctx.dispose()
-  const afterDispose = await root.systemPrompt.assemble({ agent: chief, scope: chief })
+  const afterDispose = await systemPrompt.assemble({ agent: chief, scope: chief })
   assert.match(renderContextSnapshot(afterDispose), /Your name is "lead"/)
 })

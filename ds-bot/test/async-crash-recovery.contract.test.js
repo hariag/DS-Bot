@@ -1,8 +1,7 @@
 // Wave 3 real-runtime multi-process crash-injection contract tests (B1–B6).
 //
 // Uses REAL `node:sqlite` (`coordination-db.js` WAL), REAL DSH Cordis runtime + JSONL
-// persistence + SessionQueryEngine (resolved via `harness-resolve.mjs`, compatible with
-// both native D1–D4 `DSH_HARNESS` and 0.2.2-rc.5 fallback), and REAL `dsh-adapter.js` +
+// persistence + SessionQueryEngine from the pinned Harness, and REAL `dsh-adapter.js` +
 // `resume.js`. Each scenario spawns a child process that hard-crashes with
 // `process.exit(137)` at the exact crash boundary, then spawns a fresh recovery process
 // over the same `home` directory to verify exact-once delivery, parent wake, and safe
@@ -32,7 +31,7 @@ import * as jsonlPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import SessionQueryEngine from '@deepseek-ai/dsh-session-query'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolsService from '@deepseek-ai/dsh-tools'
-import * as nativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
+import * as nativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import { install as installCoordDb, openCoordinationDb } from '../src/host/coordination-db.js'
@@ -138,7 +137,7 @@ async function bootRealWorkerRuntime(home, { llmHandler, onSessionEvent, registe
   await ctx.plugin(RealSessionQuery)
   await ctx.plugin(SystemPrompt, { includeHarnessIdentity: false, includeRuntimeContext: false })
   await ctx.plugin(ToolsService)
-  await ctx.plugin(nativeToolExecutor)
+  await ctx.plugin(nativeToolRegistry)
   await ctx.plugin(AgentRegistry)
   await ctx.plugin(AgentLoop, { agents: [] })
 
@@ -1705,10 +1704,13 @@ if (process.env.DSB_CRASH_WORKER === '1') {
       const calls = readLog(home, 'llm-invocations.jsonl')
       assert.equal(calls.length, 1)
       assert.equal(calls[0].phase, 'recover')
+      assert.equal(calls[0].userTexts.filter(text => text.includes('Execute B2b claimed-before-user-message once')).length, 1)
 
       const db = openCoordinationDb({ home, readonly: true })
       try {
-        assert.equal(db.getWork('work-b2b').status, 'done')
+        const work = db.getWork('work-b2b')
+        assert.equal(work.status, 'done')
+        assert.equal(work.deliveryAttempt, 1)
       } finally {
         db.close()
       }
