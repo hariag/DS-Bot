@@ -1288,6 +1288,11 @@ body[data-ds-dark-theme] .bt-menu{background:color-mix(in srgb,var(--bt-card) 96
 .bt-plane-board-dialog{--bt-plane-board-gutter:clamp(12px,1.5vw,24px);box-sizing:border-box;width:min(1560px,100%);height:min(900px,calc(100% - 16px));max-height:100%;font-family:var(--bt-font);animation:bt-veil-in .16s ease-out backwards}
 .bt-plane-board-dialog>.bt-ui-dialog-head{flex:none;padding:14px var(--bt-plane-board-gutter) 12px;border-bottom:1px solid var(--bt-line)}
 .bt-plane-board-dialog .bt-ui-dialog-title{font-size:18px;line-height:24px}
+.bt-plane-board-status-mask>.bt-plane-board-dialog{pointer-events:none;background:transparent;box-shadow:none}
+.bt-plane-board-status-mask>.bt-plane-board-dialog>.bt-ui-dialog-head{border-bottom-color:transparent}
+.bt-plane-board-status-mask .bt-plane-board-dialog .bt-ui-dialog-title{padding:3px 9px;border-radius:8px;background:var(--bt-main)}
+.bt-plane-board-status-mask .bt-plane-board-dialog .bt-ui-dialog-close{pointer-events:auto;background:var(--bt-main)}
+.bt-plane-board-status-mask .bt-plane-board-dialog .bt-plane-board-load{pointer-events:auto;box-sizing:border-box;min-height:0;max-width:min(480px,100%);padding:14px 16px;border:1px solid var(--bt-line-2);border-radius:12px;background:var(--bt-main);box-shadow:var(--bt-card-shadow)}
 .bt-plane-board-content{min-height:0;overflow:auto;padding:12px 16px 16px}
 .bt-plane-board-dialog>.bt-plane-board-content{flex:1;overflow-anchor:none;scrollbar-gutter:stable;padding:0 var(--bt-plane-board-gutter) 18px;font-size:14px;line-height:1.45}
 .bt-plane-board-dialog>.bt-plane-board-initial{display:grid;place-items:center;padding-block:16px}
