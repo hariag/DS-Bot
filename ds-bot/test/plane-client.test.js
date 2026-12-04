@@ -5,7 +5,7 @@ import { test } from 'node:test'
 import { act, createElement as h, useState } from 'react'
 import { planeAddress, PlaneSettingsPage } from '../src/client/plane-settings.js'
 import { PlaneSessionPicker } from '../src/client/plane-session.js'
-import { TaskBoard } from '../src/client/task-board.js'
+import { pruneDetachedTaskBoardPortals, TaskBoard } from '../src/client/task-board.js'
 
 const require = createRequire(new URL('../dev/harness/package.json', import.meta.url))
 const { JSDOM } = require('jsdom')
@@ -242,6 +242,25 @@ test('a pending group board leaves the rest of the app available and cancels on 
   await view.click('[role=dialog] button[aria-label="Close"]')
   assert.equal(document.querySelector('[role=dialog]'), null)
   assert.equal(pendingSignal.aborted, true)
+})
+
+test('a conversation change leaves no detached board portal behind', async (t) => {
+  let pendingSignal
+  const view = await fixture(t, (_request, signal) => {
+    pendingSignal = signal
+    return new Promise(() => {})
+  })
+  await view.render(h(TaskBoard, { scope: { kind: 'room', id: 'previous-group' }, title: 'Group', close() {} }))
+  const live = document.querySelector('[data-bt-board-portal]')
+  const orphan = live.cloneNode(true)
+  document.body.append(orphan)
+  pruneDetachedTaskBoardPortals()
+  assert.equal(live.isConnected, true)
+  assert.equal(orphan.isConnected, false)
+
+  await view.render(h('main', null, 'Another conversation'))
+  assert.equal(pendingSignal.aborted, true)
+  assert.equal(document.querySelector('[data-bt-board-portal]'), null)
 })
 
 test('Plane board restores the same cancelled work item and assigns it to a later release', async (t) => {

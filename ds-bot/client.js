@@ -40618,6 +40618,10 @@ function useModalFocusTrap(containerRef, active = true, { initialFocusRef } = {}
     const isAllowed = (element) => Boolean(element) && allowedRoots.some((root) => root.contains(element));
     const sync = () => {
       if (disposed) return;
+      if (container.isConnected === false) {
+        releaseAll();
+        return;
+      }
       if (hasHigherModalThan(container, doc)) {
         releaseAll();
         allowedRoots = [container];
@@ -40634,6 +40638,7 @@ function useModalFocusTrap(containerRef, active = true, { initialFocusRef } = {}
     };
     const onKeyDown = (event) => {
       if (event.key !== "Tab") return;
+      if (container.isConnected === false) return;
       if (hasHigherModalThan(container, doc)) return;
       sync();
       const controls = collectFocusableControls(allowedRoots, doc);
@@ -40698,6 +40703,7 @@ function settingsOwnsKeyboard(dialog, doc = typeof document === "undefined" ? nu
 var topEscapeLayer = () => {
   let top = null;
   for (const layer of escapeLayers) {
+    if (layer.elementRef && (!layer.elementRef.current || layer.elementRef.current.isConnected === false)) continue;
     if (top === null || layer.priority >= top.priority) top = layer;
   }
   return top;
@@ -40743,12 +40749,12 @@ var detachEscapeListeners = () => {
     window.removeEventListener("keydown", onBubbleEscapeKey, false);
   }
 };
-function useEscape(onClose, active = true, { priority = 0 } = {}) {
+function useEscape(onClose, active = true, { priority = 0, elementRef } = {}) {
   const ref = (0, import_react4.useRef)(onClose);
   ref.current = onClose;
   (0, import_react4.useEffect)(() => {
     if (!active) return void 0;
-    const layer = { ref, priority };
+    const layer = { ref, priority, elementRef };
     if (escapeLayers.length === 0) attachEscapeListeners();
     escapeLayers.push(layer);
     return () => {
@@ -40756,7 +40762,7 @@ function useEscape(onClose, active = true, { priority = 0 } = {}) {
       if (index !== -1) escapeLayers.splice(index, 1);
       if (escapeLayers.length === 0) detachEscapeListeners();
     };
-  }, [active, priority]);
+  }, [active, priority, elementRef]);
 }
 
 // src/client/select-menu.js
@@ -41428,7 +41434,7 @@ function Dialog({
   };
   useEscape(() => {
     onClose?.();
-  }, open && !leaving && typeof onClose === "function", { priority: escapePriority });
+  }, open && !leaving && typeof onClose === "function", { priority: escapePriority, elementRef: ref });
   useModalFocusTrap(ref, open && !leaving && focusTrap, { initialFocusRef, isolateRootRef: maskRef });
   (0, import_react7.useEffect)(() => {
     if (!open || leaving || !autoFocus || focusTrap) return;
@@ -82709,6 +82715,7 @@ async function readBoard(request2, endpoint, payload, controller) {
   });
   const timeout = new Promise((_, reject) => {
     timer2 = setTimeout(() => {
+      noteClientError(endpoint, Object.assign(new Error("Board read timed out."), { code: "board/read-timeout" }));
       reject(Object.assign(new Error(t("Board unavailable")), { code: "board/read-timeout" }));
       controller.abort();
     }, LOAD_TIMEOUT_MS);
@@ -82888,7 +82895,6 @@ function PlaneBoardStatus({ title, close, error, retry }) {
     {
       title,
       label: title,
-      portal: true,
       ariaModal: false,
       autoFocus: false,
       closeOnBackdrop: false,
@@ -83030,7 +83036,7 @@ function PlaneBoard({ scope, project, close, request: request2 = call, initialCa
   const newLabel = view === "tasks" ? t("New work item") : t("New release");
   return (0, import_react89.createElement)(
     Dialog,
-    { title, label: title, size: "lg", portal: true, focusTrap: true, onClose: close },
+    { title, label: title, size: "lg", focusTrap: true, onClose: close },
     (0, import_react89.createElement)(
       "div",
       { className: "bt-plane-board-content" },
@@ -83071,6 +83077,12 @@ function PlaneBoard({ scope, project, close, request: request2 = call, initialCa
 var import_react90 = require("react");
 var import_react_dom16 = require("react-dom");
 var activeBoardInstance = null;
+var boardPortalOwner = /* @__PURE__ */ Symbol.for("ds-bot.task-board.owner");
+function pruneDetachedTaskBoardPortals(doc = globalThis.document) {
+  for (const portal of doc?.querySelectorAll("[data-bt-board-portal]") ?? []) {
+    if (!portal[boardPortalOwner]?.isConnected) portal.remove();
+  }
+}
 var BOARD_LIST_TIMEOUT_MS = 15e3;
 var COLUMNS2 = [
   ["draft", "Draft"],
@@ -88210,47 +88222,47 @@ function ProposalPanel({ proposals, actors, tasks, releases, disabled, issues, o
 }
 function TaskBoard(props) {
   const [destination, setDestination] = (0, import_react90.useState)(null);
-  const instance = (0, import_react90.useRef)(null);
-  if (instance.current === null) instance.current = "board-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2);
+  const [portal, setPortal] = (0, import_react90.useState)(null);
+  const owner = (0, import_react90.useRef)(null);
   const closeRef = (0, import_react90.useRef)(props.close);
   closeRef.current = props.close;
   (0, import_react90.useLayoutEffect)(() => {
+    const anchor = owner.current;
+    if (!anchor) return void 0;
+    const doc = anchor.ownerDocument;
+    const container = doc.createElement("div");
+    container.dataset.btBoardPortal = "";
+    container[boardPortalOwner] = anchor;
+    doc.body.append(container);
+    pruneDetachedTaskBoardPortals(doc);
     const previous = activeBoardInstance;
-    activeBoardInstance = { id: instance.current, close: () => closeRef.current?.() };
-    if (previous && previous.id !== instance.current) previous.close();
-    const timer2 = setTimeout(() => {
-      for (const node of document.querySelectorAll(".bt-board-backdrop")) {
-        if (node.getAttribute("data-board-instance") !== instance.current) node.remove();
-      }
-    }, 0);
+    const instance = { close: () => closeRef.current?.() };
+    activeBoardInstance = instance;
+    previous?.close();
+    setPortal(container);
     return () => {
-      clearTimeout(timer2);
-      if (activeBoardInstance?.id === instance.current) activeBoardInstance = null;
+      if (activeBoardInstance === instance) activeBoardInstance = null;
+      container.remove();
     };
   }, []);
   const sourceKey = props.scope.kind + ":" + props.scope.id;
   const route = destination?.source === sourceKey ? destination : null;
-  if (route?.roomId) {
-    const close = () => setDestination(route.retired ? null : { source: sourceKey });
-    return (0, import_react90.createElement)(RoutedTaskBoard, {
-      key: route.roomId,
-      scope: { kind: "room", id: route.roomId },
-      title: route.name,
-      request: props.request,
-      initialCardId: route.taskId,
-      close,
-      backToPersonal: route.retired === true,
-      instanceId: instance.current,
-      readOnly: props.readOnly
-    });
-  }
-  return (0, import_react90.createElement)(RoutedTaskBoard, {
+  const board = route?.roomId ? (0, import_react90.createElement)(RoutedTaskBoard, {
+    key: route.roomId,
+    scope: { kind: "room", id: route.roomId },
+    title: route.name,
+    request: props.request,
+    initialCardId: route.taskId,
+    close: () => setDestination(route.retired ? null : { source: sourceKey }),
+    backToPersonal: route.retired === true,
+    readOnly: props.readOnly
+  }) : (0, import_react90.createElement)(RoutedTaskBoard, {
     ...props,
     initialProject: !!route,
-    instanceId: instance.current,
     visitSource: (roomId, name, taskId) => setDestination({ source: sourceKey, roomId, name, taskId }),
     visitRetired: (roomId) => setDestination({ source: sourceKey, roomId, name: t("Deleted group task board"), retired: true })
   });
+  return (0, import_react90.createElement)(import_react90.Fragment, null, (0, import_react90.createElement)("span", { ref: owner, hidden: true }), portal ? (0, import_react_dom16.createPortal)(board, portal) : null);
 }
 function RoutedTaskBoard(props) {
   const { source, error, retry } = usePlaneBoardSource(props.scope, props.request);
@@ -88258,7 +88270,7 @@ function RoutedTaskBoard(props) {
   if (source?.kind === "local") return (0, import_react90.createElement)(ScopedTaskBoard, props);
   return (0, import_react90.createElement)(PlaneBoardStatus, { title: props.title || t("Task board"), close: props.close, error, retry });
 }
-function ScopedTaskBoard({ scope, title, close, request: request2 = call, goal, resolveReview, refreshGoal, currentRoomGoal, initialReview = false, initialCardId, initialProject, visitSource, visitRetired, backToPersonal = false, instanceId }) {
+function ScopedTaskBoard({ scope, title, close, request: request2 = call, goal, resolveReview, refreshGoal, currentRoomGoal, initialReview = false, initialCardId, initialProject, visitSource, visitRetired, backToPersonal = false }) {
   const [visible, setVisible] = (0, import_react90.useState)(true);
   const [snapshot, setData] = (0, import_react90.useState)(null);
   const snapshotRef = (0, import_react90.useRef)(null);
@@ -88559,6 +88571,7 @@ function ScopedTaskBoard({ scope, title, close, request: request2 = call, goal, 
     if (operation) void check(operation, epoch);
     dialog.current?.focus();
     const keyDown = (event) => {
+      if (!dialog.current || dialog.current.isConnected === false) return;
       const createModal = dialog.current?.querySelector(".bt-create-modal");
       if (event.key === "Escape" && boardConfirmRef.current) {
         event.preventDefault();
@@ -90043,9 +90056,9 @@ function ScopedTaskBoard({ scope, title, close, request: request2 = call, goal, 
     ])
   );
   if (!visible) return null;
-  return (0, import_react_dom16.createPortal)((0, import_react90.createElement)(
+  return (0, import_react90.createElement)(
     "div",
-    { className: "bt-board-backdrop", "data-board-instance": instanceId },
+    { className: "bt-board-backdrop" },
     (0, import_react90.createElement)(
       "section",
       { ref: dialog, tabIndex: -1, className: "bt-board-dialog", role: "dialog", "aria-modal": selectedCard || createFor ? "false" : "true", "aria-label": title || t("Task board") },
@@ -90579,7 +90592,7 @@ function ScopedTaskBoard({ scope, title, close, request: request2 = call, goal, 
         noticeAction ? (0, import_react90.createElement)("button", { type: "button", className: "bt-board-toast-action", onClick: () => void runNoticeAction() }, noticeAction.label) : null
       )
     )
-  ), document.body);
+  );
 }
 var TASK_BOARD_CSS = `
 .bt-board-review-tools{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr));align-items:start;gap:10px;padding:10px 24px;border-bottom:1px solid var(--bt-line);flex:none;max-height:min(46vh,480px);overflow:auto}

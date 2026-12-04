@@ -50,7 +50,7 @@ export function Dialog({
     else if (layerRef && typeof layerRef === 'object') layerRef.current = node
   }
 
-  useEscape(() => { onClose?.() }, open && !leaving && typeof onClose === 'function', { priority: escapePriority })
+  useEscape(() => { onClose?.() }, open && !leaving && typeof onClose === 'function', { priority: escapePriority, elementRef: ref })
   useModalFocusTrap(ref, open && !leaving && focusTrap, { initialFocusRef, isolateRootRef: maskRef })
 
   useEffect(() => {
