@@ -7,6 +7,7 @@ import { existsSync, mkdirSync, readFileSync, appendFileSync, writeFileSync } fr
 import { join } from 'node:path'
 import { fenceQuotedText, inlineUntrusted } from '../shared/quoted-text-fence.js'
 import { maskSecrets } from '../shared/secret-mask.js'
+import { roomInvite } from './room-message.js'
 
 export const DEFAULTS = Object.freeze({
   enabled: true,
@@ -411,23 +412,29 @@ export function install(rt) {
       const selected = rt.planeRoomProjectId?.(room.id)
       if (selected != null && selected !== project.projectId) { outcomes.push({ id: f.id, outcome: 'session-project-mismatch' }); continue }
       if (Array.isArray(room.members) && !room.members.includes(f.botId)) { outcomes.push({ id: f.id, outcome: 'owner-not-in-room' }); continue }
-      const text = '@' + f.target + ' ' + f.id + ' 在制但 ' + f.minutes + ' 分钟无更新，请回一行进展（下一步/阻塞）；不要重开工作。'
+      if (sender.id === f.botId) { outcomes.push({ id: f.id, outcome: 'sender-is-owner' }); continue }
+      let busyReason
+      if (rt.roomBusyForPatrol?.(room, undefined, undefined, reason => { busyReason = reason })) {
+        outcomes.push({ id: f.id, outcome: 'room-busy', busyReason })
+        continue
+      }
+      const text = `@${inlineUntrusted(f.target, 80)} 请为 ${inlineUntrusted(f.id, 80)} 回一行进展（下一步或阻塞）。不要重开工作或更改任务状态。`
       const key = `${project.projectKey}:${f.id}`
+      const route = roomInvite([f.botId], { reason: 'plane_followup' })
+      const attempt = { id: f.id, route: route.kind, botId: f.botId }
       try {
-        const receipt = await rt.postToRoom(room, sender, text, { quiet: true })
+        const receipt = await rt.postToRoom(room, sender, text, { route })
         lastNudge[key] = Date.now()
-        if (Number.isSafeInteger(receipt?.seq)) {
-          sent.push(f.id)
-          outcomes.push({ id: f.id, route: 'visible', outcome: 'posted', seq: receipt.seq })
-        } else {
-          outcomes.push({ id: f.id, route: 'visible', outcome: 'post-unconfirmed' })
-        }
+        const seq = Number.isSafeInteger(receipt?.seq) ? receipt.seq : undefined
+        const outcome = receipt?.duplicate ? 'duplicate' : seq !== undefined ? 'posted' : 'post-unconfirmed'
+        if (outcome === 'posted') sent.push(f.id)
+        outcomes.push({ ...attempt, outcome, ...(seq !== undefined ? { seq } : {}) })
       } catch (error) {
         projectStatus.lastError = 'nudge post failed'
         projectStatus.lastErrorStage = 'nudge'
         projectStatus.lastErrorAt = new Date().toISOString()
         if (error?.delivered === true) lastNudge[key] = Date.now()
-        outcomes.push({ id: f.id, route: 'visible', outcome: error?.delivered === true ? 'post-accepted-state-error' : 'post-failed' })
+        outcomes.push({ ...attempt, outcome: error?.delivered === true ? 'post-accepted-state-error' : 'post-failed' })
       }
     }
     if (outcomes.some(result => result.outcome !== 'post-failed')) saveNudges()
