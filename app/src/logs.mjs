@@ -5,6 +5,7 @@ import { closeSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, rena
 import { mkdir, open, rename } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { summarizeHostLine } from './host-output.mjs'
 
 export const LOG_LIMIT = 2 * 1024 * 1024
 export const LOG_FILES = 3
@@ -37,7 +38,7 @@ export function redactor({ home = homedir(), platform = process.platform } = {})
   const homePattern = parts.length > 0 ? new RegExp(`${lead}${parts.map(escape).join('[\\\\/]+')}(?=[\\\\/\\s"'\`<>|:;,)\\]}]|$)`, platform === 'win32' ? 'giu' : 'gu') : undefined
   const label = platform === 'win32' ? '%USERPROFILE%' : '~'
   return (text) => {
-    let out = text
+    let out = summarizeHostLine(text)
     if (out.includes('=')) out = out.replace(/(token=)[^&\s"'<>]+/giu, '$1<hidden>')
     if (out.includes('/oauth/callback?')) out = out.replace(/(\/oauth\/callback)\?[^\s"'<>]+/gu, '$1?<hidden>')
     if (out.includes('sk-')) out = out.replace(/\bsk-[A-Za-z0-9][\w-]*/gu, 'sk-<hidden>')

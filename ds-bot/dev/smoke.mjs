@@ -49,10 +49,18 @@ async function login() {
 
 const cookie = await login()
 async function api(endpoint, payload = {}) {
-  const response = await fetch(`${BASE}/api/bot`, {
+  const request = () => fetch(`${BASE}/api/bot`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', cookie },
     body: JSON.stringify({ endpoint, payload }),
+  })
+  // A reset while polling does not warrant retrying the mutation that preceded it.
+  const response = await request().catch(error => {
+    if (endpoint === 'state' && error.cause?.code === 'ECONNRESET') return request()
+    throw error
+  }).catch(error => {
+    const code = error.cause?.code ?? error.code
+    throw new Error(`${endpoint}: ${error.message}${code ? ` (${code})` : ''}`, { cause: error })
   })
   const result = await response.json()
   if (!result.ok) throw new Error(`${endpoint}: ${result.error?.message ?? JSON.stringify(result)}`)
@@ -309,13 +317,9 @@ await step('the group memory panel shows it', () => api('memory-view', { roomId:
 await step('members recall it in the group', () => send(roomNamed('研发群').id, '回忆 out'), (_value, calls) => expect(saidText(calls, new RegExp(`记忆里有：[\\s\\S]*\\[group · MEMORY\\.md\\] ${groupFact}`)), 'no member found it'))
 await step('a member\'s own chat does not read it', () => send(botNamed('Writer').id, '回忆 out'), (_value, calls) => expect(saidText(calls, /记忆里有：\nNothing in your memory and the team memory mentions "out"/), 'Writer\'s own chat found it'))
 await step('a Bot outside the group does not read it', async () => {
-  // A message sent before the new Bot's kickoff turn starts runs first, before its
-  // session has the memory tools; wait for the kickoff's model call to land.
-  const mark = mockLog().length
-  const outsider = await api('create-bot', { name: 'Outsider', role: 'Tester', instructions: 'Test.' })
-  for (const deadline = Date.now() + STEP_TIMEOUT_MS; Date.now() < deadline; await sleep(200)) {
-    if (mockLog().slice(mark).some(entry => String(entry.first).includes('just created you'))) break
-  }
+  const outsider = await api('create-bot', { name: 'Outsider', role: 'Tester', instructions: 'Test.', model: chief().model })
+  // Give the new chat an ordinary turn before probing its memory tools.
+  await send(outsider.id, '你好')
   await settle()
   return send(outsider.id, '回忆 out')
 }, (_value, calls) => expect(saidText(calls, /记忆里有：\nNothing in your memory and the team memory mentions "out"/), 'Outsider found it'))
@@ -349,7 +353,8 @@ const writerParts = () => (botNamed('Writer').segments ?? []).length
 const partsBeforeWork = writerParts()
 const workMark = mockLog().length
 for (const round of [1, 2, 3]) {
-  await step(`Writer keeps working ${round}`, () => send(botNamed('Writer').id, `长文 30 阶段未完 第${round}节`))
+  // Several replies cross the check line without the latest retained reply filling it again.
+  await step(`Writer keeps working ${round}`, () => send(botNamed('Writer').id, `长文 14 阶段未完 第${round}节`))
 }
 await step('Writer condensed in place, not switched', () => api('state'), () => {
   const calls = mockLog().slice(workMark)
@@ -458,7 +463,15 @@ await step('Chief sees its attached MCP and skill', () => send(chief().id, '查�
 })
 
 const capabilityRoom = await api('create-room', { name: 'Capability smoke', members: [chief().id, botNamed('Coder').id], admin: chief().id })
-await step('Chief first group turn sees its attached MCP and skill', () => send(capabilityRoom.id, '查能力 smoke'), (_value, calls) => {
+await step('Chief first group turn sees its attached MCP and skill', async () => {
+  const chiefId = chief().id
+  await send(capabilityRoom.id, '查能力 smoke')
+  for (const deadline = Date.now() + STEP_TIMEOUT_MS; Date.now() < deadline; await sleep(200)) {
+    const log = state().rooms[capabilityRoom.id]?.log ?? []
+    if (log.some(line => line.botId === chiefId && line.kind === undefined && line.text?.startsWith('Chief 能力：'))) return
+  }
+  throw new Error("Chief's capability reply did not reach the group")
+}, (_value, calls) => {
   const report = reportOf(calls, 'Chief')
   return expect(report?.endsWith(sees), `Chief reported ${report} in the group`)
 })

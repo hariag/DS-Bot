@@ -109,6 +109,48 @@ test('a failed state write rejects and leaves the saved file unchanged', async (
   }
 })
 
+test('repeated storage failures reject required saves without repeating warning stacks', async (t) => {
+  const { rt, statePath, warnings } = runtime(t)
+  await rt.load()
+  await rt.save()
+  const original = fs.readFileSync(statePath)
+  const writeWarnings = () => warnings.filter(([message]) => message.startsWith('ds-bot: state write failed'))
+  let now = Date.now()
+  let syscall = 'open'
+  t.mock.method(Date, 'now', () => now)
+  const restore = patch('writeFile', originalWrite => async (path, ...args) => {
+    if (syscall && String(path).startsWith(`${statePath}.`)) {
+      throw Object.assign(new Error(`synthetic storage failure for ${path}`), { code: 'UNKNOWN', syscall })
+    }
+    return originalWrite(path, ...args)
+  })
+  try {
+    rt.state.prefs.marker = 'during failure'
+    for (let attempt = 0; attempt < 5; attempt++) await assert.rejects(rt.save({ required: true }), { code: 'UNKNOWN' })
+    syscall = 'fsync'
+    await assert.rejects(rt.save({ required: true }), { code: 'UNKNOWN' })
+    syscall = 'open'
+    now += 30_001
+    await assert.rejects(rt.save({ required: true }), { code: 'UNKNOWN' })
+    assert.deepEqual(fs.readFileSync(statePath), original)
+    const [first, distinct, summary] = writeWarnings()
+    assert.equal(writeWarnings().length, 3)
+    assert.equal(first[1].syscall, 'open')
+    assert.equal(distinct[1].syscall, 'fsync')
+    assert.deepEqual(summary.slice(1), ['UNKNOWN', 'open', 4])
+
+    syscall = undefined
+    await rt.save({ required: true })
+    assert.equal(JSON.parse(fs.readFileSync(statePath, 'utf8')).prefs.marker, 'during failure')
+    syscall = 'open'
+    await assert.rejects(rt.save({ required: true }), { code: 'UNKNOWN' })
+    assert.equal(writeWarnings().length, 4)
+    assert.equal(writeWarnings().at(-1)[1].syscall, 'open')
+  } finally {
+    restore()
+  }
+})
+
 test('saves made while a write is in flight share one queued write', async (t) => {
   const { rt, statePath } = runtime(t)
   await rt.load()

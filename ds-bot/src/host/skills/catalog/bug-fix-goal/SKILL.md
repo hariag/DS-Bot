@@ -18,7 +18,7 @@ Set the goal with group_goal start. Use the user's words for the objective. Acce
 
 ## Handing out work
 
-- Give each task to one member by name with delegate_work. When the whole group should see it, write @Name in your reply in the group; post_to_group is only for posting into the group from somewhere else.
+- In the goal group, use `delegate_work` to give each task to one member by exact name. From outside the group, use `post_to_group` with `intent: "request"` and put `@Name` in the tool message. Check the delivery receipt. A normal group reply can record assignments for everyone to see. Mentions in that reply are display only.
 - Hand out only the tasks of the current stage. Move to the next stage only when the current stage's acceptance is met and its evidence is in the group.
 - If a member's evidence does not meet acceptance, send the task back with what is missing.
 - When the user changes direction, update the goal with group_goal revise before you go on.

@@ -150,8 +150,35 @@ function makeReportHarness(db) {
     nextRoomSeq: r => r.seq + 1,
   })
 
-  return { rt, room, reports, kicked, delivered, imOrigins, setBusy: (v) => { busy = v } }
+  return { rt, room, records, reports, kicked, delivered, imOrigins, setBusy: (v) => { busy = v } }
 }
+
+test('room reports isolate replies when one member answers overlapping requests', async () => {
+  const db = openCoordinationDb({ path: ':memory:' })
+  try {
+    const { room, records, reports } = makeReportHarness(db)
+    records.splice(1, 1,
+      { seq: 2, who: 'Bob', botId: 'bot-b', text: 'Answer for first request', roomReportIds: ['first'] },
+      { seq: 3, who: 'Bob', botId: 'bot-b', text: 'Answer for second request', roomReportIds: ['second'] },
+      { seq: 4, who: 'Bob', botId: 'bot-b', text: 'Answer for user', roomReportIds: [] },
+      { seq: 5, who: 'User', text: 'Unrelated user post' })
+    room.seq = 5
+    for (const id of ['first', 'second']) {
+      reports.openRoomReportCall(room, { id, botId: 'bot-a', fromSeq: 2, ids: ['bot-b'] })
+    }
+    await reports.settleRoomReports(room.id)
+
+    const fg = db.getWorkByLogicalAddress('foreground:bot-a')
+    const inbox = db.listInbox(fg.workId, { unreadOnly: true })
+    const results = Object.fromEntries(inbox.map(message => [message.payload.source.replyTo, message.payload.renderedText.split('\n').at(-1)]))
+    assert.deepEqual(results, {
+      first: 'Bob: Answer for first request',
+      second: 'Bob: Answer for second request',
+    })
+  } finally {
+    db.close()
+  }
+})
 
 test('room-reports opens SQLite call+wait and settles atomically via kickScheduler without double rt.deliver', async () => {
   const db = openCoordinationDb({ path: ':memory:' })

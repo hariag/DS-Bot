@@ -68,19 +68,11 @@ export function createRoomReports(rt, deps) {
   const isBotPendingPost = post => post !== undefined
     && ((post.botId !== undefined && post.stopped !== true) || post.goal === 'nudge' || post.goal === 'resume')
 
-  const noteRoomRelayQueued = (roomId, exchangeId, reportId) => {
+  const noteRoomRelayQueued = (roomId, exchangeId, reportId, { botId, roomReportIds } = {}) => {
     if (typeof roomId !== 'string' || typeof exchangeId !== 'string' || exchangeId === '') return
     let map = queuedRelays.get(roomId)
     if (map === undefined) queuedRelays.set(roomId, map = new Map())
-    map.set(exchangeId, reportId)
-  }
-  const hasQueuedRelayForReport = (roomId, report) => {
-    const map = queuedRelays.get(roomId)
-    if (map === undefined) return false
-    for (const rid of map.values()) {
-      if (rid !== undefined && (rid === report.id || (report.sub !== undefined && rid === report.sub))) return true
-    }
-    return false
+    map.set(exchangeId, { reportId, botId, roomReportIds })
   }
   const roomRelayTaken = (roomId, exchangeId) => {
     const map = queuedRelays.get(roomId)
@@ -88,11 +80,18 @@ export function createRoomReports(rt, deps) {
     map.delete(exchangeId)
     if (map.size === 0) queuedRelays.delete(roomId)
   }
-  const enterLate = (roomId) => inFlightLate.set(roomId, (inFlightLate.get(roomId) ?? 0) + 1)
-  const leaveLate = (roomId) => {
-    const next = (inFlightLate.get(roomId) ?? 1) - 1
-    if (next <= 0) inFlightLate.delete(roomId)
-    else inFlightLate.set(roomId, next)
+  const enterLate = (roomId, botId) => {
+    const members = inFlightLate.get(roomId) ?? new Map()
+    members.set(botId, (members.get(botId) ?? 0) + 1)
+    inFlightLate.set(roomId, members)
+  }
+  const leaveLate = (roomId, botId) => {
+    const members = inFlightLate.get(roomId)
+    if (members === undefined) return
+    const next = (members.get(botId) ?? 1) - 1
+    if (next <= 0) members.delete(botId)
+    else members.set(botId, next)
+    if (members.size === 0) inFlightLate.delete(roomId)
   }
 
   // Projects a SQLite `room_work` tracker row into a normalized report record.
@@ -368,7 +367,7 @@ export function createRoomReports(rt, deps) {
   const hasRoomPendingWork = (room, { includeAllInbox = false } = {}) =>
     runningRound(room.id) !== undefined
     || isFinalizing(room.id)
-    || (inFlightLate.get(room.id) ?? 0) > 0
+    || inFlightLate.has(room.id)
     || laterPostsOf(room.id).some(isBotPendingPost)
     || (includeAllInbox
       ? (rt.roomInbox.get(room.id)?.length ?? 0) > 0
@@ -574,7 +573,12 @@ export function createRoomReports(rt, deps) {
   }
 
   const matchesReportPost = (post, report) => post !== undefined
-    && (post.reportId === report.id || (report.sub !== undefined && post.sub === report.sub))
+    && (post.reportId === report.id || (report.sub !== undefined && (post.sub === report.sub || post.reportId === report.sub)))
+  const carriesReportReply = (post, report) => Array.isArray(post.roomReportIds)
+    ? post.roomReportIds.includes(report.id)
+    : post.reportId === undefined && report.ids?.includes(post.botId) === true
+  const hasQueuedRelayForReport = (roomId, report) =>
+    [...(queuedRelays.get(roomId)?.values() ?? [])].some(post => matchesReportPost(post, report) || carriesReportReply(post, report))
 
   const isReportBusy = (room, report, { startup = false } = {}) => {
     if (report.status !== 'tracking') {
@@ -585,12 +589,19 @@ export function createRoomReports(rt, deps) {
       if (inRoomQueue || runningRound(room.id)?.starting === true) return true
       return false
     }
-    if (hasRoomPendingWork(room)) return true
     if (Array.isArray(report.ids)) {
+      const round = runningRound(room.id)
+      if (round?.starting === true || isFinalizing(room.id)) return true
+      if (round?.slots?.some(slot => report.ids.includes(slot.id))) return true
+      if (report.ids.some(id => inFlightLate.get(room.id)?.has(id))) return true
+      if (hasQueuedRelayForReport(room.id, report)) return true
+      if ((rt.roomInbox.get(room.id) ?? []).some(post => carriesReportReply(post, report))
+        || laterPostsOf(room.id).some(post => carriesReportReply(post, report))) return true
       if (report.ids.some(id => room.members.includes(id) && memberBusyForReport(room, id, report.fromTaskId))) return true
       if (hasActiveRoomCalls(room.id, { memberIds: report.ids, ignoreTaskId: report.fromTaskId, ignoreBotId: report.botId, waitingForUser })) return true
       return false
     }
+    if (hasRoomPendingWork(room)) return true
     if (room.members.some(id => memberBusyForReport(room, id, report.fromTaskId))) return true
     if (hasActiveRoomCalls(room.id, { ignoreTaskId: report.fromTaskId, ignoreBotId: report.botId, waitingForUser })) return true
     const activeGoalAdmin = room.admin !== undefined && room.admin !== null && room.members.includes(room.admin) && rt.botOf(room.admin) !== undefined
@@ -661,8 +672,10 @@ export function createRoomReports(rt, deps) {
       // Read the room book directly instead of groupRows: late member replies are logged
       // with `session: true` (so the group chat does not draw them twice), and must still
       // be included in the report to the poster, while user lines and other opening posts stay out.
+      // Replies written before turn attribution was stored still use the member scope.
       const allRows = rt.ledger.range(bookOf(room.id), from, room.seq)
-        .filter(record => record.openingPost !== true && !(record.session === true && record.botId === undefined))
+        .filter(record => record.openingPost !== true && record.botId !== undefined)
+        .filter(record => !Array.isArray(report.ids) || !Array.isArray(record.roomReportIds) || record.roomReportIds.includes(report.id))
         .map(rowOf)
         .filter(Boolean)
       const rows = Array.isArray(report.ids) ? allRows.filter(row => report.ids.includes(row.botId)) : allRows

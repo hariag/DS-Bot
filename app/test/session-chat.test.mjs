@@ -782,6 +782,49 @@ test('useSessionFollow preserves already-loaded earlier pages on bot/stale and f
   }
 })
 
+test('useSessionFollow opens the latest snapshot without requesting oversized gap pages', async () => {
+  fetchCtrl.reset()
+  const origCall = sandbox.__testCall
+  const pageCalls = []
+  sandbox.__testCall = async (...args) => {
+    pageCalls.push(args)
+    return { records: [], hasMore: false }
+  }
+  let view
+  const inst = mount(() => {
+    view = useSessionFollow({ sessionId: 'b1', enabled: true })
+    return null
+  }, {})
+  const snapshot = seq => ({
+    type: 'snapshot', header: { id: 'b1', cwd: '/repo' }, cursor: seq, hasMore: true,
+    records: [{ type: 'event', event: { type: 'step/end', seq, time: seq, data: { turn: 1, step: 1 } } }],
+    assistantStream: { revision: 0 },
+  })
+  try {
+    inst.render()
+    await tick()
+    fetchCtrl.latest().push('frame', snapshot(10))
+    await tick()
+    inst.render()
+    fetchCtrl.latest().push('error', { code: 'bot/stale', historyReset: true })
+    await tick()
+    await tick()
+    assert.equal(fetchCtrl.calls.length, 2)
+    assert.equal(fetchCtrl.calls[1].url.includes('after='), false)
+    fetchCtrl.latest().push('frame', snapshot(10_000))
+    await tick()
+    inst.render()
+    assert.deepEqual(plain(view.log.events.map(event => event.seq)), [10_000])
+    assert.equal(view.log.hasMore, true)
+    assert.equal(view.historyReloaded, true)
+    assert.equal(pageCalls.length, 0)
+  } finally {
+    sandbox.__testCall = origCall
+    inst.unmount()
+    fetchCtrl.reset()
+  }
+})
+
 test('useSessionFollow falls back cleanly when bot/stale gap fill fails and ignores stale gap fills after superseding snapshot', async () => {
   fetchCtrl.reset()
   const origCall = sandbox.__testCall

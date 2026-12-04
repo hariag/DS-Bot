@@ -2944,15 +2944,26 @@ export function install(rt) {
     try {
       await rt.ensureCapabilities?.(sessionId)
       const agent = await rt.resolveAgent(sessionId)
-      if (agent.status === 'running') {
-        markWorkDeliveredPairs(work, claimRecord.throughSeq, sessionId, { consumesInbox: claimRecord.consumesInbox })
-        return { adopted: true, woken: false }
+      const key = work.activeDeliveryKey
+      const snapshotStillMatches = () => {
+        const current = coordDb.getWork(work.workId)
+        return current !== undefined
+          && current.status === 'running'
+          && current.claimToken === work.claimToken
+          && current.activeDeliveryKey === key
+      }
+      if (isStopped(coordDb) || (deliveryStatus.restoringInterruptedClaim === true && !snapshotStillMatches())) {
+        releaseClaimRecord(sessionId, claimRecord)
+        return { adopted: false, woken: false }
       }
 
-      const key = work.activeDeliveryKey
       const nextStepHit = (agent.inbox?.nextStep ?? []).find(m => matchesIdempotency(m?.source, key))
       const nextTurnHit = nextStepHit ? undefined : (agent.inbox?.nextTurn ?? []).find(m => matchesIdempotency(m?.source, key))
       const parked = nextStepHit ?? nextTurnHit
+      if (agent.status === 'running' && (parked !== undefined || deliveryStatus.restoringInterruptedClaim !== true)) {
+        markWorkDeliveredPairs(work, claimRecord.throughSeq, sessionId, { consumesInbox: claimRecord.consumesInbox })
+        return { adopted: true, woken: false }
+      }
       const target = nextStepHit ? 'next-step' : 'next-turn'
 
       if (parked !== undefined) {
@@ -2975,13 +2986,6 @@ export function install(rt) {
       if (isStopped(coordDb)) return { adopted: false, woken: false }
       const rechecked = await queryDeliveryStatus(sessionId, { idempotencyKey: key })
       if (isStopped(coordDb)) return { adopted: false, woken: false }
-      const snapshotStillMatches = () => {
-        const current = coordDb.getWork(work.workId)
-        return current !== undefined
-          && current.status === 'running'
-          && current.claimToken === work.claimToken
-          && current.activeDeliveryKey === key
-      }
       // Live agent is idle and the parked message is missing from `agent.inbox`, yet cold D2
       // inspection still reports `queued`. Never re-insert a dead `activeClaims` entry (deadlock)
       // and never mint a fresh delivery key while the original parked entry may still replay

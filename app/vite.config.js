@@ -110,6 +110,7 @@ const EAGER_CSS_SPECS = [
   ['side-chat.js', ['SIDE_CSS']],
   ['goal.js', ['GOAL_CSS']],
   ['task-board.js', ['TASK_BOARD_CSS']],
+  ['group-task-board.js', ['TASK_CSS']],
   ['group-delegations.js', ['DELEGATIONS_CSS']],
   ['bot-tasks.js', ['TASKS_CSS']],
   ['learning-card.js', ['LEARNING_CSS']],

@@ -9,6 +9,8 @@ files:
   - src/**
   - ui/dist/**
   - assets/**
+  # Local release archives must stay out even when directories.output is overridden.
+  - '!dist-pack{,/**/*}'
   # The LibreOffice engine goes beside the app instead (extraResources).
   - '!node_modules/@deepseek-ai/libreoffice-kit-*{,/**/*}'
   # A nested platform copy would win Node resolution and point at app.asar,
@@ -59,6 +61,11 @@ win:
   # the SDK and the @ubjs runtime it imports are plain files, and the computer-use provider's
   # import goes up from app.asar/node_modules to resources/node_modules and finds them.
   files:
+    - package.json
+    - src/**
+    - ui/dist/**
+    - assets/**
+    - '!dist-pack{,/**/*}'
     - '!node_modules/@trycua{,/**/*}'
     - '!node_modules/@ubjs{,/**/*}'
   extraResources:

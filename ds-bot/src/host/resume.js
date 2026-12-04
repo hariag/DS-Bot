@@ -866,6 +866,17 @@ export function install(rt) {
           continue
         }
         if (disposed || coordDb.isClosed() || rt.readOnly?.() !== undefined) return
+        // DSH can put an interrupted pre-commit claim back in the Agent's inbox on
+        // resume. Preserve its original claim until the adapter checks the restored inbox.
+        const restoredClaimCandidate = typeof rt.adoptActiveDelivery === 'function'
+          && deliveryStatus?.consumed === false && isHostInterrupted(deliveryStatus)
+          && typeof deliveryStatus.messageId === 'string' && deliveryStatus.messageId !== ''
+          && typeof query.idempotencyKey === 'string' && query.idempotencyKey !== ''
+          && deliveryStatus.idempotencyKey === query.idempotencyKey
+          && deliveryStatus.toolCalls === 0 && deliveryStatus.interruptedTools?.length === 0
+        const recoveryStatus = restoredClaimCandidate
+          ? { ...deliveryStatus, status: 'queued', restoringInterruptedClaim: true }
+          : deliveryStatus
         const reconciled = coordDb.transaction(() => {
           // Re-verify inside the write transaction that the work still holds the exact
           // status + claimToken + activeDeliveryKey snapshot we queried before `await queryDeliveryStatus`.
@@ -908,7 +919,7 @@ export function install(rt) {
           }
           const result = coordDb.reconcileDeliveryStatus({
             workId: work.workId,
-            deliveryStatus,
+            deliveryStatus: recoveryStatus,
             autoSettle: true,
             expectedClaimToken: work.claimToken,
             expectedDeliveryKey: work.activeDeliveryKey,
@@ -961,7 +972,7 @@ export function install(rt) {
         }
         if (reconciled.action === 'adopt_live') {
           liveTaskSessions.add(sessionId)
-          await rt.adoptActiveDelivery?.(reconciled.work ?? work, sessionId, deliveryStatus)
+          await rt.adoptActiveDelivery?.(reconciled.work ?? work, sessionId, recoveryStatus)
         } else if (reconciled.action === 'settled' || reconciled.action === 'failed' || reconciled.action === 'stopped') {
           if (deliveryStatus?.consumed === true || deliveryStatus?.status === 'completed') {
             rt.markWorkDeliveredPairs?.(work, work.lastDeliveredSeq ?? work.claimedInboxSeq ?? 0, sessionId)

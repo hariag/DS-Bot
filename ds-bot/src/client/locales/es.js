@@ -658,6 +658,8 @@ export const ES = {
   'Reload window?': '¿Recargar la ventana?',
   'Unsent attachments will be removed.': 'Se eliminarán los archivos adjuntos sin enviar.',
   'Retrying…': 'Reintentando…',
+  'The retry did not start. Try again.': 'No se inició el reintento. Inténtalo de nuevo.',
+  'My task board': 'Mi tablero de tareas',
   'Continuing…': 'Continuando…',
   '{name} paused because tool calls kept failing or repeating. Reply with guidance or click Continue.': '{name} se pausó porque las llamadas a herramientas fallaban o se repetían sin parar. Responde con indicaciones o haz clic en Continuar.',
   '{name} paused after switching conversation parts several times without stopping. Reply with guidance or click Continue.': '{name} se pausó tras cambiar de segmento varias veces seguidas. Responde con indicaciones o haz clic en Continuar.',

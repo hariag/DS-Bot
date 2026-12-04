@@ -14,13 +14,7 @@ import { sameConversation } from './threads.js'
 export function install(rt) {
   const { ctx, state } = rt
 
-  const resolveAgent = async (sessionId) => {
-    const live = ctx.get?.('agents')?.get?.(sessionId)
-    if (live !== undefined) {
-      rt.clearCorruptSession?.(sessionId)
-      rt.hideBotUnusedTools?.(live)
-      return live
-    }
+  rt.resolveAgent ??= async (sessionId) => {
     if (ctx.fiber?.uid === null || ctx.sessionController === undefined) {
       throw Object.assign(new Error('Plugin context is inactive'), { code: 'plugin/disposed' })
     }
@@ -35,7 +29,6 @@ export function install(rt) {
     rt.hideBotUnusedTools?.(resolved.agent)
     return resolved.agent
   }
-  rt.resolveAgent ??= resolveAgent
 
   const headerFor = (role, fromName, roomName, audience, note, deferred = false, { resumed = false, retried = false, resent = false, abandoned = false, abandonedReason, asker, workRef } = {}) => {
     const label = note ?? 'new message'
@@ -327,6 +320,7 @@ export function install(rt) {
     batchKey,
     resumedUpstream = false,
     userOriginated = false,
+    roomReportIds,
     fromRoomId,
     fromPart,
     images = [],
@@ -390,6 +384,7 @@ export function install(rt) {
       ...(batchKey ? { batchKey } : {}),
       ...(resumedUpstream ? { resumedUpstream: true } : {}),
       ...(userOriginated ? { userOriginated: true } : {}),
+      ...(Array.isArray(roomReportIds) ? { roomReportIds } : {}),
       ...(fromRoomId ? { senderRoomId: fromRoomId } : {}),
       ...(abandoned ? { abandoned: true } : {}),
       ...(coordWorkId ? { coordWorkId } : {}),
@@ -425,7 +420,7 @@ export function install(rt) {
     let admittedAgent
     if (beforeAdmission !== undefined) {
       await rt.ensureCapabilities?.(targetSessionId)
-      admittedAgent = await resolveAgent(targetSessionId)
+      admittedAgent = await rt.resolveAgent(targetSessionId)
       let returned
       try {
         returned = beforeAdmission(admittedAgent, message)
@@ -475,10 +470,11 @@ export function install(rt) {
         } else {
           await (rt.withSessionLease ?? ((_id, fn) => fn()))(targetSessionId, async () => {
             await rt.ensureCapabilities?.(targetSessionId)
-            const agent = await resolveAgent(targetSessionId)
+            const agent = await rt.resolveAgent(targetSessionId)
             if (typeof agent.appendNote === 'function') {
               agent.appendNote(message, { idempotencyKey: idemKey })
               enqueued = true
+              afterAdmission?.(agent, message)
               await ctx.sessions.flush(agent.session)
             }
           })
@@ -486,12 +482,13 @@ export function install(rt) {
       } else {
         await (rt.withSessionLease ?? ((_id, fn) => fn()))(targetSessionId, async () => {
           await rt.ensureCapabilities?.(targetSessionId)
-          const agent = await resolveAgent(targetSessionId)
+          const agent = await rt.resolveAgent(targetSessionId)
           if (shouldEnqueue?.() === false) return exchangeId
           if (steer) agent.steer(message, { idempotencyKey: idemKey })
           else agent.followup(message, { idempotencyKey: idemKey })
           enqueued = true
           rt.notePendingDelivery?.(targetSessionId, { exchangeId, transferId: resolvedTransferId, role, work, replyTo, ...(taskId ? { taskId } : {}) })
+          afterAdmission?.(agent, message)
           await ctx.sessions.flush(agent.session)
         })
       }

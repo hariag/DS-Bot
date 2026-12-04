@@ -116,6 +116,13 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
     previous.current = current
     if (current) actions.followPanel?.(current)
   }, [current])
+  // A transient empty main view during a shell remount does not switch chats.
+  const boardSession = useRef(current)
+  useEffect(() => {
+    if (!current || boardSession.current === current) return
+    if (boardSession.current && ui.personalBoard === true) actions.closePersonalBoard?.()
+    boardSession.current = current
+  }, [current])
 
   const open = ui.details ? { id: ui.details, view: ui.view ?? 'details', renaming: ui.renaming, tab: ui.tab, side: ui.side, task: ui.task } : null
   const layout = frameLayout({

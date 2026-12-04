@@ -1482,7 +1482,7 @@ describe('dsh-adapter cross-module production regressions', () => {
       dmAAgent.session.events.push(
         { seq: 1, type: 'turn/start', time: Date.now(), data: { turn: 7 } },
         { seq: 2, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'hello' }] } },
-        { seq: 3, type: 'user/message', data: { source: { kind: SOURCE_KIND, role: 'request', exchangeId: 'ex-joined', coordWorkId: 'w-joined' }, content: [{ type: 'text', text: '[From Helper]\nping' }] } },
+        { seq: 3, type: 'user/message', data: { source: { kind: SOURCE_KIND, role: 'request', senderSessionId: 'b', exchangeId: 'ex-joined', coordWorkId: 'w-joined' }, content: [{ type: 'text', text: '[From Helper]\nping' }] } },
       )
       await second.rt.adoptLiveTurnMaps()
       const userEntry = second.rt.live.get('dm-a')

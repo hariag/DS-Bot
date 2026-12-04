@@ -881,14 +881,40 @@ test('Retry adds no turn while a greeting is on its way or a turn runs in the Bo
   rt.releaseKickoff = async () => false
   let out = true
   rt.greetingOut = () => out
-  await rt.resumeBot(rt.bots.b)
+  assert.equal(await rt.resumeBot(rt.bots.b), true)
   out = false
   emit('b', 'turn/start', { turn: 1 })
-  await rt.resumeBot(rt.bots.b)
+  assert.equal(await rt.resumeBot(rt.bots.b), false)
   assert.equal(delivered.length, 0)
   emit('b', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
-  await rt.resumeBot(rt.bots.b)
+  assert.equal(await rt.resumeBot(rt.bots.b), true)
   assert.deepEqual(delivered.map(args => args.role), ['continue'])
+})
+
+test('Retry is scoped to the failed chat turn and recovers a stale live marker only when idle', async () => {
+  const { rt, delivered, emit } = turnsHost()
+  const bot = rt.bots.b
+  bot.failures = { b: { turn: 3, code: 'SERVER' } }
+  rt.chatOf = id => id
+  rt.releaseKickoff = async () => false
+  const agent = { status: 'running' }
+  rt.liveAgent = () => agent
+  rt.liveOf('b').turn = 3
+  assert.equal(await rt.resumeBot(bot, 'different-part', 3), false)
+  assert.equal(await rt.resumeBot(bot, 'b', 2), false)
+  assert.equal(await rt.resumeBot(bot, 'b', 3), false)
+  assert.equal(delivered.length, 0)
+
+  agent.status = 'idle'
+  assert.equal(await rt.resumeBot(bot, 'b', 3), true)
+  assert.equal(delivered[0].sessionId, 'b')
+  assert.equal(delivered[0].role, 'continue')
+  rt.unreadOf = () => delivered
+  assert.equal(await rt.resumeBot(bot, 'b', 3), true)
+  assert.equal(delivered.length, 1)
+  emit('b', 'turn/start', { turn: 4 })
+  assert.equal(delivered[0].shouldEnqueue(), false)
+  assert.equal(await rt.resumeBot(bot, 'b', 3), false)
 })
 
 // #637: the route a refused turn ran on is read from the Session's request header,

@@ -651,6 +651,8 @@ export const FR = {
   "Reload window?": "Recharger la fenêtre ?",
   "Unsent attachments will be removed.": "Les pièces jointes non envoyées seront supprimées.",
   "Retrying…": "Nouvelle tentative…",
+  "The retry did not start. Try again.": "La nouvelle tentative n’a pas démarré. Réessayez.",
+  "My task board": "Mon tableau de tâches",
   "Continuing…": "Reprise…",
   "{name} paused because tool calls kept failing or repeating. Reply with guidance or click Continue.": "{name} s’est mis en pause car les appels d’outils échouaient ou se répétaient sans cesse. Répondez avec des instructions ou cliquez sur Continuer.",
   "{name} paused after switching conversation parts several times without stopping. Reply with guidance or click Continue.": "{name} s’est mis en pause après plusieurs changements automatiques de segment consécutifs. Répondez avec des instructions ou cliquez sur Continuer.",

@@ -59,15 +59,19 @@ export function turnFailure(error) {
 
 export const failureLine = failure => `${failure.code}${failure.status ? ` ${failure.status}` : ''}${failure.message ? `: ${failure.message.slice(0, 200)}` : ''}`
 
+const replyRecipientOf = source => typeof source?.senderSessionId === 'string' && source.senderSessionId !== ''
+  ? source.senderSessionId : undefined
+
 // Compatibility helper for direct/legacy non-coordDb request replies. Coordination-managed
 // works settle atomically through `rt.coordDb.settleWork()` + `rt.kickScheduler()`.
 export function answerSender(rt, id, source, text, long, options = {}) {
-  const back = rt.roomOf(source.senderRoomId)?.sessions?.[source.senderSessionId]
-  const asker = source.senderPart === undefined ? undefined : rt.botOf(source.senderSessionId)
+  const toId = replyRecipientOf(source)
+  if (toId === undefined) return false
+  const back = rt.roomOf(source.senderRoomId)?.sessions?.[toId]
+  const asker = source.senderPart === undefined ? undefined : rt.botOf(toId)
   const part = back === undefined && asker !== undefined ? threadCurrentOfPart(asker, source.senderPart) : undefined
   const target = back ?? part
   const fromId = rt.selfOf(id)
-  const toId = source.senderSessionId
   const name = rt.botOf(fromId)?.name ?? 'The other Bot'
   const deliveredReply = rt.deliveredReplyOf?.(fromId, toId, source.exchangeId)
   const alreadySent = deliveredReply !== undefined
@@ -238,7 +242,7 @@ export function install(rt) {
   // The retry goes where the turn's trigger came from: a group round's waiter or a
   // Bot's request keeps its exchange; anything else is a nudge in the Bot's own chat.
   const retryTurn = (id, info, note, text, { retryDeliveryKey } = {}) => {
-    const keeps = info !== undefined && (info.role === 'room' || info.role === 'reply' || info.role === 'ask_back' || expectsReply(info))
+    const keeps = info !== undefined && (info.role === 'room' || info.role === 'reply' || info.role === 'ask_back' || requestRole(info))
     const hasCoordWork = typeof info?.coordWorkId === 'string' && info.coordWorkId !== ''
     const hasCoordClaim = hasCoordClaimOnInfo(info)
     const nextCoordKey = hasCoordClaim && typeof retryDeliveryKey === 'string' && retryDeliveryKey !== ''
@@ -259,6 +263,7 @@ export function install(rt) {
       ...(keeps && info.batchKey ? { batchKey: info.batchKey } : {}),
       ...(keeps && info.resumedUpstream ? { resumedUpstream: true } : {}),
       ...(info?.resultRef ? { resultRef: info.resultRef } : {}),
+      ...(keeps && Array.isArray(info.roomReportIds) ? { roomReportIds: info.roomReportIds } : {}),
       ...(info?.replyTo ? { replyTo: info.replyTo } : {}),
       ...(info?.workRef ? { workRef: info.workRef } : {}),
       ...(hasCoordWork ? { coordWorkId: info.coordWorkId } : {}),
@@ -983,11 +988,13 @@ export function install(rt) {
   }
 
   const answersUser = info => info.role === 'request' && info.audience === 'user'
-  const expectsReply = info => info.role === 'request'
+  // Board actions and system notices use the request role without a Bot to answer.
+  const expectsReply = info => info?.role === 'request'
+    && (replyRecipientOf(info) !== undefined || (typeof info.fromId === 'string' && info.fromId !== ''))
   const isHiddenBotWorkTurn = (botId, info) => info !== undefined
     && ((expectsReply(info) && info.audience !== 'user')
       || (rt.workOf?.(info) !== undefined && rt.ownsWork?.(botId, rt.workOf(info)) === true))
-  const speaksInGroup = (id, info) => rt.groupOwners.has(id) && !(info !== undefined && expectsReply(info))
+  const speaksInGroup = (id, info) => rt.groupOwners.has(id) && info?.role !== 'request'
 
   const showSteps = (id, entry, upTo, lastParts) => {
     const info = entry.info
@@ -1379,22 +1386,53 @@ export function install(rt) {
     }
   }
 
-  // The repair card's Retry. A greeting that failed goes out again; otherwise the Bot
-  // answers the user's last message, which is not sent again. A greeting on its way, or
-  // a turn under way in the Bot's chat, answers already: a turn on top answers twice.
-  async function resumeBot(bot) {    const currentId = rt.chatOf(bot.id)
-    clearRunawayGuard(currentId)
-    rt.clearAutoSwitchChain?.(currentId)
-    rt.clearToolHistoryRecovery?.(currentId)
-    const released = await rt.releaseKickoff(bot)    if (released) return
-    if (rt.greetingOut?.(bot.id) || live.get(currentId)?.turn !== undefined) return    const code = bot.blocked?.code ?? bot.failures?.[currentId]?.code
-    const text = PAUSED_CODES.has(code)
-      ? 'Your last turn was automatically paused to prevent a runaway loop, and the user clicked Continue. Re-evaluate your approach before repeating the same tool calls, then carry on.'
-      : `Your last turn failed${code ? ` (${code})` : ''} and the user has fixed it. Answer the user's last unanswered message.`    await rt.stopChat?.(bot.id)?.catch?.(() => {})    if (typeof rt.sendUser === 'function') {
-      await rt.sendUser({ sessionId: currentId, content: [{ type: 'text', text }], mode: 'queue' })
-    } else {
-      await rt.deliver({ toId: bot.id, role: 'continue', text })
-    }  }
+  const resumingChats = new Set()
+
+  // A failed greeting goes out again. Otherwise a continuation answers the user's last message.
+  async function resumeBot(bot, sessionId, turn) {
+    const currentId = rt.chatOf(bot.id)
+    if (currentId === undefined || (sessionId !== undefined && sessionId !== currentId)
+      || (turn !== undefined && !Number.isSafeInteger(turn)) || resumingChats.has(currentId)) return false
+    const failedTurn = turn ?? bot.failures?.[currentId]?.turn
+    const canResume = () => {
+      const failure = bot.failures?.[currentId]
+      if (rt.chatOf(bot.id) !== currentId || failure?.code === INPUT_CONTENT_BLOCKED) return false
+      if (failedTurn !== undefined && ((latestTurns.get(currentId) ?? 0) > failedTurn
+        || (failure !== undefined && failure.turn !== failedTurn))) return false
+      const active = live.get(currentId)?.turn
+      const status = rt.liveAgent?.(currentId)?.status
+      // A finished failure can still be marked live. Only ignore that marker when the Agent is idle.
+      return active === undefined ? status !== 'running'
+        : active === failedTurn && failure?.turn === failedTurn && status === 'idle'
+    }
+    if (!canResume()) return false
+    resumingChats.add(currentId)
+    try {
+      clearRunawayGuard(currentId)
+      rt.clearAutoSwitchChain?.(currentId)
+      rt.clearToolHistoryRecovery?.(currentId)
+      if (await rt.releaseKickoff(bot) || rt.greetingOut?.(bot.id)) return true
+      if (!canResume()) return false
+      const exchangeId = failedTurn === undefined ? undefined : `continue:${currentId}:${failedTurn}`
+      if (rt.unreadOf?.(currentId)?.some(entry => entry.role === 'continue'
+        && (exchangeId === undefined || entry.exchangeId === exchangeId))) return true
+      const code = bot.blocked?.code ?? bot.failures?.[currentId]?.code
+      const text = PAUSED_CODES.has(code)
+        ? 'Your last turn was automatically paused to prevent a runaway loop, and the user clicked Continue. Re-evaluate your approach before repeating the same tool calls, then carry on.'
+        : `Your last turn failed${code ? ` (${code})` : ''} and the user has fixed it. Answer the user's last unanswered message.`
+      let accepted = true
+      await rt.deliver({
+        toId: bot.id, sessionId: currentId, role: 'continue', text, exchangeId,
+        shouldEnqueue() {
+          accepted = canResume() && !rt.greetingOut?.(bot.id)
+          return accepted
+        },
+      })
+      return accepted
+    } finally {
+      resumingChats.delete(currentId)
+    }
+  }
   ctx.on?.('subagent/start', function (info) {
     const childId = info?.id
     if (typeof childId !== 'string' || childId === '' || stoppedSubagents.has(childId)) return
@@ -1779,6 +1817,7 @@ export function install(rt) {
             ...(source.externalPost === true ? { externalPost: true } : {}),
             ...(source.exchangeId ? { exchangeId: source.exchangeId } : {}),
             ...(source.reportId ? { reportId: source.reportId } : {}),
+            ...(Array.isArray(source.roomReportIds) ? { roomReportIds: source.roomReportIds } : {}),
             ...(source.fromTaskId ? { fromTaskId: source.fromTaskId } : {}),
             ...(source.claims === undefined ? {} : { claims: source.claims }),
             ...(source.changes === undefined ? {} : { changes: source.changes }),
@@ -2429,7 +2468,8 @@ export function install(rt) {
             rt.finishLateRoomExchange?.(request.info.exchangeId)
             continue
           }
-          if (request.info.role !== 'room' && rt.closedWorkOf?.(request.info.exchangeId)?.status === 'cancelled') continue
+          if (request.info.role !== 'room'
+            && (!expectsReply(request.info) || answersUser(request.info) || rt.closedWorkOf?.(request.info.exchangeId)?.status === 'cancelled')) continue
           const { reviewId, reviewReceipt, roomId } = request.info
           if (reviewId && !reviewReceipt && rt.goalReviewAllowed?.(rt.roomOf(roomId), reviewId) !== true) continue
           activeJoined.push(request)
@@ -2503,7 +2543,7 @@ export function install(rt) {
             role: request.info.role,
             exchangeId: request.info.exchangeId,
             ...(request.info.workRef ? { workRef: request.info.workRef } : {}),
-            ...(request.info.role === 'room' ? { roomId: request.info.roomId, askedBy: request.info.askedBy, resultRef: request.info.resultRef, ...(request.info.workId ? { work: request.info.workId } : {}), ...(request.info.batchKey ? { batchKey: request.info.batchKey } : {}), ...(request.info.resumedUpstream ? { resumedUpstream: true } : {}), note: 'you read this call during your last task; answer it now' } : {}),
+            ...(request.info.role === 'room' ? { roomId: request.info.roomId, askedBy: request.info.askedBy, resultRef: request.info.resultRef, ...(request.info.workId ? { work: request.info.workId } : {}), ...(request.info.batchKey ? { batchKey: request.info.batchKey } : {}), ...(request.info.resumedUpstream ? { resumedUpstream: true } : {}), ...(Array.isArray(request.info.roomReportIds) ? { roomReportIds: request.info.roomReportIds } : {}), note: 'you read this call during your last task; answer it now' } : {}),
             ...(request.info.senderRoomId ? { fromRoomId: request.info.senderRoomId } : {}),
             ...(request.info.senderPart ? { fromPart: request.info.senderPart } : {}),
             ...(request.info.coordWorkId ? { coordWorkId: request.info.coordWorkId } : {}),
