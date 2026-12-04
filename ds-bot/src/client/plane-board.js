@@ -1,5 +1,6 @@
 import { createElement as h, useCallback, useEffect, useRef, useState } from 'react'
 import { call } from './api.js'
+import { noteClientError } from './diagnostics.js'
 import { hostText, t } from './i18n.js'
 import { subscribePlaneProjects } from './plane-session.js'
 import { EmptyState, SearchInput, Segmented, SelectMenu, SettingRow, SettingSection, StatusAlert } from './ui/controls.js'
@@ -25,6 +26,7 @@ async function readBoard(request, endpoint, payload, controller) {
   })
   const timeout = new Promise((_, reject) => {
     timer = setTimeout(() => {
+      noteClientError(endpoint, Object.assign(new Error('Board read timed out.'), { code: 'board/read-timeout' }))
       reject(Object.assign(new Error(t('Board unavailable')), { code: 'board/read-timeout' }))
       controller.abort()
     }, LOAD_TIMEOUT_MS)
@@ -164,7 +166,7 @@ function BoardRows({ rows, view, states, open }) {
 
 export function PlaneBoardStatus({ title, close, error, retry }) {
   return h(Dialog, {
-    title, label: title, portal: true, ariaModal: false, autoFocus: false,
+    title, label: title, ariaModal: false, autoFocus: false,
     closeOnBackdrop: false, maskClassName: 'bt-plane-board-status-mask', onClose: close,
   },
     h('div', { className: 'bt-plane-board-content' },
@@ -288,7 +290,7 @@ export function PlaneBoard({ scope, project, close, request = call, initialCardI
   const query = search.trim().toLowerCase()
   const rows = allRows.filter(item => [item.title, item.name, item.identifier].some(text => text?.toLowerCase().includes(query)))
   const newLabel = view === 'tasks' ? t('New work item') : t('New release')
-  return h(Dialog, { title, label: title, size: 'lg', portal: true, focusTrap: true, onClose: close },
+  return h(Dialog, { title, label: title, size: 'lg', focusTrap: true, onClose: close },
     h('div', { className: 'bt-plane-board-content' },
     h(StatusAlert, { error }),
     selected ? h('div', null,

@@ -173,6 +173,7 @@ export function useModalFocusTrap(containerRef, active = true, { initialFocusRef
 
     const sync = () => {
       if (disposed) return
+      if (container.isConnected === false) { releaseAll(); return }
       if (hasHigherModalThan(container, doc)) {
         releaseAll()
         allowedRoots = [container]
@@ -189,6 +190,7 @@ export function useModalFocusTrap(containerRef, active = true, { initialFocusRef
 
     const onKeyDown = (event) => {
       if (event.key !== 'Tab') return
+      if (container.isConnected === false) return
       if (hasHigherModalThan(container, doc)) return
       sync()
       const controls = collectFocusableControls(allowedRoots, doc)
@@ -268,6 +270,7 @@ export function settingsOwnsKeyboard(dialog, doc = typeof document === 'undefine
 const topEscapeLayer = () => {
   let top = null
   for (const layer of escapeLayers) {
+    if (layer.elementRef && (!layer.elementRef.current || layer.elementRef.current.isConnected === false)) continue
     if (top === null || layer.priority >= top.priority) top = layer
   }
   return top
@@ -318,12 +321,12 @@ const detachEscapeListeners = () => {
     window.removeEventListener('keydown', onBubbleEscapeKey, false)
   }
 }
-export function useEscape(onClose, active = true, { priority = 0 } = {}) {
+export function useEscape(onClose, active = true, { priority = 0, elementRef } = {}) {
   const ref = useRef(onClose)
   ref.current = onClose
   useEffect(() => {
     if (!active) return undefined
-    const layer = { ref, priority }
+    const layer = { ref, priority, elementRef }
     if (escapeLayers.length === 0) attachEscapeListeners()
     escapeLayers.push(layer)
     return () => {
@@ -331,5 +334,5 @@ export function useEscape(onClose, active = true, { priority = 0 } = {}) {
       if (index !== -1) escapeLayers.splice(index, 1)
       if (escapeLayers.length === 0) detachEscapeListeners()
     }
-  }, [active, priority])
+  }, [active, priority, elementRef])
 }
