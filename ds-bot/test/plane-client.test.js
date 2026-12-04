@@ -197,6 +197,50 @@ test('linked groups open only the authoritative Plane board and fence stale writ
   assert.equal(view.requests.at(-1).payload.operationId, command.payload.operationId)
 })
 
+test('a linked Plane board keeps its frame and controls through loading and refresh', async (t) => {
+  const linked = project('board', 'Team board')
+  let finishRead
+  const view = await fixture(t, ({ endpoint }) => {
+    if (endpoint === 'plane-board-source') return reply({ kind: 'plane', project: linked })
+    assert.equal(endpoint, 'plane-board-view')
+    return new Promise(resolve => { finishRead = resolve })
+  })
+  const summary = (...titles) => reply({
+    project: linked, tasks: titles.map((title, i) => ({ id: String(i), title })), releases: [], states: [],
+  })
+  await view.render(h(TaskBoard, { scope: { kind: 'room', id: 'refresh-test' }, title: 'Group', close() {} }))
+  const dialog = document.querySelector('[role=dialog]')
+  assert.ok(dialog.classList.contains('bt-plane-board-dialog'))
+  assert.equal(dialog.hasAttribute('aria-modal'), false)
+  assert.match(dialog.textContent, /Loading/u)
+
+  await act(async () => finishRead(summary('First work item', 'Second work item')))
+  assert.equal(document.querySelector('[role=dialog]'), dialog)
+  assert.equal(dialog.getAttribute('aria-modal'), 'true')
+  const refresh = dialog.querySelector('.bt-plane-board-refresh')
+  refresh.focus()
+  await view.clickText('Refresh')
+  await view.clickText('Refresh')
+  assert.equal(view.requests.filter(request => request.endpoint === 'plane-board-view').length, 2)
+  assert.equal(dialog.querySelector('.bt-plane-board-refresh'), refresh)
+  assert.equal(document.activeElement, refresh)
+  assert.equal(refresh.getAttribute('aria-busy'), 'true')
+  assert.match(dialog.textContent, /Second work item/u)
+
+  await act(async () => finishRead(Response.json({ ok: false, error: { message: 'Plane refresh failed.' } })))
+  assert.equal(document.querySelector('[role=dialog]'), dialog)
+  assert.equal(refresh.hasAttribute('aria-busy'), false)
+  assert.match(dialog.querySelector('[role=alert]').textContent, /Plane refresh failed/u)
+  assert.match(dialog.textContent, /Second work item/u)
+
+  await view.clickText('Refresh')
+  await act(async () => finishRead(summary('New work item title')))
+  assert.equal(document.querySelector('[role=dialog]'), dialog)
+  assert.equal(dialog.querySelector('[role=alert]'), null)
+  assert.match(dialog.textContent, /New work item title/u)
+  assert.doesNotMatch(dialog.textContent, /Second work item/u)
+})
+
 test('Plane work item layouts reuse the same data and date edits write to the opened item', async (t) => {
   const linked = project('board', 'Login')
   const scope = { kind: 'room', id: 'login' }

@@ -43018,17 +43018,33 @@ body[data-ds-dark-theme] .bt-menu{background:color-mix(in srgb,var(--bt-card) 96
 .bt-plane-session>.bt-sel{min-width:0;max-width:110px}
 .bt-ui-dialog-mask.bt-plane-board-status-mask{background:transparent;pointer-events:none}
 .bt-plane-board-status-mask>.bt-ui-dialog{pointer-events:auto}
-.bt-plane-board-dialog{--bt-plane-board-gutter:clamp(12px,1.5vw,24px);width:min(1560px,100%);max-height:min(900px,calc(100% - 16px));font-family:var(--bt-font)}
-.bt-plane-board-dialog>.bt-ui-dialog-head{padding:16px var(--bt-plane-board-gutter) 10px;border-bottom:1px solid var(--bt-line)}
+.bt-plane-board-dialog{--bt-plane-board-gutter:clamp(12px,1.5vw,24px);box-sizing:border-box;width:min(1560px,100%);height:min(900px,calc(100% - 16px));max-height:100%;font-family:var(--bt-font);animation:bt-veil-in .16s ease-out backwards}
+.bt-plane-board-dialog>.bt-ui-dialog-head{flex:none;padding:14px var(--bt-plane-board-gutter) 12px;border-bottom:1px solid var(--bt-line)}
 .bt-plane-board-dialog .bt-ui-dialog-title{font-size:18px;line-height:24px}
+.bt-plane-board-status-mask>.bt-plane-board-dialog{pointer-events:none;background:transparent;box-shadow:none}
+.bt-plane-board-status-mask>.bt-plane-board-dialog>.bt-ui-dialog-head{border-bottom-color:transparent}
+.bt-plane-board-status-mask .bt-plane-board-dialog .bt-ui-dialog-title{padding:3px 9px;border-radius:8px;background:var(--bt-main)}
+.bt-plane-board-status-mask .bt-plane-board-dialog .bt-ui-dialog-close{pointer-events:auto;background:var(--bt-main)}
+.bt-plane-board-status-mask .bt-plane-board-dialog .bt-plane-board-load{pointer-events:auto;box-sizing:border-box;min-height:0;max-width:min(480px,100%);padding:14px 16px;border:1px solid var(--bt-line-2);border-radius:12px;background:var(--bt-main);box-shadow:var(--bt-card-shadow)}
 .bt-plane-board-content{min-height:0;overflow:auto;padding:12px 16px 16px}
-.bt-plane-board-dialog>.bt-plane-board-content{overflow-anchor:none;scrollbar-gutter:stable;padding:0 var(--bt-plane-board-gutter) 18px;font-size:14px;line-height:1.45}
-.bt-plane-board-content>.bt-error,.bt-plane-board-detail{margin-top:12px}
-.bt-plane-board-controls{position:sticky;top:0;z-index:3;display:grid;gap:8px;padding:12px 0;margin-bottom:14px;border-bottom:1px solid var(--bt-line);background:var(--bt-main)}
+.bt-plane-board-dialog>.bt-plane-board-content{flex:1;overflow-anchor:none;scrollbar-gutter:stable;padding:0 var(--bt-plane-board-gutter) 18px;font-size:14px;line-height:1.45}
+.bt-plane-board-dialog>.bt-plane-board-initial{display:grid;place-items:center;padding-block:16px}
+.bt-plane-board-detail{max-width:860px;margin:12px auto 0}
+.bt-plane-board-load{display:grid;align-content:center;justify-items:center;gap:12px;text-align:center;overflow-wrap:anywhere}
+.bt-plane-board-dialog .bt-plane-board-load{min-height:144px}
+.bt-plane-board-loading{display:flex;align-items:center;gap:8px;color:var(--bt-ink-2)}
+.bt-plane-board-feedback{flex:none;max-height:120px;overflow:auto;overflow-wrap:anywhere;margin:0 var(--bt-plane-board-gutter) 12px}
+.bt-plane-board-controls{position:sticky;top:0;z-index:3;display:grid;gap:8px;padding:12px 0;margin-bottom:12px;border-bottom:1px solid var(--bt-line);background:var(--bt-main)}
 .bt-plane-board-toolbar,.bt-plane-board-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-width:0}
 .bt-plane-board-toolbar{justify-content:space-between}
 .bt-plane-board-actions{margin-inline-start:auto}
 .bt-plane-board-actions .bt-ui-search{flex:1 1 105px;width:clamp(140px,18vw,240px)}
+.bt-plane-board-actions :is(.bt-soft,.bt-send){min-height:32px}
+.bt-plane-board-refresh{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+.bt-plane-board-refresh[aria-disabled=true]{cursor:progress;color:var(--bt-ink-2)}
+.bt-plane-board-refresh[aria-busy=true] svg,.bt-plane-board-loading svg{animation:bt-plane-board-spin 1s linear infinite}
+@keyframes bt-plane-board-spin{to{transform:rotate(1turn)}}
+@media(prefers-reduced-motion:reduce){.bt-plane-board-dialog,.bt-plane-board-refresh[aria-busy=true] svg,.bt-plane-board-loading svg{animation:none}}
 .bt-plane-board-toolbar>.bt-seg{max-width:100%;overflow-x:auto;scrollbar-width:thin}
 .bt-plane-board-toolbar>.bt-seg button{font-weight:500}
 .bt-plane-board-content .bt-plane-board-field{flex-direction:column;align-items:stretch;gap:6px}
@@ -83170,9 +83186,9 @@ function usePlaneBoardSource(scope, request2 = call) {
     setGeneration((value) => value + 1);
   }, []);
   const retry = (0, import_react90.useCallback)(() => {
-    setSnapshot(null);
+    setSnapshot((previous) => previous?.roomId === roomId && previous.planeFrame ? { roomId, planeFrame: true } : null);
     refresh();
-  }, [refresh]);
+  }, [refresh, roomId]);
   (0, import_react90.useEffect)(() => roomId === void 0 ? void 0 : subscribePlaneProjects(refresh), [roomId, refresh]);
   (0, import_react90.useEffect)(() => {
     if (roomId === void 0) return void 0;
@@ -83183,9 +83199,15 @@ function usePlaneBoardSource(scope, request2 = call) {
       if (!current2 || controller.signal.aborted) return;
       if (result?.kind !== "local" && result?.kind !== "plane") throw new Error(t("Invalid board response"));
       if (result.kind === "plane" && typeof result.project?.id !== "string") throw new Error(t("Invalid board response"));
-      setSnapshot({ roomId, source: result });
+      setSnapshot({ roomId, source: result, planeFrame: result.kind === "plane" });
     }).catch((error) => {
-      if (current2 && (!controller.signal.aborted || error?.code === "board/read-timeout")) setSnapshot({ roomId, error: hostText(error?.message) || t("Unable to load board") });
+      if (current2 && (!controller.signal.aborted || error?.code === "board/read-timeout")) {
+        setSnapshot((previous) => ({
+          roomId,
+          error: hostText(error?.message) || t("Unable to load board"),
+          planeFrame: previous?.roomId === roomId && previous.planeFrame
+        }));
+      }
     });
     return () => {
       current2 = false;
@@ -83393,7 +83415,32 @@ function BoardRows({ rows: rows2, view, open }) {
     );
   });
 }
-function PlaneBoardStatus({ title, close, error, retry }) {
+function BoardLoadState({ error, retry }) {
+  return (0, import_react90.createElement)(
+    "div",
+    { className: "bt-plane-board-load" },
+    error ? (0, import_react90.createElement)(StatusAlert, { error }) : (0, import_react90.createElement)(
+      "div",
+      { className: "bt-plane-board-loading", role: "status" },
+      (0, import_react90.createElement)(RefreshIcon),
+      t("Loading…")
+    ),
+    error && retry ? (0, import_react90.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: retry }, t("Retry")) : null
+  );
+}
+function BoardRefresh({ pending, run: run2 }) {
+  return (0, import_react90.createElement)("button", {
+    type: "button",
+    className: "bt-soft bt-soft-sm bt-plane-board-refresh",
+    title: t(pending ? "Refreshing…" : "Refresh"),
+    "aria-disabled": pending || void 0,
+    "aria-busy": pending || void 0,
+    onClick: () => {
+      if (!pending) void run2();
+    }
+  }, (0, import_react90.createElement)(RefreshIcon), t("Refresh"));
+}
+function PlaneBoardStatus({ title, close, error, retry, planeFrame = false }) {
   return (0, import_react90.createElement)(
     Dialog,
     {
@@ -83401,15 +83448,15 @@ function PlaneBoardStatus({ title, close, error, retry }) {
       label: title,
       ariaModal: false,
       autoFocus: false,
+      className: planeFrame ? "bt-plane-board-dialog" : "",
       closeOnBackdrop: false,
       maskClassName: "bt-plane-board-status-mask",
       onClose: close
     },
     (0, import_react90.createElement)(
       "div",
-      { className: "bt-plane-board-content" },
-      (0, import_react90.createElement)(StatusAlert, { error, notice: error ? "" : t("Loading…") }),
-      error ? (0, import_react90.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: retry }, t("Retry")) : null
+      { className: "bt-plane-board-content bt-plane-board-initial" },
+      (0, import_react90.createElement)(BoardLoadState, { error, retry })
     )
   );
 }
@@ -83421,6 +83468,7 @@ function PlaneBoard({ scope, project, close, request: request2 = call, initialCa
   const [selected, setSelected] = (0, import_react90.useState)(null);
   const [search, setSearch] = (0, import_react90.useState)("");
   const [error, setError] = (0, import_react90.useState)("");
+  const [readError, setReadError] = (0, import_react90.useState)("");
   const [busy, setBusy] = (0, import_react90.useState)(false);
   const [refreshing, setRefreshing] = (0, import_react90.useState)(false);
   const content = (0, import_react90.useRef)(null);
@@ -83484,12 +83532,12 @@ function PlaneBoard({ scope, project, close, request: request2 = call, initialCa
         throw new Error(t("Invalid board response"));
       }
       setData(result);
-      setError("");
+      setReadError("");
       const selectedItem = result.tasks.find((task) => task.id === firstCard.current);
       if (selectedItem) void openRecord("tasks", selectedItem.id);
       firstCard.current = void 0;
     } catch (caught) {
-      if (active.current && reading.current === controller) setError(hostText(caught?.message) || t("Unable to load board"));
+      if (active.current && reading.current === controller) setReadError(hostText(caught?.message) || t("Unable to load board"));
     } finally {
       if (reading.current === controller) {
         reading.current = null;
@@ -83587,28 +83635,38 @@ function PlaneBoard({ scope, project, close, request: request2 = call, initialCa
     else await load();
   };
   const title = `${t("Task board")} · ${project.name || project.identifier} · Plane`;
-  if (data === null) return (0, import_react90.createElement)(PlaneBoardStatus, { title, close, error, retry: load });
-  const allRows = view === "cycles" ? cycles.items ?? [] : data[view];
+  const loaded = data !== null;
+  const cycleList = view === "cycles";
+  const allRows = cycleList ? cycles.items ?? [] : data?.[view] ?? [];
   const query = search.trim().toLowerCase();
   const rows2 = allRows.filter((item) => [item.title, item.name, item.identifier].some((text) => text?.toLowerCase().includes(query)));
   const Editors = { tasks: TaskEditor, cycles: CycleEditor, releases: ReleaseEditor };
-  const cycleList = view === "cycles";
-  const waitingForCycles = cycleList && !cycles.items && !cycles.error;
-  const refreshList = cycleList ? loadCycles : load;
+  const listError = cycleList ? cycles.items && cycles.error : readError;
+  const message = loaded && (error || !selected && listError);
   return (0, import_react90.createElement)(
     Dialog,
-    { title, label: title, className: "bt-plane-board-dialog", size: "lg", focusTrap: true, onClose: close },
+    {
+      title,
+      label: title,
+      className: "bt-plane-board-dialog",
+      focusTrap: loaded,
+      ariaModal: loaded,
+      autoFocus: loaded,
+      maskClassName: loaded ? "" : "bt-plane-board-status-mask",
+      closeOnBackdrop: loaded,
+      onClose: close
+    },
     (0, import_react90.createElement)(
       "div",
-      { className: "bt-plane-board-content", ref: content },
-      (0, import_react90.createElement)(StatusAlert, { error }),
+      { className: loaded ? "bt-plane-board-content" : "bt-plane-board-content bt-plane-board-initial", ref: content },
+      !loaded ? (0, import_react90.createElement)(BoardLoadState, { error: refreshing ? "" : readError, retry: load }) : null,
       selected ? (0, import_react90.createElement)(
         "div",
         { className: "bt-plane-board-detail" },
         (0, import_react90.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: closeRecord }, t("Back")),
-        selected.loading ? (0, import_react90.createElement)(StatusAlert, { notice: t("Loading…") }) : (0, import_react90.createElement)(Editors[selected.type], { key: selected.item?.id ?? "new", item: selected.item, tasks: data.tasks, states: data.states, busy, canWrite, save })
+        selected.loading ? (0, import_react90.createElement)(BoardLoadState) : (0, import_react90.createElement)(Editors[selected.type], { key: selected.item?.id ?? "new", item: selected.item, tasks: data.tasks, states: data.states, busy, canWrite, save })
       ) : null,
-      (0, import_react90.createElement)(
+      loaded ? (0, import_react90.createElement)(
         "div",
         { hidden: Boolean(selected) },
         (0, import_react90.createElement)(
@@ -83624,7 +83682,7 @@ function PlaneBoard({ scope, project, close, request: request2 = call, initialCa
             (0, import_react90.createElement)(
               "div",
               { className: "bt-plane-board-actions" },
-              (0, import_react90.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: cycleList ? cycles.pending : refreshing, onClick: () => void refreshList() }, t("Refresh")),
+              (0, import_react90.createElement)(BoardRefresh, { pending: cycleList ? cycles.pending : refreshing, run: cycleList ? loadCycles : load }),
               (0, import_react90.createElement)(PlaneLink, { href: data.project.url ?? project.url })
             )
           ),
@@ -83640,10 +83698,10 @@ function PlaneBoard({ scope, project, close, request: request2 = call, initialCa
             )
           )
         ),
-        cycleList ? (0, import_react90.createElement)(StatusAlert, { error: cycles.error, notice: waitingForCycles ? t("Loading…") : "" }) : null,
-        view === "tasks" ? (0, import_react90.createElement)(PlaneWorkItems, { layout, items: rows2, states: data.states, onOpen: (item) => void openRecord("tasks", item.id) }) : (0, import_react90.createElement)(SettingSection, null, rows2.length > 0 ? (0, import_react90.createElement)(BoardRows, { rows: rows2, view, open: (item) => void openRecord(view, item.id) }) : waitingForCycles || cycleList && !cycles.items ? null : (0, import_react90.createElement)(EmptyState, null, t(cycleList && !query ? "No cycles yet." : "No matching items.")))
-      )
-    )
+        view === "tasks" ? (0, import_react90.createElement)(PlaneWorkItems, { layout, items: rows2, states: data.states, onOpen: (item) => void openRecord("tasks", item.id) }) : cycleList && !cycles.items ? (0, import_react90.createElement)(BoardLoadState, { error: cycles.pending ? "" : cycles.error, retry: loadCycles }) : (0, import_react90.createElement)(SettingSection, null, rows2.length > 0 ? (0, import_react90.createElement)(BoardRows, { rows: rows2, view, open: (item) => void openRecord(view, item.id) }) : (0, import_react90.createElement)(EmptyState, null, t(cycleList && !query ? "No cycles yet." : "No matching items.")))
+      ) : null
+    ),
+    message ? (0, import_react90.createElement)(StatusAlert, { error: message, className: "bt-plane-board-feedback" }) : null
   );
 }
 
@@ -88852,10 +88910,10 @@ function TaskBoard(props) {
   return (0, import_react91.createElement)(import_react91.Fragment, null, (0, import_react91.createElement)("span", { ref: owner, hidden: true }), portal ? (0, import_react_dom16.createPortal)(board, portal) : null);
 }
 function RoutedTaskBoard(props) {
-  const { source, error, retry } = usePlaneBoardSource(props.scope, props.request);
+  const { source, error, retry, planeFrame } = usePlaneBoardSource(props.scope, props.request);
   if (source?.kind === "plane") return (0, import_react91.createElement)(PlaneBoard, { key: source.project.id, ...props, project: source.project, sourceChanged: retry });
   if (source?.kind === "local") return (0, import_react91.createElement)(ScopedTaskBoard, props);
-  return (0, import_react91.createElement)(PlaneBoardStatus, { title: props.title || t("Task board"), close: props.close, error, retry });
+  return (0, import_react91.createElement)(PlaneBoardStatus, { title: props.title || t("Task board"), close: props.close, error, retry, planeFrame });
 }
 function ScopedTaskBoard({ scope, title, close, request: request2 = call, goal, resolveReview, refreshGoal, currentRoomGoal, initialReview = false, initialCardId, initialProject, visitSource, visitRetired, backToPersonal = false }) {
   const [visible, setVisible] = (0, import_react91.useState)(true);
