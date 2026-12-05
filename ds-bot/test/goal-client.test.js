@@ -3,8 +3,11 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
+import { lazy, Suspense } from 'react'
 
 const react = {
+  lazy,
+  Suspense,
   Component: class {},
   createContext: (initial) => { const ctx = { value: initial }; ctx.Provider = ({ value, children }) => { ctx.value = value; return children }; return ctx },
   useContext: ctx => ctx.value, useId: () => 'dv-id',
@@ -363,7 +366,7 @@ test('Escape and outside clicks while composing clear compose and open together'
   const calls = []
   const actions = { closeGoalCompose: () => calls.push('compose'), closeGoal: () => calls.push('open') }
   const node = renderHeader(team(), { goalCompose: 'r1', goalOpen: 'r1' }, {}, actions)
-  const outside = findComp(node, 'GoalOutside')
+  const outside = findComp(node, 'IslandDismiss')
   assert.ok(outside)
   outside.props.close()
   assert.deepEqual(calls, ['compose', 'open'])

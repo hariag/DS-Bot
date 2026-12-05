@@ -231,10 +231,10 @@ test('expanding a desktop group post links an attachment-only mention under the 
   }
 })
 
-test('primitives exports projectUserText, FileTypeIcon, and JsonBlock to prevent Vite warnings', () => {
+test('primitives exports projectUserText, FileTypeIcon, and real JsonBlock to prevent Vite warnings', () => {
   assert.equal(projectUserText, undefined)
   assert.equal(FileTypeIcon, undefined)
-  assert.equal(JsonBlock, undefined)
+  assert.equal(typeof JsonBlock, 'function')
 })
 
 test('UserRow masks credentials in Bot chat and Classic session, supports per-secret reveal, and Copy keeps mask unless revealed', async () => {
@@ -1403,8 +1403,9 @@ test('every t() key in app/ui/src exists across all supported locales and previo
 test('W6 Markdown details: upstream CJK strong parity, zero non-prose leaks, single-tilde disabled, and math/table copy serialization', async () => {
   await ensureKatex()
 
-  // 1. Desktop CJK strong matches upstream DSH `cjkFriendlyStrong` (close-side punctuation rule),
-  //    single-tilde is disabled while double-tilde stays, and non-prose contexts suffer zero leaks.
+  // 1. Desktop CJK strong handles both closing-side (matching upstream DSH `cjkFriendlyStrong`)
+  //    and opening-side CJK punctuation (`预算先写**「待报价」**，`, `WWST**「认证」**API`),
+  //    while keeping pure ASCII CommonMark, single-tilde disabled, and non-prose contexts leak-free.
   const collectStrongText = (mdast) => {
     const out = []
     const plain = n => (n.value ?? (Array.isArray(n.children) ? n.children.map(plain).join('') : ''))
@@ -1422,7 +1423,6 @@ test('W6 Markdown details: upstream CJK strong parity, zero non-prose leaks, sin
     '中文**重要！**后续',
     '中文**步骤（一）**说明',
     '前缀 **「含`code`标题」**后续',
-    '这是**“重要”**内容',
     '\\*\\*重要！\\*\\*后续',
     '[x](https://example.com "中文**重要！**后续")',
     '[x](<https://example.com/中文**重要！**后续>)',
@@ -1450,8 +1450,46 @@ test('W6 Markdown details: upstream CJK strong parity, zero non-prose leaks, sin
     }
   }
 
+  // Opening-side and bidirectional CJK punctuation strong cases (beyond upstream close-only),
+  // plus negative matrix for non-opening punctuation (`@`, `#`, `/`, `-`, `%`, `&`) and pure ASCII.
+  const bidirectionalSamples = [
+    { md: '预算先写**「三星 Find 接入与认证：待报价」**，三星自家', strong: ['「三星 Find 接入与认证：待报价」'], em: [], literalStars: false },
+    { md: '主张写**「宠物走失时，借助附近参与网络的 Galaxy 设备辅助查找」**。', strong: ['「宠物走失时，借助附近参与网络的 Galaxy 设备辅助查找」'], em: [], literalStars: false },
+    { md: '这是**“重要”**内容', strong: ['“重要”'], em: [], literalStars: false },
+    { md: '支持**（可选）**功能与**(括号)**说明', strong: ['（可选）', '(括号)'], em: [], literalStars: false },
+    { md: '中文**"引号"**后面', strong: ['"引号"'], em: [], literalStars: false },
+    { md: '运行**`npm test`**验证与中文**`code`**后续', strong: ['npm test', 'code'], em: [], literalStars: false },
+    { md: '中文**[链接](https://example.com)**后续', strong: ['链接'], em: [], literalStars: false },
+    { md: 'WWST**「认证」**API 和 2026**（草案）**v2', strong: ['「认证」', '（草案）'], em: [], literalStars: false },
+    { md: '**中文**「补充」**更多**', strong: ['中文', '更多'], em: [], literalStars: false },
+    { md: '*一**中文**，后面*', strong: ['中文'], em: ['一中文，后面'], literalStars: false },
+    { md: '中文**@mention**后续', strong: [], em: [], literalStars: true },
+    { md: '中文**#tag**后续', strong: [], em: [], literalStars: true },
+    { md: '中文**/tmp**后续', strong: [], em: [], literalStars: true },
+    { md: '中文**-flag**后续', strong: [], em: [], literalStars: true },
+    { md: '中文**%s**后续', strong: [], em: [], literalStars: true },
+    { md: '中文**&foo**后续', strong: [], em: [], literalStars: true },
+    { md: 'foo**(bar)**baz', strong: [], em: [], literalStars: true },
+    { md: '**foo(bar)**baz', strong: [], em: [], literalStars: true },
+  ]
+  for (const { md: sample, strong: expectedStrongs, em: expectedEms, literalStars } of bidirectionalSamples) {
+    const sampleView = mountDom(React.createElement(MarkdownText, {
+      text: sample,
+      labels: { code: { copyLabel: 'Copy', copiedLabel: 'Copied' } },
+    }))
+    try {
+      const actualStrongs = Array.from(sampleView.host.querySelectorAll('strong')).map(el => el.textContent)
+      const actualEms = Array.from(sampleView.host.querySelectorAll('em')).map(el => el.textContent)
+      assert.deepEqual(actualStrongs, expectedStrongs, `bidirectional CJK strong for: ${sample}`)
+      assert.deepEqual(actualEms, expectedEms, `no accidental <em> for: ${sample}`)
+      assert.equal(sampleView.host.textContent.includes('**'), literalStars, `literal ** expectation for: ${sample}`)
+    } finally {
+      sampleView.unmount()
+    }
+  }
+
   const md = [
-    '前缀 **“重要”**内容，还有中文**重点！**后续和前缀 **「含`code`标题」**后续，以及这是**“字面”**内容和\\*\\*重要！\\*\\*后续。',
+    '前缀 **“重要”**内容，还有中文**重点！**后续和前缀 **「含`code`标题」**后续，以及预算先写**「待报价」**，还有\\*\\*重要！\\*\\*后续。',
     '',
     '耗时约~100ms到~200ms，而~~已删除~~保留删除线。',
     '',
@@ -1484,11 +1522,7 @@ test('W6 Markdown details: upstream CJK strong parity, zero non-prose leaks, sin
   try {
     await flush()
     const strongs = Array.from(view.host.querySelectorAll('strong')).map(el => el.textContent)
-    const expectedStrongs = collectStrongText(dshFromMarkdown(md, {
-      extensions: [dshGfm({ singleTilde: false }), dshCjkFriendlyStrong(), dshMath()],
-      mdastExtensions: [dshGfmFromMarkdown(), dshMathFromMarkdown()],
-    }))
-    assert.deepEqual(strongs, expectedStrongs, 'combined Markdown must match upstream DSH cjkFriendlyStrong')
+    assert.deepEqual(strongs, ['“重要”', '重点！', '「含code标题」', '「待报价」'])
     assert.ok(view.host.textContent.includes('**重要！**后续'), 'escaped asterisks stay literal')
     const dels = Array.from(view.host.querySelectorAll('del')).map(el => el.textContent)
     assert.deepEqual(dels, ['已删除'], 'single ~ never triggers strikethrough while ~~ still works')

@@ -5,6 +5,7 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
+import { lazy, Suspense } from 'react'
 
 // jsdom comes from the harness that test/harness-resolve.mjs found.
 const PLUGIN = dirname(dirname(fileURLToPath(import.meta.url)))
@@ -26,6 +27,8 @@ const { outputFiles } = await build({
 })
 const layoutEffects = []
 const react = {
+  lazy,
+  Suspense,
   createContext: (initial) => { const ctx = { value: initial }; ctx.Provider = ({ value, children }) => { ctx.value = value; return children }; return ctx },
   useContext: ctx => ctx.value, useCallback: fn => fn, useId: () => 'id',
   useSyncExternalStore: (subscribe, getSnapshot) => getSnapshot(),

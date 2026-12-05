@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { after, test } from 'node:test'
 import { install, bookFile, parseBook } from '../src/host/ledger.js'
 import { writeManifestAtomic } from '../src/host/sqlite-shard-store.mjs'
@@ -224,6 +225,37 @@ test('prepend puts recovered records before existing ones and keeps concurrent a
     [1, 'one'], [2, 'two'], [3, 'three'], [4, 'four'], [5, 'five'],
   ])
   assert.deepEqual(reader.rt.ledger.records('group-r1').map(record => record.seq), [1, 2, 3, 4, 5])
+})
+
+test('projected group search excludes hidden source words and includes masked hits across a legacy shard', async t => {
+  const book = 'group-projected'
+  const { home, file, rt } = host(t)
+  rt.ledger.append(book, { seq: 4, text: 'current hidden-source' })
+  await rt.ledger.flush(book)
+
+  const shardsDir = file(book) + '.shards'
+  mkdirSync(shardsDir, { recursive: true })
+  const fileName = 'shard-000001.sqlite'
+  const db = new DatabaseSync(join(shardsDir, fileName))
+  db.exec('CREATE TABLE records (idx INTEGER PRIMARY KEY, seq INTEGER, text_lower TEXT, payload TEXT)')
+  const insert = db.prepare('INSERT INTO records (seq, text_lower, payload) VALUES (?, ?, ?)')
+  for (const [seq, text] of [[1, 'old hidden-source'], [2, 'historical context'], [3, 'recent hidden-source']]) {
+    insert.run(seq, text, JSON.stringify({ seq, text }))
+  }
+  db.close()
+  writeManifestAtomic(shardsDir, {
+    version: 1,
+    shards: [{ file: fileName, minSeq: 1, maxSeq: 3, count: 3, committedIdx: 3 }],
+  })
+
+  const reader = host(t, { home, readOnly: () => 'read only' }).rt.ledger
+  const project = record => ({ ...record, text: record.text.replace('hidden-source', '[hidden]') })
+  assert.deepEqual(reader.searchGroup(book, 'hidden-source', {}, project), { results: [], hasMore: false })
+  const masked = reader.searchGroup(book, '[hidden]', { before: 4 }, project)
+  assert.deepEqual(masked.results.map(row => row.seq), [3, 1])
+  const { results: [context] } = reader.searchGroup(book, 'historical context', {}, project)
+  assert.equal(context.before.text, 'old [hidden]')
+  assert.equal(context.after.text, 'recent [hidden]')
 })
 
 test('oversized ledger books compact older records into sealed SQLite shards and preserve every query API', { skip: 'retired with upstream DS-Bot v0.4.5' }, async (t) => {

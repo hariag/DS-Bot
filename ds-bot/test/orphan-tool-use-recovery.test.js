@@ -224,7 +224,7 @@ async function bootRealBotRuntime(t, {
     questions: {},
   }))
 
-  const rt = createRuntime(root, { home, scheduleAttachWaitMs: 0 })
+  const rt = createRuntime(root, { home, scheduleAttachWaitMs: 0, memoryReview: false })
   const origWarn = rt.warn
   rt.warn = (...args) => {
     warnings.push(args.map(String).join(' '))

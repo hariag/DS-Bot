@@ -253,12 +253,13 @@ test('B2: mid-turn pruning prunes older oversized tool results first and leaves 
   const { rt, agent, calls, runTurn } = await bootRealDshBot(t, {
     contextWindow: 50_000,
     defaultMaxTokens: 4_000,
-    checkRatio: 0.8, // usable=46k, check=36.8k, hard=43.7k
+    // Keep the previous result until the hard-line pre-step of the second turn.
+    checkRatio: 0.9, // usable=46k, check=41.4k, hard=43.7k
     withPruner: true,
     toolExecute: async ({ path }) => (path === 'old.log' ? oldHugeOutput : freshOutput),
     onTurn: (step) => {
       if (step === 1) return { toolCall: { id: 'tc-old', name: 'inspect_file', args: { path: 'old.log' } }, usage: { inputTokens: 2_000, outputTokens: 100 } }
-      if (step === 2) return { text: 'Checked old.log', usage: { inputTokens: 28_000, outputTokens: 100 } } // below check=36.8k
+      if (step === 2) return { text: 'Checked old.log', usage: { inputTokens: 28_000, outputTokens: 100 } }
       if (step === 3) return { toolCall: { id: 'tc-fresh', name: 'inspect_file', args: { path: 'fresh.log' } }, usage: { inputTokens: 44_500, outputTokens: 100 } }
       return { text: 'USED_FRESH_LOG_INTACT', usage: { inputTokens: 20_000, outputTokens: 100 } }
     },
@@ -701,7 +702,7 @@ test('B2-steer: mid-turn pruning uses turn/start so a mid-turn steer does not ex
   const { rt, agent, calls, runTurn } = await bootRealDshBot(t, {
     contextWindow: 50_000,
     defaultMaxTokens: 4_000,
-    checkRatio: 0.7, // usable=46k, check=32.2k, hard=43.7k
+    checkRatio: 0.8, // usable=46k, check=36.8k, hard=43.7k
     withPruner: true,
     toolExecute: async ({ path }) => (path === 'old.log' ? oldHugeOutput : path === 't2-first.log' ? turn2FirstOutput : turn2SecondOutput),
     onTurn: (step) => {
@@ -896,8 +897,7 @@ test('retrying a failed forward flush deduplicates admitted transferId while kee
   assert.equal(bAgent.inbox.nextTurn.length, 1, 'old part retained original after flush failure')
   assert.ok(host.rt.state.switching.b !== undefined, 'switching marker kept for retry')
 
-  // Before retry runs, Chief delegates "check invoice B" separately onto Writer's foreground
-  // (foreground dispatch bypasses work A's workspace write lock) and s1 claims/logs invoice A.
+  // Before retry runs, Chief queues a separate assignment for Writer and s1 claims invoice A.
   await delegateTool.execute({ to: 'Writer', goal: 'check invoice B', deliver_to: 'user', when: 'queue' }, { agent: { id: 'a' } })
   const forwardedA = s1Agent.inbox.nextTurn.find(m => m.source?.transferId === origTransferId)
   assert.ok(forwardedA, 's1 has forwarded invoice A with matching transferId')
@@ -911,9 +911,15 @@ test('retrying a failed forward flush deduplicates admitted transferId while kee
   await host.rt.heldBack()
 
   assert.equal(s1Agent.calls.filter(([kind]) => kind === 'followup').length, followupsBefore, 'heldBack retry must not re-queue already-admitted invoice A')
-  assert.equal(s1Agent.inbox.nextTurn.some(m => (m.content?.[0]?.text ?? '').includes('check invoice B')), true, 'separate invoice B assignment stays queued on s1')
   assert.equal(bAgent.inbox.nextTurn.length, 0, 'old part inbox cleared after retry')
   assert.equal(host.rt.state.switching.b, undefined, 'switching marker cleared after retry')
+  // A was already admitted before flush failed. B waits for its turn on s1.
+  const invoiceB = () => s1Agent.inbox.nextTurn.filter(m => m.content?.[0]?.text?.includes('check invoice B'))
+  assert.equal(invoiceB().length, 0)
+  host.rt.notifyTurnLifecycle({ type: 'turn/user-message', sessionId: 's1', turn: 1, source: forwardedA.source })
+  host.rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: 's1', turn: 1, info: forwardedA.source, text: 'Invoice A checked' })
+  await host.rt.kickScheduler()
+  assert.equal(invoiceB().length, 1, 'the separate assignment reaches s1 once A finishes')
 })
 
 test('three-part recovery delivers the newest payload for a shared transferId once and never overwrites it with an older retained original', async (t) => {

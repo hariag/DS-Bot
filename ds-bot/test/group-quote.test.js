@@ -167,9 +167,17 @@ test('a quote of a public group Session post targets its author with a stable wa
   const text = 'The plan is ready for review.'
   rt.logRoom(room, { botId: 'writer', who: 'Writer', text, session: true })
   const deliveries = []
-  rt.sendUser = async delivery => deliveries.push(delivery)
+  let durable = false
+  rt.sendUser = async delivery => {
+    deliveries.push(delivery)
+    return { sessionId: durable ? delivery.sessionId : undefined, requestId: delivery.requestId, durable, userMessage: durable }
+  }
 
   const payload = { sessionId: 'ops-chat', requestId: 'quote-1', text: `> ${text}\n\nThanks, check the last step.` }
+  assert.equal((await rt.channelCall('send', payload)).error?.code, 'bot/unavailable')
+  assert.deepEqual(deliveries.map(({ sessionId }) => sessionId), ['ops-chat'])
+  deliveries.length = 0
+  durable = true
   for (let attempt = 0; attempt < 2; attempt++) {
     assert.equal((await rt.channelCall('send', payload)).value, true)
   }

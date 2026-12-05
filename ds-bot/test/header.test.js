@@ -12,11 +12,12 @@ const bundle = await build({
 })
 const effects = []
 const module = { exports: {} }
+const { lazy, Suspense } = await import('react')
 runInNewContext(bundle.outputFiles[0].text, {
   module, exports: module.exports, URL, URLSearchParams, setTimeout, clearTimeout,
   require: (name) => {
     const platform = {
-      react: { Component: class {}, createContext: (initial) => { const ctx = { value: initial }; ctx.Provider = ({ value, children }) => { ctx.value = value; return children }; return ctx }, useContext: ctx => ctx.value, useId: () => 'dv-id', useSyncExternalStore: (subscribe, getSnapshot) => getSnapshot(),  createElement: (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity) }), useState: initial => [initial, () => {}], useEffect: fn => { effects.push(fn) }, useRef: current => ({ current }), useLayoutEffect: () => {}, useMemo: make => make(), useCallback: fn => fn, Fragment: 'fragment' },
+      react: { lazy, Suspense, Component: class {}, createContext: (initial) => { const ctx = { value: initial }; ctx.Provider = ({ value, children }) => { ctx.value = value; return children }; return ctx }, useContext: ctx => ctx.value, useId: () => 'dv-id', useSyncExternalStore: (subscribe, getSnapshot) => getSnapshot(),  createElement: (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity) }), useState: initial => [initial, () => {}], useEffect: fn => { effects.push(fn) }, useRef: current => ({ current }), useLayoutEffect: () => {}, useMemo: make => make(), useCallback: fn => fn, Fragment: 'fragment' },
       'react-dom': { createPortal: node => node },
       '@deepseek-ai/dsh-client-ui-primitives': { MarkdownText: () => null },
     }
@@ -168,6 +169,129 @@ test('the Bot header follows a later host header registration and releases its s
   stop()
   assert.equal(entries.length, 0)
   assert.equal(listeners.size, 0)
+})
+
+test('installHeaderNavigation guards synchronous re-entrancy and trips circuit breaker on competing-slot storms', async () => {
+  // 1. Synchronous subscriber notification inside slots.register/dispose must not recurse or over-register.
+  {
+    const entries = []
+    const listeners = new Set()
+    let registrations = 0
+    const notify = () => { for (const listener of listeners) listener() }
+    const slots = {
+      entries: () => entries,
+      subscribe: (_name, listener) => { listeners.add(listener); return () => listeners.delete(listener) },
+      register: ({ priority, store, inject }, component) => {
+        registrations += 1
+        const entry = { options: { priority }, store, inject, component }
+        entries.push(entry)
+        notify()
+        return () => {
+          const at = entries.indexOf(entry)
+          if (at !== -1) entries.splice(at, 1)
+          notify()
+        }
+      },
+    }
+    const stop = installHeaderNavigation(slots, () => ({ hooks: {}, actions: {} }), HeaderPill, -100)
+    assert.equal(registrations, 1, 'self-registration notification does not recurse or re-register')
+    stop()
+    assert.equal(entries.length, 0)
+    assert.equal(listeners.size, 0)
+  }
+
+  // 2. Infinite slot-competition loop (microtask ping-pong) trips the sliding-window breaker without throwing.
+  {
+    const entries = []
+    const listeners = new Set()
+    const warnings = []
+    let registrations = 0
+    let rivalSeq = 0
+    let clock = 1000
+    const rivalComponent = function RivalHeader() {}
+    const notify = () => { for (const listener of listeners) listener() }
+    const slots = {
+      entries: () => entries,
+      subscribe: (_name, listener) => { listeners.add(listener); return () => listeners.delete(listener) },
+      register: ({ priority, store, inject }, component) => {
+        registrations += 1
+        const entry = { options: { priority }, store, inject, component }
+        entries.push(entry)
+        // Simulate a competing plugin replacing its navigation entry on every slot mutation via microtask.
+        queueMicrotask(() => {
+          const idx = entries.findIndex(item => item.component === rivalComponent)
+          if (idx !== -1) entries.splice(idx, 1)
+          rivalSeq += 1
+          entries.push({
+            options: { priority: -10 },
+            component: rivalComponent,
+            store: { seq: rivalSeq },
+            inject: () => ({ selectView() {} }),
+          })
+          clock += 5
+          notify()
+        })
+        return () => {
+          const at = entries.indexOf(entry)
+          if (at !== -1) entries.splice(at, 1)
+        }
+      },
+    }
+    const stop = installHeaderNavigation(slots, () => ({ hooks: {}, actions: {} }), HeaderPill, -100, {
+      windowMs: 1000,
+      maxRegistrations: 10,
+      now: () => clock,
+      warn: msg => warnings.push(msg),
+    })
+    for (let i = 0; i < 30; i += 1) await Promise.resolve()
+    // 1 initial registration + 10 re-registrations within 1000ms; the 11th trips the breaker.
+    assert.equal(registrations, 11, 'breaker stops infinite microtask storm after maxRegistrations')
+    assert.equal(warnings.length, 1, 'breaker logs a single warning')
+    assert.match(warnings[0], /circuit breaker tripped/)
+    assert.ok(entries.some(entry => entry.component === HeaderPill), 'existing registration stays mounted')
+    // Further notifications stay blocked while tripped.
+    notify()
+    assert.equal(registrations, 11)
+    assert.equal(warnings.length, 1)
+    stop()
+    assert.equal(entries.some(entry => entry.component === HeaderPill), false, 'cleanup removes registration')
+    assert.equal(listeners.size, 0)
+  }
+
+  // 3. Legitimate slow reloads outside the sliding window do not trip the breaker, and reinstall starts clean.
+  {
+    const entries = []
+    const listeners = new Set()
+    const warnings = []
+    let registrations = 0
+    let clock = 0
+    const slots = {
+      entries: () => entries,
+      subscribe: (_name, listener) => { listeners.add(listener); return () => listeners.delete(listener) },
+      register: ({ priority, store, inject }, component) => {
+        registrations += 1
+        const entry = { options: { priority }, store, inject, component }
+        entries.push(entry)
+        return () => { const at = entries.indexOf(entry); if (at !== -1) entries.splice(at, 1) }
+      },
+    }
+    const notify = () => { for (const listener of listeners) listener() }
+    const stop = installHeaderNavigation(slots, () => ({ hooks: {}, actions: {} }), HeaderPill, -100, {
+      windowMs: 1000,
+      maxRegistrations: 3,
+      now: () => clock,
+      warn: msg => warnings.push(msg),
+    })
+    for (let i = 1; i <= 6; i += 1) {
+      clock += 500
+      entries.splice(0, entries.length, ...entries.filter(e => e.component === HeaderPill))
+      entries.push({ options: { priority: 0 }, component() {}, store: { reload: i }, inject: () => ({}) })
+      notify()
+    }
+    assert.equal(warnings.length, 0, 'slow reloads outside window never trip the breaker')
+    assert.equal(registrations, 7)
+    stop()
+  }
 })
 
 test('a group chat header mounts the approval bar in the top island and answers tool and computer approvals in place (#1623)', () => {

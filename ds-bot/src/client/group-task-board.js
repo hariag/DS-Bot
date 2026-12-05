@@ -4,12 +4,18 @@
 // reads them and lets the user add a note, which the host posts into the group as the
 // user's message that calls the task's owner.
 import { createElement as h, useEffect, useState } from 'react'
+import { failureLabelWithStatus } from './diagnostics.js'
 import { BotMark } from './mark.js'
 import { clockLabel } from './text.js'
 import { t } from './i18n.js'
 
-const OPEN = ['active', 'review', 'blocked']
-const STATUS_KEY = { active: 'In progress', review: 'Awaiting review', blocked: 'Blocked', done: 'Done', cancelled: 'Cancelled' }
+export const OPEN = ['active', 'review', 'blocked']
+const URGENCY = ['blocked', 'review', 'active']
+export const taskUrgency = status => (URGENCY.includes(status) ? URGENCY.indexOf(status) : URGENCY.length)
+export const STATUS_KEY = { active: 'In progress', review: 'Awaiting review', blocked: 'Blocked', done: 'Done', cancelled: 'Cancelled' }
+const blockedLine = blocked => blocked.cause === 'stopped' ? t('Stopped by the user')
+  : blocked.cause === 'restarted' ? t('Not updated after a restart')
+    : t('Its model call failed ({code})', { code: failureLabelWithStatus(blocked.code, blocked.status) })
 
 function TaskRow({ task, bot, room, actions }) {
   const [writing, setWriting] = useState(false)
@@ -48,6 +54,7 @@ function TaskRow({ task, bot, room, actions }) {
       h('span', { className: 'bt-task-time' }, clockLabel(task.startedAt))),
     h('div', { className: 'bt-task-goal' }, task.goal),
     open && task.progress ? h('div', { className: 'bt-task-progress' }, task.progress) : null,
+    task.status === 'blocked' && task.blocked ? h('div', { className: 'bt-task-reason' }, blockedLine(task.blocked)) : null,
     !open && task.result ? h('div', { className: 'bt-task-result' }, task.result) : null,
     !open && task.reason ? h('div', { className: 'bt-task-reason' }, task.reason) : null,
     lastNote ? h('div', { className: 'bt-task-note' }, t('Note: {text}', { text: lastNote.text })) : null,
@@ -77,7 +84,7 @@ export function GroupTaskBoard({ room, roster, actions }) {
   const row = task => h(TaskRow, { key: task.id, task, bot: roster.byId?.[task.botId], room, actions })
   return h('div', { className: 'bt-tasks' },
     h('div', { className: 'bt-tasks-head' },
-      h('div', { className: 'bt-section-title' }, t('Tasks')),
+      h('div', { className: 'bt-section-title' }, t('Task board')),
       open.length > 0 ? h('span', { className: 'bt-tasks-count' }, open.length) : null),
     h('div', { className: 'bt-task-list' },
       open.length === 0 ? h('div', { className: 'bt-muted bt-tasks-empty' }, t('No task is running in this group.')) : open.map(row)),

@@ -5,6 +5,7 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
+import { lazy, Suspense } from 'react'
 
 const PLUGIN = dirname(dirname(fileURLToPath(import.meta.url)))
 const { JSDOM } = createRequire(join(process.env.DSH_HARNESS ?? join(PLUGIN, '..', 'deepseek-harness'), 'package.json'))('jsdom')
@@ -37,6 +38,8 @@ function loadAdapterEnv(html = '<!doctype html><body></body>') {
   let stateVal = null
   const states = []
   const react = {
+    lazy,
+    Suspense,
     Fragment: Symbol('Fragment'),
     createContext: (init) => { const ctx = { value: init }; ctx.Provider = ({ value, children }) => { ctx.value = value; return children }; return ctx },
     useContext: ctx => ctx.value,

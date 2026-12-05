@@ -1223,8 +1223,12 @@ export function install(rt) {
   }
 
   const failClass = (error) => {
-    if (error?.permanent === true || (typeof error?.status === 'number' && error.status >= 400 && error.status < 500 && error.status !== 429)) return 'permanent'
+    if (error?.permanent === true) return 'permanent'
     if (error?.unknown === true || error?.stopped === true) return 'drop'
+    // An adapter's explicit permanent === false verdict overrides the generic 4xx
+    // status heuristic (e.g. a QQ 401 after refresh propagation delay or a 408).
+    if (error?.permanent === false) return 'retry'
+    if (typeof error?.status === 'number' && error.status >= 400 && error.status < 500 && error.status !== 429) return 'permanent'
     return 'retry'
   }
 
@@ -1758,9 +1762,22 @@ export function install(rt) {
     const releaseInboundSeen = () => {
       if (inboundKey !== '') seenInboundIds.delete(inboundKey)
     }
+    const isDurableImProofValid = (sid, requestId, userMessage = false) => {
+      if (typeof rt.isDurableProofStillValid === 'function') {
+        return rt.isDurableProofStillValid(sid, requestId, userMessage)
+      }
+      if (userMessage === true) return true
+      return typeof sid === 'string' && sid !== '' && rt.isSupersededPart?.(sid) !== true
+    }
     const confirmInboundAdmission = async (receipt, requestId) => {
       const sid = receipt?.sessionId
-      if (receipt?.durable === true || (sid !== undefined && await rt.confirmSessionFlushed?.(sid, requestId) === true)) {
+      let confirmed = receipt?.durable === true
+        && isDurableImProofValid(sid, requestId, receipt.userMessage === true)
+      if (!confirmed && sid !== undefined) {
+        const flushed = await rt.confirmSessionFlushed?.(sid, requestId) === true
+        confirmed = flushed && isDurableImProofValid(sid, requestId)
+      }
+      if (confirmed) {
         await persistInboundSeen()
         return true
       }
@@ -1865,7 +1882,10 @@ export function install(rt) {
         // Before letting a bare numeric message answer an open card, suppress redelivered
         // ordinary messages already admitted into DSH (even if `conn.seenInbound` was lost
         // across restart) so a redelivered "1" never answers a newly opened card (#2077).
-        if ((held !== undefined || privacyPending) && await checkPriorImAdmission({ allowTargetOnlyFallback: true })) return
+        if (held !== undefined || privacyPending) {
+          const ack = await checkPriorImAdmission({ allowTargetOnlyFallback: true })
+          if (ack !== undefined) return ack
+        }
         if (privacyPending) {
           await sendCardReply(conn, msg.chat, text('privacyApprovalRefused'))
           await persistInboundSeen()
@@ -2110,7 +2130,7 @@ export function install(rt) {
         if (bot === undefined) continue
         for (const request of list) {
           const cardKey = `s:${request.id}`
-          if (request.status !== 'pending') continue
+          if (request.status !== 'pending' || request.roomId !== undefined) continue
           const origin = originOf(chatOfBot(botId))
           if (origin === undefined || origin.conn.id !== conn.id) continue
           await sendCard(conn, cardKey, [{ chatKey: origin.chatKey, chat: origin.chat }], text('secretAsk', { bot: bot.name, name: request.name }))

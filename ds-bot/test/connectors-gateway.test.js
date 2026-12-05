@@ -307,3 +307,61 @@ test('gateway does not retry non-preconnect upstream errors or aborted requests'
   )
   assert.equal(abortedCalls, 1)
 })
+
+test('a refused upstream connection answers read-only tools/list with 502 JSON and no secret material', async (t) => {
+  const probe = createServer()
+  await new Promise(resolve => probe.listen(0, '127.0.0.1', resolve))
+  const port = probe.address().port
+  await new Promise(resolve => probe.close(resolve))
+  const logs = []
+  const gw = createGateway({
+    credential: () => ({ url: `http://127.0.0.1:${port}/mcp?key=private-key`, headers: { Authorization: 'Bearer private-token' } }),
+    readOnly: () => true,
+    onUnauthorized: async () => false,
+    log: (...args) => logs.push(args),
+  })
+  await gw.listen()
+  t.after(() => gw.close())
+  const response = await fetch(gw.urlFor('svc'), {
+    method: 'POST',
+    headers: { ...gw.headers(), 'content-type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 9, method: 'tools/list', params: {} }),
+    signal: AbortSignal.timeout(2000),
+  })
+  assert.equal(response.status, 502)
+  assert.match(response.headers.get('content-type') ?? '', /application\/json/)
+  assert.deepEqual(await response.json(), { error: 'connector upstream failed' })
+  assert.equal(JSON.stringify(logs).includes('private-key'), false)
+  assert.equal(JSON.stringify(logs).includes('private-token'), false)
+})
+
+for (const limited of [false, true]) {
+  test(`a broken upstream tools/list body answers 502 JSON${limited ? ' in read-only mode' : ''}`, async (t) => {
+    const upstream = createServer((req, res) => {
+      req.resume()
+      req.on('end', () => {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.write('{"jsonrpc":"2.0"')
+        setTimeout(() => res.destroy(), 10)
+      })
+    })
+    await new Promise(resolve => upstream.listen(0, '127.0.0.1', resolve))
+    t.after(() => upstream.close())
+    const gw = createGateway({
+      credential: () => ({ url: `http://127.0.0.1:${upstream.address().port}/mcp`, headers: {} }),
+      readOnly: () => limited,
+      onUnauthorized: async () => false,
+    })
+    await gw.listen()
+    t.after(() => gw.close())
+    const response = await fetch(gw.urlFor('svc'), {
+      method: 'POST',
+      headers: { ...gw.headers(), 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 10, method: 'tools/list', params: {} }),
+      signal: AbortSignal.timeout(2000),
+    })
+    assert.equal(response.status, 502)
+    assert.match(response.headers.get('content-type') ?? '', /application\/json/)
+    assert.deepEqual(await response.json(), { error: 'connector upstream failed' })
+  })
+}
