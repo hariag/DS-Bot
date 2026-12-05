@@ -1637,6 +1637,7 @@ export function install(rt) {
           await rt.load()
           if (rt.own(state.views, body.sessionId) !== undefined) {
             const card = state.views[body.sessionId]
+            if ((card.planePatrol || body.viewId !== undefined) && card.id !== body.viewId) return fail('This view is no longer open', 'bot/stale')
             if (rt.planePatrolViewCurrent?.(body.sessionId, card) !== false) rt.recordPlanePatrolAnswer?.(card, { canceled: true })
             rt.closeCard(body.sessionId, card, 'dismissed')
             delete state.views[body.sessionId]

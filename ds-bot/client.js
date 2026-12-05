@@ -51376,7 +51376,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live, cards, hel
     answerQuestion: (sessionId, questionId, answer) => after(call2("answer-question", { sessionId: partFor(sessionId), questionId, answer })),
     dismissQuestion: (sessionId) => after(call2("dismiss-question", { sessionId })),
     answerView: (sessionId, viewId, action, values) => after(call2("view-reply", { sessionId: partFor(sessionId), viewId, action, values })),
-    dismissView: (sessionId) => after(call2("dismiss-view", { sessionId: partFor(sessionId) })),
+    dismissView: (sessionId, viewId) => after(call2("dismiss-view", { sessionId: partFor(sessionId), viewId })),
     deleteBtw: (sessionId, cardId) => after(call2("btw-delete", { sessionId, cardId })),
     answerApproval: (id, choice) => after(call2("approval-answer", { id, choice })),
     computerSetEnabled: (enabled) => after(call2("computer-set-enabled", { enabled })),
@@ -62326,7 +62326,7 @@ function PendingView({ sessionId, view, actions, inline, bare: bare2 = false }) 
       onFail: () => clearJustAnswered("view", view.id)
     });
   };
-  const onDismiss = () => run2(() => actions.dismissView(sessionId));
+  const onDismiss = () => run2(() => actions.dismissView(sessionId, view.id));
   return (0, import_react28.createElement)(
     "div",
     { ref: boxRef, className: bare2 ? "bt-q-hold" : inline ? "bt-q-inline" : "bt-q-dock", onFocusCapture: hold, onPointerDownCapture: hold },

@@ -2078,6 +2078,8 @@ export function install(rt) {
       if (owner !== undefined && args.report_issue !== undefined) return 'Issue reports only work in your own chat.'
       if (!checked.interactive && args.await_reply === true) return 'This view has nothing to submit; call show_view with await_reply: false.'
       if (checked.interactive && args.await_reply === false) return 'This view has controls to submit, so it waits for the user\'s answer; call show_view without await_reply: false.'
+      const prevView = rt.own(state.views, id)
+      if (checked.interactive && prevView?.planePatrol && rt.planePatrolViewCurrent?.(id, prevView)) return 'There is already a Plane decisions form in the user’s Inbox. Leave it open and ask any separate question in your reply.'
       const issueDraft = args.report_issue === undefined ? undefined : rt.claimIssueDraft?.(id, args.report_issue, checked)
       if (args.report_issue !== undefined && issueDraft === undefined) return 'This draft changed or expired. Call prepare_ds_bot_issue again and use its exact arguments.'
       const awaitReply = args.await_reply ?? checked.interactive
@@ -2089,7 +2091,6 @@ export function install(rt) {
         return 'The view is on screen.'
       }
       const imOrigin = rt.captureImOrigin?.(owner === undefined ? id : rt.roomOf(owner.roomId)?.sessionId ?? owner.roomId)
-      const prevView = rt.own(state.views, id)
       if (prevView !== undefined && ((prevView.callSessionId ?? id) !== id || prevView.callId !== exec.callId)) {
         rt.closeCard(id, prevView, 'dismissed')
       }

@@ -87,6 +87,18 @@ function report(rt, exec, decisions) {
   return rt.reportPlaneUserDecisions(exec, { roomId, decisions })
 }
 
+function captureReplies(ctx, rt) {
+  const replies = []
+  const flushed = []
+  ctx.sessions = { flush: async session => flushed.push(session.id) }
+  rt.ensureCapabilities = async () => {}
+  rt.resolveAgent = async sessionId => ({
+    session: { id: sessionId },
+    followup: message => replies.push({ sessionId, message }),
+  })
+  return { replies, flushed }
+}
+
 test('reviewed Plane evidence produces one Chief Inbox card and repeated reports reuse it', async t => {
   const { rt, call, exec, room } = await patrolHost(t)
   const requested = decision()
@@ -223,14 +235,7 @@ test('only a recorded answer settles a Plane decision and the reply reaches the 
   rt.notePlaneReviewEvidence(exec, room, reviewedTask())
   assert.equal((await report(rt, exec, [asked])).status, 'published')
   const pending = rt.state.views[chiefSession]
-  const replies = []
-  const flushed = []
-  ctx.sessions = { flush: async session => flushed.push(session.id) }
-  rt.ensureCapabilities = async () => {}
-  rt.resolveAgent = async sessionId => ({
-    session: { id: sessionId },
-    followup: message => replies.push({ sessionId, message }),
-  })
+  const { replies, flushed } = captureReplies(ctx, rt)
 
   rt.recordPlanePatrolAnswer(pending, { fields: { answer_1: '  ' } })
   assert.deepEqual(room.planePatrolReceipts ?? [], [])
@@ -256,4 +261,61 @@ test('only a recorded answer settles a Plane decision and the reply reaches the 
   assert.equal((await report(rt, exec, [asked])).status, 'unchanged')
   assert.equal(replies.length, 1)
   assert.deepEqual(rt.inboxView().items, [])
+})
+
+test('a delayed dismiss without the current Plane Inbox card ID leaves the newer card open', async t => {
+  const { rt, call, exec, room } = await patrolHost(t)
+  const initial = reviewedTask()
+  rt.notePlaneReviewEvidence(exec, room, initial)
+  const previous = await report(rt, exec, [decision()])
+  assert.equal(previous.status, 'published')
+  const newer = reviewedTask()
+  newer.commentEvidence.comments[0].id = 'new-confirmation'
+  rt.notePlaneReviewEvidence(exec, room, newer)
+  const current = await report(rt, exec, [decision({ evidence_comment_id: 'new-confirmation' })])
+  assert.equal(current.status, 'published')
+  assert.notEqual(current.viewId, previous.viewId)
+
+  for (const request of [{ sessionId: chiefSession }, { sessionId: chiefSession, viewId: previous.viewId }]) {
+    await call('dismiss-view', request)
+    assert.deepEqual(rt.inboxView().items.map(item => item.ref), [current.viewId])
+    assert.deepEqual(room.planePatrolReceipts ?? [], [])
+  }
+  assert.equal((await call('dismiss-view', { sessionId: chiefSession, viewId: current.viewId })).ok, true)
+  assert.deepEqual(rt.inboxView().items, [])
+  assert.equal(room.planePatrolReceipts.length, 1)
+})
+
+test('answering one Plane decision keeps the unanswered decision visible and actionable in Chief Inbox', async t => {
+  const { ctx, rt, call, exec, room } = await patrolHost(t)
+  const other = reviewedTask()
+  other.id = 'rights-task'
+  other.identifier = 'REL-13'
+  other.commentEvidence.workItemId = other.id
+  rt.notePlaneReviewEvidence(exec, room, reviewedTask())
+  rt.notePlaneReviewEvidence(exec, room, other)
+  const requested = [decision(), decision({ task_id: other.id, action: 'Confirm the rollout permissions' })]
+  const initial = await report(rt, exec, requested)
+  assert.equal(initial.status, 'published')
+  const { replies } = captureReplies(ctx, rt)
+
+  const submit = (viewId, answer, field = 'answer_1') => call('view-reply', {
+    sessionId: chiefSession, viewId, action: 'plane_decisions', values: { fields: { [field]: answer } },
+  })
+  assert.equal((await submit(initial.viewId, 'The package hash is approved.')).ok, true)
+  assert.equal(room.planePatrolReceipts.length, 1)
+  const live = await call('state')
+  assert.equal(live.ok, true)
+  const remaining = rt.state.views[chiefSession]
+  assert.ok(remaining, 'an unanswered decision stays in the Inbox')
+  assert.notEqual(remaining.id, initial.viewId)
+  assert.deepEqual(live.value.inbox.items.map(item => [item.ref, item.botId, item.sessionId]), [[remaining.id, 'chief', chiefSession]])
+  const form = remaining.view.children.find(node => node.type === 'form')
+  assert.deepEqual(form.fields.map(field => field.label), ['REL-13'])
+  assert.equal((await submit(initial.viewId, 'A stale reply')).ok, false)
+  assert.equal((await submit(remaining.id, 'The rollout permissions are confirmed.', form.fields[0].id)).ok, true)
+  assert.equal(room.planePatrolReceipts.length, 2)
+  assert.deepEqual(replies.map(reply => reply.sessionId), [chiefSession, chiefSession])
+  assert.deepEqual(rt.inboxView().items, [])
+  assert.equal((await report(rt, exec, requested)).status, 'unchanged')
 })

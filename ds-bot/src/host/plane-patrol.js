@@ -48,6 +48,10 @@ export function installPlanePatrol(rt) {
     level: 'info', where: 'plane-patrol', sessionId,
     text: `Plane patrol room=${room.id} decision-report=${status}${counts ? ' ' + counts : ''}`,
   })
+  const makeCard = (room, scope, mainId, decisions) => ({
+    ...decisionView(room, decisions, chineseRolePrompt(rt.botOf(mainId)?.instructions)), id: randomUUID(), askedAt: Date.now(),
+    planePatrol: { roomId: room.id, scope, mainId, decisions },
+  })
 
   rt.notePlaneReviewEvidence = (exec, room, task) => {
     const id = exec?.agent?.id
@@ -83,8 +87,19 @@ export function installPlanePatrol(rt) {
     if (!room || scopeOf(room.id) !== report.scope) return
     const answered = report.decisions.filter((_record, index) => values?.canceled === true || text(values?.fields?.[`answer_${index + 1}`], 1))
     if (answered.length === 0) return
-    room.planePatrolReceipts = [...new Set([...(room.planePatrolReceipts ?? []), ...answered.map(record => record.key)])].slice(-128)
-    reportLog(rt.chatOf(report.mainId), room, 'answered', `view=${view.id} items=${answered.length}`)
+    const answeredKeys = new Set(answered.map(record => record.key))
+    room.planePatrolReceipts = [...new Set([...(room.planePatrolReceipts ?? []), ...answeredKeys])].slice(-128)
+    const target = rt.chatOf(report.mainId)
+    const current = rt.state.views[target]
+    if (values?.canceled !== true && rt.planePatrolViewCurrent(target, view)
+      && (!current || (current.planePatrol?.roomId === room.id && current.planePatrol.scope === report.scope))) {
+      const records = current?.planePatrol.decisions ?? report.decisions
+      const remaining = records.filter(record => !answeredKeys.has(record.key))
+      if (remaining.length > 0 && (!current || remaining.length !== records.length)) {
+        rt.state.views[target] = makeCard(room, report.scope, report.mainId, remaining)
+      } else if (current && remaining.length === 0) delete rt.state.views[target]
+    }
+    reportLog(target, room, 'answered', `view=${view.id} items=${answered.length}`)
   }
 
   rt.reportPlaneUserDecisions = async (exec, args) => {
@@ -150,8 +165,7 @@ export function installPlanePatrol(rt) {
       reportLog(sessionId, room, 'already-in-inbox', `view=${existing.id} items=${pending.length}`)
       return { status: 'unchanged', viewId: existing.id, checked: checked.length }
     }
-    const card = { ...decisionView(room, pending, chineseRolePrompt(rt.botOf(mainId)?.instructions)), id: randomUUID(), askedAt: Date.now(),
-      planePatrol: { roomId: room.id, scope, mainId, decisions: pending } }
+    const card = makeCard(room, scope, mainId, pending)
     rt.state.views[target] = card
     try { await rt.save({ required: true }) } catch (error) {
       if (rt.state.views[target] === card) {
