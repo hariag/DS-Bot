@@ -11,6 +11,21 @@ const digest = value => createHash('sha256').update(JSON.stringify(value)).diges
 const text = (value, limit) => typeof value === 'string' ? value.trim().slice(0, limit) : ''
 const clocks = value => [...String(value ?? '').matchAll(/(?<![\d:])([01]?\d|2[0-3]):([0-5]\d)(?::([0-5]\d))?(?![\d:])/g)]
   .map(([, hours, minutes, seconds]) => `${hours.padStart(2, '0')}:${minutes}${seconds && seconds !== '00' ? ':' + seconds : ''}`)
+const replyLimit = /\b(?:reply|respond|confirm|approve|answer|decide)\s+(?:by|before|no later than)\b|\b(?:reply|response|decision|approval)\s+(?:deadline|due)\b|(?:答复|回复|反馈|确认|拍板|决定)(?:的)?(?:期限|时限|截止)|(?:最迟|截至|截止|请于|须于)[^。！？\n]{0,30}前[^。！？\n]{0,12}(?:答复|回复|确认|反馈|拍板)/iu
+
+function explicitDeadline(value, source) {
+  const deadline = text(value, 80)
+  if (!deadline) return ''
+  const times = clocks(deadline)
+  const documented = String(source ?? '').split(/[。！？\n;；]+|[.!?](?=\s|$)/u).some(line => {
+    const marker = replyLimit.exec(line)
+    if (!marker) return false
+    const after = line.slice(marker.index + marker[0].length, marker.index + marker[0].length + 48).split(/[,，]/u)[0]
+    const clause = marker[0] + after
+    return times.length ? times.length === 1 && clocks(clause)[0] === times[0] : clause.includes(deadline)
+  })
+  return documented ? deadline : ''
+}
 
 function refuse(message) {
   throw Object.assign(new Error(message), { code: 'bot/refused' })
@@ -21,7 +36,7 @@ function decisionView(room, decisions, zh) {
   const descriptions = decisions.map(decision => ({ type: 'text', text: [
     `${decision.identifier} — ${decision.action}`,
     decision.reason,
-    ...(decision.deadline ? [`${zh ? '答复时间' : 'Reply by'}  ${decision.deadline}`] : []),
+    ...(decision.deadline && decision.deadlineVerified === true ? [`${zh ? '答复截止' : 'Reply by'}  ${decision.deadline}`] : []),
     ...(decision.condition ? [`${zh ? '执行前提' : 'Before execution'}  ${decision.condition}`] : []),
   ].join('\n') }))
   const links = decisions.filter(record => /^https?:\/\/[^\s]+$/i.test(record.url ?? ''))
@@ -54,8 +69,9 @@ export function installPlanePatrol(rt) {
     level: 'info', where: 'plane-patrol', sessionId,
     text: `Plane patrol room=${room.id} decision-report=${status}${counts ? ' ' + counts : ''}`,
   })
+  const languageOf = (mainId, decisions) => chineseRolePrompt(rt.botOf(mainId)?.instructions) || decisions.some(item => /\p{Script=Han}/u.test(item.action))
   const makeCard = (room, scope, mainId, decisions) => ({
-    ...decisionView(room, decisions, chineseRolePrompt(rt.botOf(mainId)?.instructions) || decisions.some(item => /\p{Script=Han}/u.test(item.action))),
+    ...decisionView(room, decisions, languageOf(mainId, decisions)),
     id: randomUUID(), askedAt: Date.now(),
     planePatrol: { version: 1, roomId: room.id, scope, mainId, decisions },
   })
@@ -82,9 +98,10 @@ export function installPlanePatrol(rt) {
         || (left.due ?? '9999').localeCompare(right.due ?? '9999'))
       .slice(0, maxPatrolCards)
       .map(({ id, identifier }) => ({ id, identifier }))
-    coverages.set(sessionId, { roomId, scope, exchangeId, items, outside: Math.max(0, snapshot.open - items.length) })
+    coverages.set(sessionId, { roomId, scope, exchangeId, items, inventory: snapshot.inventory, outside: Math.max(0, snapshot.open - items.length) })
   }
 
+  rt.planePatrolInventory = (exec, roomId) => activeCoverage(exec, roomId)?.inventory
   rt.planePatrolCachedEvidence = (exec, roomId, taskId) => {
     if (activeCoverage(exec, roomId)) return readEvidence(exec, roomId, taskId)
   }
@@ -119,6 +136,13 @@ export function installPlanePatrol(rt) {
     const room = rt.roomOf(report.roomId)
     return Boolean(report.version === 1 && room && scopeOf(room.id) === report.scope
       && mainOf(room, report.mainId) === report.mainId && rt.chatOf(report.mainId) === sessionId)
+  }
+
+  rt.planePatrolDisplayCard = card => {
+    const report = card?.planePatrol
+    if (!report?.decisions?.some(item => item.deadline && item.deadlineVerified !== true)) return
+    const room = rt.roomOf(report.roomId)
+    if (room) return decisionView(room, report.decisions, languageOf(report.mainId, report.decisions))
   }
 
   rt.recordPlanePatrolAnswer = (view, values) => {
@@ -187,8 +211,9 @@ export function installPlanePatrol(rt) {
         reportLog(sessionId, room, 'evidence-rejected', `details=${checked.length}`)
         refuse('Read this open Plane card and its latest comments in this turn. Copy the exact task revision and any cited comment ID.')
       }
+      const timingSource = comment?.text ?? task.description
       if (coverage) {
-        const sourceTimes = new Set(clocks(comment?.text ?? task.description))
+        const sourceTimes = new Set(clocks(timingSource))
         const unsupported = [...new Set([decision.action, decision.deadline, decision.condition].flatMap(clocks))]
           .filter(clock => !sourceTimes.has(clock))
         if (unsupported.length > 0) {
@@ -197,9 +222,11 @@ export function installPlanePatrol(rt) {
             instruction: 'Exact clock times in action, deadline and condition must be present in the cited Plane comment, or in the original card description when no comment is cited. Correct or omit unsupported times, then submit the full report again.' }
         }
       }
+      const deadline = explicitDeadline(decision.deadline, timingSource)
+      if (decision.deadline && !deadline) reportLog(sessionId, room, 'reply-deadline-omitted', `task=${task.identifier ?? task.id}`)
       const key = digest([scope, task.id, comment?.id ?? task.revision, comment?.updatedAt ?? comment?.createdAt])
       if (!receipts.has(key)) decisions.push({ key, id: task.id, identifier: task.identifier ?? task.id, url: task.url,
-        action, reason, deadline: text(decision.deadline, 80), condition: text(decision.condition, 150) })
+        action, reason, deadline, deadlineVerified: Boolean(deadline), condition: text(decision.condition, 150) })
     }
     if (decisions.length === 0) {
       reportLog(sessionId, room, 'already-answered', `details=${checked.length}`)

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
 import { test } from 'node:test'
@@ -13,10 +14,11 @@ const taskId = 'stage-task'
 const commentId = 'confirmation'
 const scopeKey = 'fixture-plane/fixture-workspace/release-project'
 
-async function patrolHost(t) {
+async function patrolHost(t, views = {}) {
   const state = {
     version: 1,
     mainBotIds: ['chief'],
+    views,
     bots: {
       chief: {
         id: 'chief', sessionId: chiefSession, name: 'Chief', role: 'Lead', instructions: '', createdAt: 1,
@@ -295,6 +297,81 @@ test('a scheduled Plane decision only uses clock times in its cited evidence', a
   assert.deepEqual(invalid.unsupported, ['12:00', '22:00'])
   assert.deepEqual(rt.inboxView().items, [])
   assert.equal((await report(rt, exec, [decision({ action: 'Approve a window after 09:00' })])).status, 'published')
+})
+
+for (const [name, evidence, verified] of [
+  ['a soak execution gate is not a reply deadline', 'May we stage? Keep the soak running until 08:00 before execution.', false],
+  ['a separate reply cutoff does not turn the soak gate into a deadline', 'May we stage? Reply by 07:00. Keep the soak running until 08:00 before execution.', false],
+  ['an explicit reply cutoff is preserved', 'May we stage? Reply by 08:00. Keep the soak running until 08:00 before execution.', true],
+]) {
+  test(`scheduled Plane review: ${name}`, async t => {
+    const { rt, call, exec, room } = await patrolHost(t)
+    const task = reviewedTask()
+    task.commentEvidence.comments[0].text = evidence
+    const exchangeId = 'scheduled-reply-deadline'
+    rt.beginPlanePatrolCoverage(adminSession, roomId, exchangeId, { open: 1, items: [
+      { id: task.id, identifier: task.identifier, state: 'started', priority: 'high', due: null },
+    ] })
+    rt.live.get(adminSession).info = { exchangeId }
+    rt.notePlaneReviewEvidence(exec, room, task)
+
+    const requested = decision({ deadline: '08:00', condition: 'Execute only after the soak ends at 08:00.' })
+    const published = await report(rt, exec, [requested])
+    assert.equal(published.status, 'published')
+    assert.equal(rt.state.views[chiefSession].planePatrol.decisions[0].deadline ?? '', verified ? '08:00' : '')
+    const live = await call('state')
+    assert.equal(live.ok, true)
+    assert.deepEqual(live.value.inbox.items.map(item => item.ref), [published.viewId])
+    const description = live.value.views[chiefSession].view.children.find(child => child.type === 'text').text
+    assert.ok(description.includes(requested.action))
+    assert.ok(description.includes(`Before execution  ${requested.condition}`))
+    if (verified) assert.match(description, /Reply by\s+08:00/)
+    else assert.doesNotMatch(description, /Reply by/)
+  })
+}
+
+test('a persisted Plane patrol v1 card hides an unverified deadline and keeps its original reply action', async t => {
+  const task = reviewedTask()
+  const { action, reason, condition } = decision({ condition: 'Execute only after the soak ends at 08:00.' })
+  const deadline = '08:00'
+  const viewId = 'existing-plane-patrol-view'
+  const actionId = 'plane_decisions'
+  const form = { type: 'form', id: actionId, submitLabel: 'Send to Main Bot', fields: [
+    { id: 'answer_1', label: task.identifier, placeholder: 'Your decision or next step' },
+  ] }
+  const scope = createHash('sha256').update(JSON.stringify(scopeKey)).digest('hex')
+  const record = { key: 'existing-plane-decision', id: task.id, identifier: task.identifier, url: task.url, action, reason, deadline, condition }
+  const original = { id: viewId, askedAt: Date.now(), title: 'Release team · Decisions for you',
+    view: { type: 'stack', children: [
+      { type: 'text', text: `${task.identifier} — ${action}\n${reason}\nReply by  ${deadline}\nBefore execution  ${condition}` },
+      { type: 'sources', items: [{ label: task.identifier, url: task.url }] },
+      form,
+    ] },
+    planePatrol: { version: 1, roomId, scope, mainId: 'chief', decisions: [record] },
+  }
+  const { ctx, rt, call, room } = await patrolHost(t, { [chiefSession]: original })
+  const { replies } = captureReplies(ctx, rt)
+  assert.match(rt.state.views[chiefSession].view.children[0].text, /Reply by\s+08:00/)
+
+  const live = await call('state')
+  assert.equal(live.ok, true)
+  assert.deepEqual(live.value.inbox.items.map(item => item.ref), [viewId])
+  const display = live.value.views[chiefSession]
+  assert.equal(display.id, viewId)
+  const description = display.view.children.find(child => child.type === 'text').text
+  assert.ok(description.includes(`Before execution  ${condition}`))
+  assert.doesNotMatch(description, /Reply by/)
+  const replyForm = display.view.children.find(child => child.type === 'form')
+  assert.equal(replyForm.id, actionId)
+  assert.deepEqual(replyForm.fields.map(field => field.id), ['answer_1'])
+
+  const reply = await call('view-reply', { sessionId: chiefSession, viewId, action: actionId,
+    values: { fields: { answer_1: 'Proceed once the soak completes.' } },
+  })
+  assert.equal(reply.ok, true, JSON.stringify(reply.error))
+  assert.deepEqual(replies.map(entry => entry.sessionId), [chiefSession])
+  assert.deepEqual(room.planePatrolReceipts, [record.key])
+  assert.deepEqual(rt.inboxView().items, [])
 })
 
 test('scheduled Plane coverage stays with the admitted group session and exchange', async t => {

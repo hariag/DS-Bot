@@ -265,7 +265,7 @@ test('Plane board summary loads 79 items without fetching relations or release m
   const actor = { id: 'qa-bot' }
   const session = { agent: { id: 'qa-session' } }
   const tool = {
-    roomOf: id => id === scope.id ? { id, members: [actor.id] } : undefined,
+    roomOf: id => id === scope.id ? { id, members: [actor.id], sessions: { [actor.id]: session.agent.id } } : undefined,
     botOf: id => id === actor.id ? actor : undefined,
     selfOf: id => id === session.agent.id ? actor.id : undefined,
     groupOwners: new Map([[session.agent.id, { roomId: scope.id }]]),
@@ -299,6 +299,40 @@ test('Plane board summary loads 79 items without fetching relations or release m
   assert.deepEqual(target.requests.map(({ method, kind, id }) => [method, kind, id]).sort(), [
     ['GET', 'states', undefined], ['GET', 'work-items', undefined],
   ])
+  assert.deepEqual(Object.keys(review), ['projectId', 'open', 'items'])
+  assert.equal(review.inventory.projectItemIds.size, 79)
+  assert.equal(review.inventory.states.size, 4)
+
+  tool.planePatrolInventory = (exec, roomId) => {
+    assert.equal(exec, session)
+    assert.equal(roomId, scope.id)
+    return review.inventory
+  }
+  const showComments = (taskId = task.id) => tool.planeBoardTool(session, { action: 'show', taskId, includeComments: true })
+  target.requests.length = 0
+  const { commentEvidence, ...scheduledDetail } = await showComments()
+  assert.deepEqual(scheduledDetail, taskDetail)
+  assert.deepEqual(commentEvidence.comments, [])
+  assert.deepEqual(target.requests.map(({ method, id, child }) => [method, id, child]), [
+    ['GET', task.id, undefined], ['GET', task.id, 'dependencies'], ['GET', task.id, 'comments'],
+  ])
+
+  target.requests.length = 0
+  await assert.rejects(showComments('foreign'), { code: 'bot/not-found' })
+  assert.deepEqual(target.requests, [])
+
+  delete tool.planePatrolInventory
+  target.requests.length = 0
+  await showComments()
+  assert.deepEqual(target.requests.filter(({ id }) => id === undefined).map(({ method, kind }) => [method, kind]).sort(), [
+    ['GET', 'states'], ['GET', 'work-items'],
+  ])
+
+  tool.planePatrolInventory = () => review.inventory
+  await target.direct('PATCH', `/work-items/${task.id}/`, { project_id: projectId, project: 'other-project' })
+  target.requests.length = 0
+  await assert.rejects(showComments(), { code: 'scope-mismatch' })
+  assert.deepEqual(target.requests.map(({ method, id, child }) => [method, id, child]), [['GET', task.id, undefined]])
 })
 
 test('Plane board show adds scoped plain-text comments only after an explicit read', async t => {

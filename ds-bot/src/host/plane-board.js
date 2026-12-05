@@ -259,17 +259,28 @@ export function install(rt, { createClient = createPlaneBoardClient } = {}) {
     return { project, tasks, releases, states: publicStates }
   }
 
-  async function detail(binding, { type, id }, signal, assertCommentScope) {
+  async function detail(binding, { type, id }, signal, { assertCommentScope, inventory } = {}) {
     if (!recordId(id) || !['tasks', 'releases', 'cycles'].includes(type)) throw boardError('Choose a valid Plane record.')
     const api = clients(binding)
     const project = publicProject(binding)
     const options = { signal }
     if (type === 'tasks') {
-      const [items, states, item] = await Promise.all([api.listWorkItems(undefined, options), api.listStates(options), api.getWorkItem(id, options)])
-      const projectItemIds = new Set(items.map(record => record.id))
-      if (!projectItemIds.has(id)) throw boardError('This work item is unavailable in the bound Plane project.', 'bot/not-found')
+      const scoped = inventory?.projectItemIds instanceof Set && inventory.states instanceof Map ? inventory : undefined
+      const unavailable = () => boardError('This work item is unavailable in the bound Plane project.', 'bot/not-found')
+      if (scoped !== undefined && !scoped.projectItemIds.has(id)) throw unavailable()
+      const [projectItemIds, stateById, item] = await Promise.all([
+        scoped?.projectItemIds ?? api.listWorkItems(undefined, options).then(items => new Set(items.map(record => record.id))),
+        scoped?.states ?? api.listStates(options).then(states => new Map(states.map(state => [state.id, state]))),
+        api.getWorkItem(id, options),
+      ])
+      if (!projectItemIds.has(id)) throw unavailable()
+      if (scoped !== undefined && (item?.id !== id
+        || [item.project_id, item.project].some(owner => owner != null && (typeof owner === 'string' ? owner : owner.id) !== binding.id))) {
+        throw new PlaneBoardError('scope-mismatch', 'Plane returned a work item outside the bound project.')
+      }
+      assertCommentScope?.()
       const dependencies = await dependenciesOf(api, id, { ...options, projectItemIds })
-      const task = taskView(item, new Map(states.map(state => [state.id, state])), project, dependencies)
+      const task = taskView(item, stateById, project, dependencies)
       if (assertCommentScope === undefined) return task
       assertCommentScope()
       const { comments, olderOmitted } = await api.listWorkItemComments(id, { signal, assertScope: assertCommentScope })
@@ -525,9 +536,10 @@ export function install(rt, { createClient = createPlaneBoardClient } = {}) {
     const current = requireBinding(scope, binding.id, keyOf(binding))
     if (connectionKeyOf(current) !== connectionKeyOf(binding)) throw boardError('This group’s Plane connection changed.', 'bot/refused')
     const knownGroups = new Set(['backlog', 'unstarted', 'started', 'in_review', 'completed', 'cancelled'])
-    const groups = new Map(states.map(({ id, group }) => [id, knownGroups.has(group) ? group : 'unknown']))
+    const stateById = new Map(states.map(state => [state.id, state]))
     const open = items.flatMap(item => {
-      const state = groups.get(stateId(item)) ?? 'unknown'
+      const group = stateById.get(stateId(item))?.group
+      const state = knownGroups.has(group) ? group : 'unknown'
       if (state === 'completed' || state === 'cancelled') return []
       const identifier = item.identifier ?? (recordId(binding.identifier) && Number.isSafeInteger(item.sequence_id) ? `${binding.identifier}-${item.sequence_id}` : undefined)
       return [{
@@ -538,7 +550,9 @@ export function install(rt, { createClient = createPlaneBoardClient } = {}) {
         due: readDate(item.target_date),
       }]
     })
-    return { projectId: binding.id, open: open.length, items: open.slice(0, 40) }
+    return Object.defineProperty({ projectId: binding.id, open: open.length, items: open.slice(0, 40) }, 'inventory', {
+      value: { projectItemIds: new Set(items.map(item => item.id)), states: stateById },
+    })
   }
 
   rt.planeBoardTool = async (exec, args) => {
@@ -578,7 +592,9 @@ export function install(rt, { createClient = createPlaneBoardClient } = {}) {
       if (result?.id !== selection.id || evidence?.source !== 'plane' || evidence.projectId !== binding.id
         || evidence.workItemId !== selection.id || typeof result.revision !== 'string'
         || evidence.workItemRevision !== result.revision || !Array.isArray(evidence.comments)) {
-        result = await detail(binding, selection, undefined, assertCommentScope)
+        const inventory = rt.planePatrolInventory?.(exec, roomId)
+        assertCommentScope()
+        result = await detail(binding, selection, undefined, { assertCommentScope, inventory })
         rt.notePlaneReviewEvidence?.(exec, assertCommentScope(), result)
       }
       assertCommentScope()

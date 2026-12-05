@@ -589,7 +589,8 @@ export function install(rt) {
       const imWithheld = rt.questionImWithheld?.(sessionId, card)
       return imWithheld === undefined ? undefined : { imWithheld }
     }),
-    views: publicCards(Object.fromEntries(Object.entries(state.views).filter(([id, card]) => rt.planePatrolViewCurrent?.(id, card) !== false))),
+    views: publicCards(Object.fromEntries(Object.entries(state.views).filter(([id, card]) => rt.planePatrolViewCurrent?.(id, card) !== false)),
+      (_id, card) => rt.planePatrolDisplayCard?.(card)),
     closedCards: state.closedCards ?? {},
     // Aside answers of each Bot's current part, newest first. Not part of the
     // model-visible history; earlier parts send their cards on their own pages.
@@ -2932,12 +2933,13 @@ export function install(rt) {
     const pending = rt.own(state.views, sessionId)
     if (pending === undefined || pending.id !== viewId) throw Object.assign(new Error('This view is no longer open'), { code: 'bot/stale' })
     if (rt.planePatrolViewCurrent?.(sessionId, pending) === false) throw Object.assign(new Error('This Plane review no longer matches the group or Main Bot'), { code: 'bot/stale' })
-    const checked = validateViewAnswer(pending.view, action, values)
+    const displayed = { ...pending, ...rt.planePatrolDisplayCard?.(pending) }
+    const checked = validateViewAnswer(displayed.view, action, values)
     if (checked.error !== undefined) throw Object.assign(new Error(checked.error), { code: 'bot/invalid' })
     if (pending.planePatrol && checked.canceled !== true && !Object.values(checked.fields ?? {}).some(value => value.trim() !== '')) {
       throw Object.assign(new Error('Enter a decision or next step for at least one work item'), { code: 'bot/invalid' })
     }
-    const reply = viewReply(pending, action, values)
+    const reply = viewReply(displayed, action, values)
     if (reply === undefined) throw Object.assign(new Error('Nothing to send'), { code: 'bot/invalid' })
     const coordinationSource = userQuestionReplySource({ sessionId, kind: 'view', cardId: viewId, callId: pending.callId })
     // Claim the view before queueing so a second answer is refused.
