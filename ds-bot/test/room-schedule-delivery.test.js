@@ -271,21 +271,19 @@ test('a busy native Plane checkpoint does not adopt a rebound project', async t 
   assert.deepEqual(timers, [])
 })
 
-test('the pinned native loop processes the ordinary message behind a busy Plane reminder', async t => {
+async function nativePlaneDriver(t, beforeReply = () => {}) {
   const ctx = new Context()
   t.after(() => ctx.fiber.dispose())
   await mountAgentLoopTestDependencies(ctx)
   const errors = []
   ctx.on('agent/error', info => errors.push(info.error?.stack))
-  const started = Promise.withResolvers()
-  const release = Promise.withResolvers()
   let turns = 0
   class Model extends LlmAdapter {
     async resolveModel(provider, id) {
       return { provider, id, name:id, inputModalities:['text'], context:{ contextWindow:100_000 } }
     }
     async *stream() {
-      if (++turns === 1) { started.resolve(); await release.promise }
+      await beforeReply(++turns)
       yield { type:'block-start', index:0, blockType:'text' }
       yield { type:'text-delta', index:0, text:'Reviewed.' }
       yield { type:'block-end', index:0, block:{ type:'text', text:'Reviewed.' } }
@@ -298,16 +296,28 @@ test('the pinned native loop processes the ordinary message behind a busy Plane 
   const f = fixture(undefined, { nativeContext:ctx, nativeAgent:agent })
   t.after(() => f.dispose())
   bindPlane(f)
-  f.rt.roomBusyForPatrol = () => agent.status === 'running'
-  const user = text => createUserMessage({ source:{ kind:'user' }, content:[{ type:'text', text }] })
+  f.rt.roomBusyForPatrol = (_room, ignoredMessage, opening) =>
+    (agent.status === 'running' && opening !== agent.id)
+    || agent.inbox.nextTurn.some(message => message.id !== ignoredMessage)
+  return { ctx, agent, f, errors, turnCount:() => turns }
+}
+
+const user = text => createUserMessage({ source:{ kind:'user' }, content:[{ type:'text', text }] })
+const scheduledMessage = () => createUserMessage({ source:{ kind:'schedule' }, content:single(entry()).content })
+
+test('the pinned native loop processes the ordinary message behind a busy Plane reminder', async t => {
+  const started = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  const { ctx, agent, f, errors, turnCount } = await nativePlaneDriver(t, async turn => {
+    if (turn === 1) { started.resolve(); await release.promise }
+  })
   const first = user('Initial work')
   const later = user('Later work')
-  const scheduled = createUserMessage({ source:{ kind:'schedule' }, content:single(entry()).content })
   agent.followup(first)
   try {
     await started.promise
     const proxy = await f.target('root')
-    proxy.followup(scheduled)
+    proxy.followup(scheduledMessage())
     agent.followup(later)
     assert.equal(await ctx.sessions.flush(agent.session), true)
     assert.deepEqual(agent.inbox.nextTurn.map(message => message.id), [later.id])
@@ -315,10 +325,64 @@ test('the pinned native loop processes the ordinary message behind a busy Plane 
   await agent.whenIdle()
   const events = agent.session.snapshotEvents()
   const messages = events.filter(event => event.type === 'user/message')
-  assert.equal(turns, 2, errors.join('\n'))
+  assert.equal(turnCount(), 2, errors.join('\n'))
   assert.deepEqual(messages.filter(event => event.data.source?.kind === 'user').map(event => event.data.id), [first.id, later.id])
   assert.equal(agent.inbox.nextTurn.length, 0)
   assert.equal(f.state.savedRoom.scheduledPlaneReview.phase, 'pending')
+})
+
+test('a quiet no-goal Plane board read never occupies the native root turn', async t => {
+  const { ctx, agent, f, errors, turnCount } = await nativePlaneDriver(t)
+  const reading = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  f.state.result = 'no-goal'
+  f.rt.planeRoomReviewSnapshot = async () => {
+    reading.resolve()
+    await release.promise
+    return { projectId:'project', open:0, items:[] }
+  }
+  const proxy = await f.target('root')
+  const timers = await captureTimers(async () => {
+    proxy.followup(scheduledMessage())
+    assert.equal(await ctx.sessions.flush(agent.session), true)
+  })
+  assert.equal(timers.length, 1)
+  assert.equal(timers[0].delay, 15_000)
+  assert.equal(agent.status, 'idle')
+  assert.equal(agent.inbox.nextTurn.length, 0)
+  assert.deepEqual(f.warnings.map(value => value.slice(1)), [[Date.parse(at), 'pending', 'board-only']])
+
+  const later = user('Ordinary user work during the board read')
+  timers[0].callback()
+  try {
+    await reading.promise
+    agent.followup(later)
+    await agent.whenIdle()
+    assert.equal(turnCount(), 1, errors.join('\n'))
+    assert.equal(agent.inbox.nextTurn.length, 0)
+    assert.deepEqual(f.delivered, [])
+    const events = agent.session.snapshotEvents()
+    assert.deepEqual(events.filter(event => event.type === 'user/message').map(event => event.data.id), [later.id])
+  } finally { release.resolve() }
+  await settle()
+  assert.equal(f.delivered.length, 1)
+  assert.equal(f.delivered[0].sessionId, 'pm-in-room')
+})
+
+test('an idle goal-backed Plane reminder still uses the verified native root relay', async t => {
+  const f = fixture()
+  t.after(() => f.dispose())
+  bindPlane(f)
+  f.room.goal = { id:'active-goal' }
+  const relay = { id:'trusted-relay', source:{ kind:'ds-bot' } }
+  f.state.result = { outcome:'admitted', message:relay }
+  const proxy = await f.target('root')
+  const message = single(entry())
+  proxy.followup(message)
+  assert.deepEqual(f.native, [message])
+  assert.equal(await f.flush(), undefined)
+  assert.deepEqual((await f.step([message])).messages, [relay, context])
+  assert.deepEqual(f.delivered, [])
 })
 
 test('restart resumes only the board check after a durable no-goal claim and never replays a possible admission', async t => {

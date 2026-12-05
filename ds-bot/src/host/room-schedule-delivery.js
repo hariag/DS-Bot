@@ -117,8 +117,8 @@ export function installRoomScheduleDelivery(rt) {
   }
 
   // The native scheduler flushes this exact Session before committing its
-  // reminder receipt. Keep an occupied managed reminder out of its Agent
-  // queue, but require the deferred occurrence to be saved at that checkpoint.
+  // reminder receipt. Keep a deferred or board-only Plane reminder out of the
+  // group root queue, and save the occurrence at that checkpoint.
   rt.ctx.on('session/flush', session => {
     const pending = nativeCheckpoints.get(session)
     if (!pending) return
@@ -165,9 +165,14 @@ export function installRoomScheduleDelivery(rt) {
           const room = rt.roomOf(binding.roomId)
           if (room) supersedeRetry(room.id, Date.parse(entry.occurrence_at))
           const occupied = ordinary || busy(room, message.id)
-          if (occupied && room && planeLinkedFor(room) && rt.readOnly?.() === undefined) {
-            deferNativePlaneReview(target.session, room, binding, entry, ordinary ? 'competing-traffic' : 'room-busy')
-          } else if (occupied) retryScheduledReview(room, binding, JSON.stringify([entry.schedule_id, entry.occurrence_at]))
+          if (room && planeLinkedFor(room) && rt.readOnly?.() === undefined && (occupied || !room.goal)) {
+            // A board-only pre-step would open an empty root turn and could
+            // leave later ordinary input parked while its Plane read waits.
+            const reason = ordinary ? 'competing-traffic' : occupied ? 'room-busy' : 'board-only'
+            deferNativePlaneReview(target.session, room, binding, entry, reason)
+            return false
+          }
+          if (occupied) retryScheduledReview(room, binding, JSON.stringify([entry.schedule_id, entry.occurrence_at]))
           return !occupied
         }) : message
         skipped = !remaining
