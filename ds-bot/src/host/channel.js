@@ -589,7 +589,8 @@ export function install(rt) {
       const imWithheld = rt.questionImWithheld?.(sessionId, card)
       return imWithheld === undefined ? undefined : { imWithheld }
     }),
-    views: publicCards(state.views),
+    views: publicCards(Object.fromEntries(Object.entries(state.views).filter(([id, card]) => rt.planePatrolViewCurrent?.(id, card) !== false)),
+      (_id, card) => rt.planePatrolDisplayCard?.(card)),
     closedCards: state.closedCards ?? {},
     // Aside answers of each Bot's current part, newest first. Not part of the
     // model-visible history; earlier parts send their cards on their own pages.
@@ -1637,6 +1638,8 @@ export function install(rt) {
           await rt.load()
           if (rt.own(state.views, body.sessionId) !== undefined) {
             const card = state.views[body.sessionId]
+            if ((card.planePatrol || body.viewId !== undefined) && card.id !== body.viewId) return fail('This view is no longer open', 'bot/stale')
+            if (rt.planePatrolViewCurrent?.(body.sessionId, card) !== false) rt.recordPlanePatrolAnswer?.(card, { canceled: true })
             rt.closeCard(body.sessionId, card, 'dismissed')
             delete state.views[body.sessionId]
             resolveUserQuestionWait({
@@ -2929,9 +2932,14 @@ export function install(rt) {
     const sessionId = ownThreadTarget(sessionRef) ?? sessionRef
     const pending = rt.own(state.views, sessionId)
     if (pending === undefined || pending.id !== viewId) throw Object.assign(new Error('This view is no longer open'), { code: 'bot/stale' })
-    const checked = validateViewAnswer(pending.view, action, values)
+    if (rt.planePatrolViewCurrent?.(sessionId, pending) === false) throw Object.assign(new Error('This Plane review no longer matches the group or Main Bot'), { code: 'bot/stale' })
+    const displayed = { ...pending, ...rt.planePatrolDisplayCard?.(pending) }
+    const checked = validateViewAnswer(displayed.view, action, values)
     if (checked.error !== undefined) throw Object.assign(new Error(checked.error), { code: 'bot/invalid' })
-    const reply = viewReply(pending, action, values)
+    if (pending.planePatrol && checked.canceled !== true && !Object.values(checked.fields ?? {}).some(value => value.trim() !== '')) {
+      throw Object.assign(new Error('Enter a decision or next step for at least one work item'), { code: 'bot/invalid' })
+    }
+    const reply = viewReply(displayed, action, values)
     if (reply === undefined) throw Object.assign(new Error('Nothing to send'), { code: 'bot/invalid' })
     const coordinationSource = userQuestionReplySource({ sessionId, kind: 'view', cardId: viewId, callId: pending.callId })
     // Claim the view before queueing so a second answer is refused.
@@ -2967,6 +2975,7 @@ export function install(rt) {
       if (!consumed) state.views[sessionId] ??= pending
       throw error
     }
+    rt.recordPlanePatrolAnswer?.(pending, checked)
     resolveUserQuestionWait({
       sessionId,
       kind: 'view',

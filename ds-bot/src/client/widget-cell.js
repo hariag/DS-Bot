@@ -204,7 +204,7 @@ export function PendingView({ sessionId, view, actions, inline, bare = false }) 
       onFail: () => clearJustAnswered('view', view.id),
     })
   }
-  const onDismiss = () => run(() => actions.dismissView(sessionId))
+  const onDismiss = () => run(() => actions.dismissView(sessionId, view.id))
   return h('div', { ref: boxRef, className: bare ? 'bt-q-hold' : (inline ? 'bt-q-inline' : 'bt-q-dock'), onFocusCapture: hold, onPointerDownCapture: hold },
     h(Card, { key: view.id, title: view.title ?? '', view: view.view, onSubmit, onDismiss, busy, raised: !inline }))
 }

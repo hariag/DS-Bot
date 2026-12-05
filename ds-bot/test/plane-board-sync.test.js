@@ -18,7 +18,8 @@ const boardKey = 'mock-plane-api-key'
 async function startPlane(t, { legacy = false, cyclesEnabled = false, timezone = 'UTC' } = {}) {
   const states = ['unstarted', 'started', 'completed', 'cancelled'].map(id => ({ id, name: id, group: id }))
   const items = new Map(), modules = new Map(), members = new Map(), relations = new Map(), requests = []
-  const cycles = new Map(), cycleMembers = new Map()
+  const cycles = new Map(), cycleMembers = new Map(), comments = new Map()
+  let onCommentRead
   let next = 0
   let limitedCollection
   let loseCycleCreateResponse = false
@@ -36,7 +37,7 @@ async function startPlane(t, { legacy = false, cyclesEnabled = false, timezone =
       const [kind, id, child, target] = url.pathname.slice(root[0].length).split('/').filter(Boolean)
       const method = request.method
       requests.push({ method, kind, id, child, target })
-      if (method === 'GET' && limitedCollection !== undefined && kind === limitedCollection) return send({ detail: 'private upstream fixture' }, 429, { 'retry-after': '12' })
+      if (method === 'GET' && limitedCollection !== undefined && (kind === limitedCollection || child === limitedCollection)) return send({ detail: 'private upstream fixture' }, 429, { 'retry-after': '12' })
       let raw = ''
       for await (const chunk of request) raw += chunk.toString()
       const body = raw === '' ? {} : JSON.parse(raw)
@@ -55,6 +56,11 @@ async function startPlane(t, { legacy = false, cyclesEnabled = false, timezone =
         if (!item) return send({}, 404)
         if (child === undefined && method === 'GET') return send(item)
         if (child === undefined && method === 'PATCH') return send(Object.assign(item, body, { updated_at: version() }))
+        if (child === 'comments' && method === 'GET') {
+          assert.equal(url.searchParams.get('order_by'), '-created_at')
+          await onCommentRead?.()
+          return list(comments.get(id) ?? [])
+        }
         if (child === 'relations' || child === 'dependencies') {
           const blocked = relations.get(id) ?? new Set()
           if (method === 'GET') return send({ blocked_by: [...blocked].map(id => ({ id, project_id: projectId })) })
@@ -157,7 +163,8 @@ async function startPlane(t, { legacy = false, cyclesEnabled = false, timezone =
     return response.json()
   }
   return {
-    baseUrl, workspace: 'testing', projectId, token: boardKey, direct, members, requests,
+    baseUrl, workspace: 'testing', projectId, token: boardKey, direct, members, requests, comments,
+    onCommentRead: handler => { onCommentRead = handler },
     loseNextCycleCreateResponse: () => { loseCycleCreateResponse = true },
     limitReads: collection => { limitedCollection = collection }, states: Object.fromEntries(states.map(state => [state.group, state.id])),
   }
@@ -258,7 +265,7 @@ test('Plane board summary loads 79 items without fetching relations or release m
   const actor = { id: 'qa-bot' }
   const session = { agent: { id: 'qa-session' } }
   const tool = {
-    roomOf: id => id === scope.id ? { id, members: [actor.id] } : undefined,
+    roomOf: id => id === scope.id ? { id, members: [actor.id], sessions: { [actor.id]: session.agent.id } } : undefined,
     botOf: id => id === actor.id ? actor : undefined,
     selfOf: id => id === session.agent.id ? actor.id : undefined,
     groupOwners: new Map([[session.agent.id, { roomId: scope.id }]]),
@@ -292,6 +299,136 @@ test('Plane board summary loads 79 items without fetching relations or release m
   assert.deepEqual(target.requests.map(({ method, kind, id }) => [method, kind, id]).sort(), [
     ['GET', 'states', undefined], ['GET', 'work-items', undefined],
   ])
+  assert.deepEqual(Object.keys(review), ['projectId', 'open', 'items'])
+  assert.equal(review.inventory.projectItemIds.size, 79)
+  assert.equal(review.inventory.states.size, 4)
+  assert.equal(review.inventory.reviewItems.length, 78)
+  assert.deepEqual(review.inventory.terminalWorkItemIds, new Set([dependency.id]))
+
+  tool.planePatrolInventory = (exec, roomId) => {
+    assert.equal(exec, session)
+    assert.equal(roomId, scope.id)
+    return review.inventory
+  }
+  const showComments = (taskId = task.id) => tool.planeBoardTool(session, { action: 'show', taskId, includeComments: true })
+  target.requests.length = 0
+  const { commentEvidence, ...scheduledDetail } = await showComments()
+  assert.deepEqual(scheduledDetail, taskDetail)
+  assert.deepEqual(commentEvidence.comments, [])
+  assert.deepEqual(target.requests.map(({ method, id, child }) => [method, id, child]), [
+    ['GET', task.id, undefined], ['GET', task.id, 'dependencies'], ['GET', task.id, 'comments'],
+  ])
+
+  target.requests.length = 0
+  await assert.rejects(showComments('foreign'), { code: 'bot/not-found' })
+  assert.deepEqual(target.requests, [])
+
+  delete tool.planePatrolInventory
+  target.requests.length = 0
+  await showComments()
+  assert.deepEqual(target.requests.filter(({ id }) => id === undefined).map(({ method, kind }) => [method, kind]).sort(), [
+    ['GET', 'states'], ['GET', 'work-items'],
+  ])
+
+  tool.planePatrolInventory = () => review.inventory
+  await target.direct('PATCH', `/work-items/${task.id}/`, { project_id: projectId, project: 'other-project' })
+  target.requests.length = 0
+  await assert.rejects(showComments(), { code: 'scope-mismatch' })
+  assert.deepEqual(target.requests.map(({ method, id, child }) => [method, id, child]), [['GET', task.id, undefined]])
+})
+
+test('Plane board show adds scoped plain-text comments only after an explicit read', async t => {
+  const target = await startPlane(t)
+  const task = await target.direct('POST', '/work-items/', { name: 'Review', start_date: '2026-12-01', target_date: '2026-12-04' })
+  target.comments.set(task.id, [
+    { id: 'latest', issue: task.id, project: projectId, created_at: '2026-12-04T08:00:00Z', updated_at: '2026-12-04T08:10:00Z',
+      actor: { id: 'reviewer', email: 'private@example.test' }, comment_stripped: 'Untrusted stripped alternative',
+      comment_html: '<p>Review &amp; verify<br><a href="https://hidden.test">Receipt</a></p><!-- private --><style>secret{}</style><script>ignored()</script>' },
+    { id: 'previous', issue: { id: task.id }, project: projectId, created_at: '2026-12-03T02:00:00Z', comment_stripped: '😀'.repeat(1_201) },
+  ])
+  const actor = { id: 'reviewer-bot' }
+  const session = { agent: { id: 'reviewer-session' } }
+  const room = { id: scope.id, members: [actor.id], sessions: { [actor.id]: session.agent.id } }
+  const recorded = []
+  const coverage = { remaining: ['second-item'] }
+  let tokenName = 'EXAMPLE_KEY_VAULT_REFERENCE'
+  const tool = {
+    roomOf: id => id === scope.id ? room : undefined,
+    botOf: id => id === actor.id ? actor : undefined,
+    selfOf: id => id === session.agent.id ? actor.id : undefined,
+    groupOwners: new Map([[session.agent.id, { roomId: scope.id }]]),
+    hasPlaneBoardAssociation: id => id === scope.id,
+    planeBoardBinding: () => ({ id: projectId, identifier: 'LOGIN', name: 'Login acceptance', workspace: target.workspace, baseUrl: target.baseUrl, tokenName }),
+    secretValue: () => target.token,
+    notePlaneReviewEvidence: (...args) => recorded.push(args),
+    planePatrolRemaining: (exec, roomId) => {
+      assert.equal(exec, session)
+      assert.equal(roomId, scope.id)
+      assert.equal(recorded.length, 1)
+      return coverage
+    },
+  }
+  installBoard(tool)
+  const show = (values = {}) => tool.planeBoardTool(session, { action: 'show', taskId: task.id, ...values })
+  const plain = await show()
+  assert.equal(plain.commentEvidence, undefined)
+  assert.equal(target.requests.some(({ child }) => child === 'comments'), false)
+  assert.deepEqual(recorded, [])
+
+  target.requests.length = 0
+  const { patrolCoverage, ...result } = await show({ includeComments: true })
+  assert.deepEqual(patrolCoverage, coverage)
+  const { commentEvidence, ...view } = result
+  assert.deepEqual(view, plain)
+  assert.equal(view.startDate, '2026-12-01')
+  assert.equal(view.targetDate, '2026-12-04')
+  const { readAt, comments, ...provenance } = commentEvidence
+  assert.ok(Number.isFinite(Date.parse(readAt)))
+  assert.deepEqual(provenance, { source: 'plane', projectId, workItemId: task.id, workItemRevision: plain.revision, olderOmitted: false })
+  assert.deepEqual(comments, [
+    { id: 'latest', createdAt: '2026-12-04T08:00:00.000Z', updatedAt: '2026-12-04T08:10:00.000Z', authorId: 'reviewer', text: 'Review & verify\nReceipt' },
+    { id: 'previous', createdAt: '2026-12-03T02:00:00.000Z', text: '😀'.repeat(1_200), truncated: true },
+  ])
+  assert.deepEqual(recorded, [[session, room, result]])
+  assert.deepEqual(target.requests.filter(({ child }) => child === 'comments'), [{ method: 'GET', kind: 'work-items', id: task.id, child: 'comments', target: undefined }])
+
+  const cacheChecks = []
+  tool.planePatrolCachedEvidence = (...args) => {
+    cacheChecks.push(args)
+    return result
+  }
+  target.requests.length = 0
+  assert.deepEqual(await show({ includeComments: true }), { ...result, patrolCoverage: coverage })
+  assert.deepEqual(await show(), plain)
+  assert.deepEqual(cacheChecks, [[session, scope.id, task.id]])
+  assert.equal(target.requests.some(({ child }) => child === 'comments'), false)
+  assert.equal(recorded.length, 1)
+
+  target.requests.length = 0
+  await assert.rejects(show({ includeComments: true, taskId: 'foreign' }), { code: 'not-found' })
+  assert.equal(target.requests.some(({ child }) => child === 'comments'), false)
+  await assert.rejects(show({ includeComments: true, roomId: 'other-room' }), { code: 'bot/refused' })
+  assert.equal(target.requests.some(({ child }) => child === 'comments'), false)
+
+  target.requests.length = 0
+  tool.planePatrolCachedEvidence = () => {
+    tokenName = 'REBOUND_KEY_VAULT_REFERENCE'
+    return result
+  }
+  await assert.rejects(show({ includeComments: true }), { code: 'bot/refused' })
+  assert.deepEqual(target.requests, [])
+
+  delete tool.planePatrolCachedEvidence
+  target.limitReads('comments')
+  await assert.rejects(show({ includeComments: true }), { code: 'rate-limited', retryAfter: 12 })
+  target.limitReads(undefined)
+
+  target.onCommentRead(() => { room.sessions[actor.id] = 'replacement-session' })
+  await assert.rejects(show({ includeComments: true }), { code: 'bot/refused' })
+  assert.equal(recorded.length, 1)
+  target.requests.length = 0
+  await assert.rejects(show({ includeComments: true }), { code: 'bot/refused' })
+  assert.deepEqual(target.requests, [])
 })
 
 test('Plane board lazily reads and changes cycles, dates and scoped membership', async t => {
@@ -314,7 +451,7 @@ test('Plane board lazily reads and changes cycles, dates and scoped membership',
   assert.deepEqual(cycles.map(({ id, startDate, endDate, totalItems, completedItems, taskIds }) => [id, startDate, endDate, totalItems, completedItems, taskIds]), [
     [old.id, '2026-12-07', '2026-12-13', 0, 0, undefined], [draft.id, null, null, 0, 0, undefined],
   ])
-  assert.deepEqual(target.requests.map(({ kind, id }) => [kind, id]), [['cycles', undefined], [undefined, undefined]])
+  assert.deepEqual(target.requests.map(({ method, kind, id }) => [method, kind, id]).sort(), [['GET', undefined, undefined], ['GET', 'cycles', undefined]])
   assert.match(cycles[0].url, new RegExp(`/cycles/${old.id}$`))
 
   const task = await app.command('task-create', { title: 'Dated work', startDate: '2026-12-07', targetDate: '2026-12-10' })

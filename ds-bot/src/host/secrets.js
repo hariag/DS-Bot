@@ -1799,6 +1799,12 @@ export function install(rt) {
     return hasSensitiveKey(value) ? '[secret]' : redactGroupVault(sessionId, value)
   }
 
+  const vaultProgramBlocked = exec => exec.parent !== undefined && typeof ctx.tools.executable !== 'function'
+  const vaultProgramRefusal = () => {
+    rt.warn('ds-bot: group vault shell refused (ptc-shell-binding-unavailable)')
+    return 'This Harness version cannot verify foreground shell access inside a tool program. Report the vault command as blocked.'
+  }
+
   rt.teamTools.push(defineTool({
     name: VAULT_SHELL_TOOL,
     description: 'Run a group command that uses a vault variable in the foreground. The command is killed on timeout.',
@@ -1818,6 +1824,7 @@ export function install(rt) {
       if (args.run_in_background === true) throw new Error('Run vault commands in the foreground.')
       if (!args.command.trim() || !args.description.trim()) throw new Error('Provide a command and description.')
       if (args.timeoutMs !== undefined && (!Number.isFinite(args.timeoutMs) || args.timeoutMs <= 0)) throw new Error('timeoutMs must be positive.')
+      if (vaultProgramBlocked(exec)) throw new Error(vaultProgramRefusal())
       const nativeTool = process.platform === 'win32' ? 'pwsh' : 'bash'
       const definition = typeof ctx.tools.executable === 'function'
         ? ctx.tools.executable(nativeTool, exec.agent, exec.toolSet)
@@ -1988,7 +1995,10 @@ export function install(rt) {
     const groupId = await executionGroup(exec)
     if (groupId !== undefined) await loadSecrets()
     if (groupId !== undefined && (store.locked || blocked !== undefined)) {
-      if (nativeJobShells.has(exec.name)) throw new Error(`Use ${VAULT_SHELL_TOOL} to run this command in the foreground while the vault is locked.`)
+      if (nativeJobShells.has(exec.name)) {
+        throw new Error(vaultProgramBlocked(exec) ? vaultProgramRefusal()
+          : `Use ${VAULT_SHELL_TOOL} to run this command in the foreground while the vault is locked.`)
+      }
       if (nativeAgentLaunches.has(exec.name) || (exec.arguments?.run_in_background === true && (exec.name === 'terminal_send' || exec.name === 'workflow'))) {
         throw new Error('This tool cannot start asynchronous work in a group while the vault is locked.')
       }
@@ -2167,9 +2177,12 @@ export function install(rt) {
             typeof execution.arguments?.command === 'string' ? execution.arguments.command : '', {
               referencedOnly: true,
               caseInsensitive: execution?.name === 'pwsh' || process.platform === 'win32',
-              refusal: () => !isGroupExecution(execution) ? undefined : execution.name !== VAULT_SHELL_TOOL
-                ? `Use ${VAULT_SHELL_TOOL} to run this vault command in the foreground.`
-                : execution.arguments?.run_in_background === true ? 'Run vault commands in the foreground.' : undefined,
+              refusal: () => {
+                if (!isGroupExecution(execution)) return undefined
+                if (vaultProgramBlocked(execution)) return vaultProgramRefusal()
+                if (execution.name !== VAULT_SHELL_TOOL) return `Use ${VAULT_SHELL_TOOL} to run this vault command in the foreground.`
+                return execution.arguments?.run_in_background === true ? 'Run vault commands in the foreground.' : undefined
+              },
             }),
         })
       } catch (error) {

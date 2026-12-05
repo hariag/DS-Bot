@@ -25,6 +25,60 @@ function clientWith(handle, over = {}) {
   return { client, calls }
 }
 
+test('reads bounded latest comments across pages on the same project-scoped v1 route', async () => {
+  const route = base('v1')
+  const comment = (index, extra) => row(`comment-${index}`, {
+    issue: 'task', created_at: new Date(Date.UTC(2026, 11, 1, 0, 0, index)).toISOString(), comment_html: '<p>Evidence</p>', ...extra,
+  })
+  const { client, calls } = clientWith(({ path, query, method }) => {
+    assert.equal(method, 'GET')
+    if (path === `${route}/work-items/`) return response(empty)
+    assert.equal(query.order_by, '-created_at')
+    assert.equal(query.per_page, '25')
+    if (path === `${route}/work-items/task/comments/`) return response({}, 404)
+    assert.equal(path, `${route}/issues/task/comments/`)
+    if (query.cursor === undefined) {
+      return response({ results: [comment(25, { deleted_at: '2026-12-03T00:00:00Z' }), comment(24, { hidden_at: '2026-12-03T00:00:00Z' }), comment(23)],
+        next_page_results: true, next_cursor: '25:1:0' })
+    }
+    assert.equal(query.cursor, '25:1:0')
+    return response({ results: Array.from({ length: 12 }, (_, offset) => comment(22 - offset)), next_page_results: true, next_cursor: '25:2:0' })
+  })
+  const result = await client.listWorkItemComments('task')
+  assert.deepEqual(result.comments.map(({ id }) => id), Array.from({ length: 10 }, (_, offset) => `comment-${23 - offset}`))
+  assert.equal(result.olderOmitted, true)
+  assert.deepEqual(calls.filter(({ path }) => path.endsWith('/comments/')).map(({ path, query }) => [path, query.cursor]), [
+    [`${route}/work-items/task/comments/`, undefined], [`${route}/issues/task/comments/`, undefined], [`${route}/issues/task/comments/`, '25:1:0'],
+  ])
+})
+
+test('surfaces unavailable or invalid comment evidence without switching a working route', async () => {
+  const route = base('v1')
+  const comment = row('comment', { issue: 'task', created_at: '2026-12-01T00:00:00Z', comment_stripped: 'Evidence' })
+  const pending = { results: [comment], next_page_results: true, next_cursor: '25:1:0' }
+  const cases = [
+    { code: 'forbidden', pages: [response({}, 403)] },
+    { code: 'rate-limited', retryAfter: 12, pages: [response({}, 429, { 'retry-after': '12' })] },
+    { code: 'scope-mismatch', pages: [response([{ ...comment, issue: 'other-work-item' }])] },
+    { code: 'scope-mismatch', pages: [response([{ ...comment, project_id: 'other-project' }])] },
+    { code: 'invalid-response', pages: [response({ results: [] })] },
+    { code: 'invalid-response', pages: [response(pending), response(pending)] },
+    { code: 'not-found', pages: [response(pending), response({}, 404)] },
+    { code: 'incomplete-list', pages: Array.from({ length: 5 }, (_, index) => response({ ...pending, next_cursor: `25:${index + 1}:0` })) },
+  ]
+  for (const { code, pages, retryAfter } of cases) {
+    let requested = 0
+    const { client, calls } = clientWith(({ path }) => {
+      if (path === `${route}/work-items/`) return response(empty)
+      assert.equal(path, `${route}/work-items/task/comments/`)
+      return pages[requested++]
+    })
+    await assert.rejects(client.listWorkItemComments('task'), { code, retryAfter })
+    assert.equal(requested, pages.length, code)
+    assert.equal(calls.length, pages.length + 1, code)
+  }
+})
+
 test('uses complete project-scoped v1 paging and partial Work Item writes', async () => {
   const route = `${base('v1')}/work-items/`
   const { client, calls } = clientWith(({ path, query, method }) => {

@@ -3,7 +3,7 @@
 //
 // Modes: shadow (observe), dry-run (plan), live (queue work and post follow-ups).
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, appendFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, appendFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fenceQuotedText, inlineUntrusted } from '../shared/quoted-text-fence.js'
 import { maskSecrets } from '../shared/secret-mask.js'
@@ -30,6 +30,40 @@ export const DEFAULTS = Object.freeze({
 const MODES = new Set(['shadow', 'dry-run', 'live'])
 const PRIORITY_WEIGHT = { urgent: 400, high: 300, medium: 200, low: 100, none: 0 }
 const MAX_PLANE_PAGES = 10
+const DISPATCH_LOG_LIMIT = 32 * 1024 * 1024
+const FETCH_ERROR_LIMIT = 16
+const FETCH_LABEL_LIMIT = 4
+const FETCH_ERROR_NAMES = new Set(['AbortError', 'TimeoutError'])
+const FETCH_ERROR_CODES = new Set([
+  'EAI_AGAIN', 'ENOTFOUND',
+  'ECONNABORTED', 'ECONNREFUSED', 'ECONNRESET', 'EHOSTUNREACH', 'ENETUNREACH', 'ENETDOWN', 'EPIPE', 'ETIMEDOUT',
+  'UND_ERR_ABORTED', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT', 'UND_ERR_SOCKET',
+  'CERT_HAS_EXPIRED', 'CERT_NOT_YET_VALID', 'CERT_UNTRUSTED', 'DEPTH_ZERO_SELF_SIGNED_CERT',
+  'SELF_SIGNED_CERT_IN_CHAIN', 'UNABLE_TO_GET_ISSUER_CERT', 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+  'ERR_TLS_CERT_ALTNAME_INVALID', 'ERR_TLS_HANDSHAKE_TIMEOUT', 'ERR_SSL_WRONG_VERSION_NUMBER', 'ERR_SSL_CERTIFICATE_VERIFY_FAILED',
+])
+
+function fetchFailureMessage(error) {
+  const labels = new Set()
+  const pending = new Set()
+  const enqueue = candidate => {
+    if (pending.size < FETCH_ERROR_LIMIT && candidate !== null && typeof candidate === 'object') pending.add(candidate)
+  }
+  enqueue(error)
+  for (const candidate of pending) {
+    try {
+      const { code, name, cause, errors } = candidate
+      if (FETCH_ERROR_CODES.has(code)) labels.add(code)
+      else if (FETCH_ERROR_NAMES.has(name)) labels.add(name)
+      if (labels.size >= FETCH_LABEL_LIMIT) break
+      enqueue(cause)
+      if (Array.isArray(errors)) {
+        for (let index = 0; index < Math.min(errors.length, FETCH_ERROR_LIMIT) && pending.size < FETCH_ERROR_LIMIT; index++) enqueue(errors[index])
+      }
+    } catch { /* A foreign error wrapper might not expose readable properties. */ }
+  }
+  return labels.size > 0 ? 'fetch failed (' + [...labels].join(', ') + ')' : 'fetch failed'
+}
 
 function projectConfig(binding, fallback) {
   if (typeof binding?.baseUrl !== 'string' || typeof binding.workspace !== 'string' || !binding.workspace.trim()
@@ -290,6 +324,7 @@ export function install(rt) {
   const projectStates = new Map()
   let dispatches = []
   let logFailed = false
+  let rotationFailed = false
   let idleDecision
 
   rt.planeDispatcherStatus = () => ({ ...status, config: { enabled: config.enabled, mode: status.mode, tickMs: config.tickMs, planePollMs: config.planePollMs, followup: config.followup } })
@@ -297,7 +332,19 @@ export function install(rt) {
   const log = entry => {
     try {
       mkdirSync(dir, { recursive: true })
-      appendFileSync(logPath, JSON.stringify(entry) + '\n')
+      const line = JSON.stringify(entry) + '\n'
+      const size = statSync(logPath, { throwIfNoEntry: false })?.size ?? 0
+      if (size > 0 && size + Buffer.byteLength(line) > DISPATCH_LOG_LIMIT) {
+        try {
+          if (existsSync(`${logPath}.1`)) renameSync(`${logPath}.1`, `${logPath}.2`)
+          renameSync(logPath, `${logPath}.1`)
+          rotationFailed = false
+        } catch {
+          if (!rotationFailed) rt.warn?.('ds-bot: could not rotate the Plane dispatcher decision log')
+          rotationFailed = true
+        }
+      }
+      appendFileSync(logPath, line, { mode: 0o600 })
       logFailed = false
     } catch {
       if (!logFailed) rt.warn?.('ds-bot: could not write the Plane dispatcher decision log')
@@ -320,9 +367,7 @@ export function install(rt) {
     try {
       res = await fetch(project.baseUrl + path, { headers: { 'X-API-Key': token, Accept: 'application/json' }, signal, redirect: 'error' })
     } catch (error) {
-      const code = error?.cause?.code ?? error?.code
-      const networkCode = ['ECONNREFUSED', 'ECONNRESET', 'ENOTFOUND', 'ETIMEDOUT', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_SOCKET'].includes(code)
-      throw failure(networkCode ? `fetch failed (${code})` : 'fetch failed')
+      throw failure(fetchFailureMessage(error))
     }
     if (!res.ok) throw failure(Number.isInteger(res.status) ? `Plane HTTP ${res.status}` : 'Plane HTTP error', res.status)
     try { return await res.json() } catch { throw failure('invalid Plane response JSON') }

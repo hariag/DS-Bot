@@ -2225,7 +2225,7 @@ export function install(rt) {
             dropped = true
           }
           const view = state.views?.[id]
-          if (view !== undefined) {
+          if (view !== undefined && view.planePatrol === undefined) {
             rt.closeCard(id, view, 'replied', { session, source, ownerComposer })
             delete state.views[id]
             dropped = true

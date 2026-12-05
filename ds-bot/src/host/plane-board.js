@@ -17,6 +17,35 @@ const connectionKeyOf = binding => JSON.stringify([keyOf(binding), binding.token
 const recordId = value => typeof value === 'string' && /^[a-z\d][a-z\d_-]{0,127}$/i.test(value)
 const datePattern = /^\d{4}-\d{2}-\d{2}$/u
 const count = value => Number.isSafeInteger(value) && value >= 0
+const maximumCommentBody = 16_000
+const maximumCommentText = 1_200
+
+function commentTimestamp(value) {
+  const timestamp = typeof value === 'string' ? Date.parse(value) : NaN
+  return Number.isFinite(timestamp) ? new Date(timestamp).toISOString() : undefined
+}
+
+function commentView(comment) {
+  const { id, comment_html: html, comment_stripped: stripped } = comment
+  const fromHtml = typeof html === 'string' && html.trim() !== ''
+  const content = (fromHtml ? html : stripped) ?? ''
+  const snippet = content.slice(0, maximumCommentBody)
+  const text = fromHtml ? plainText(snippet
+    .replace(/<!--[\s\S]*?(?:-->|$)|<(script|style)\b[^<>]*>[\s\S]*?(?:<\/\1\s*>|$)/giu, '')
+    .replace(/<\/?[^<>]*$/u, '')
+    .replace(/<\/(?:div|li|blockquote|h[1-6])>/giu, '\n')) : snippet
+  const characters = Array.from(text.replace(/[\p{Cc}\p{Bidi_Control}]/gu, char => char === '\n' || char === '\t' ? char : '').trim())
+  const author = comment.actor_id ?? comment.actor ?? comment.created_by_id ?? comment.created_by
+  const authorId = typeof author === 'string' ? author : author?.id
+  const updatedAt = commentTimestamp(comment.edited_at ?? comment.updated_at)
+  return {
+    id, createdAt: commentTimestamp(comment.created_at),
+    ...(updatedAt === undefined ? {} : { updatedAt }),
+    ...(recordId(authorId) ? { authorId } : {}),
+    text: characters.slice(0, maximumCommentText).join(''),
+    ...(content.length > maximumCommentBody || characters.length > maximumCommentText ? { truncated: true } : {}),
+  }
+}
 
 function boardError(message, code = 'bot/invalid') {
   return Object.assign(new Error(message), { code })
@@ -207,17 +236,20 @@ export function install(rt, { createClient = createPlaneBoardClient } = {}) {
     return cycle
   }
 
-  async function view(binding, signal, summary = false) {
+  async function view(binding, signal, summary = false, includePatrolSnapshot = false) {
     const api = clients(binding)
     const project = publicProject(binding)
     const options = { signal }
-    const [items, states, modules] = await Promise.all([api.listWorkItems(undefined, options), api.listStates(options), api.listModules(undefined, options)])
+    const [items, states, modules] = await Promise.all([
+      api.listWorkItems(undefined, options), api.listStates(options), includePatrolSnapshot ? [] : api.listModules(undefined, options),
+    ])
     const stateById = new Map(states.map(item => [item.id, item]))
     const publicStates = states.map(({ id, name, group }) => ({ id, name, group }))
     if (summary) return {
       project, states: publicStates,
       tasks: items.map(item => taskView(item, stateById, project)),
       releases: modules.map(module => releaseView(module, undefined, project)),
+      ...(includePatrolSnapshot ? { patrolSnapshot: reviewSnapshot(binding, items, stateById) } : {}),
     }
     const projectItemIds = new Set(items.map(item => item.id))
     const [tasks, releases] = await Promise.all([
@@ -230,17 +262,35 @@ export function install(rt, { createClient = createPlaneBoardClient } = {}) {
     return { project, tasks, releases, states: publicStates }
   }
 
-  async function detail(binding, { type, id }, signal) {
+  async function detail(binding, { type, id }, signal, { assertCommentScope, inventory } = {}) {
     if (!recordId(id) || !['tasks', 'releases', 'cycles'].includes(type)) throw boardError('Choose a valid Plane record.')
     const api = clients(binding)
     const project = publicProject(binding)
     const options = { signal }
     if (type === 'tasks') {
-      const [items, states, item] = await Promise.all([api.listWorkItems(undefined, options), api.listStates(options), api.getWorkItem(id, options)])
-      const projectItemIds = new Set(items.map(record => record.id))
-      if (!projectItemIds.has(id)) throw boardError('This work item is unavailable in the bound Plane project.', 'bot/not-found')
+      const scoped = inventory?.projectItemIds instanceof Set && inventory.states instanceof Map ? inventory : undefined
+      const unavailable = () => boardError('This work item is unavailable in the bound Plane project.', 'bot/not-found')
+      if (scoped !== undefined && !scoped.projectItemIds.has(id)) throw unavailable()
+      const [projectItemIds, stateById, item] = await Promise.all([
+        scoped?.projectItemIds ?? api.listWorkItems(undefined, options).then(items => new Set(items.map(record => record.id))),
+        scoped?.states ?? api.listStates(options).then(states => new Map(states.map(state => [state.id, state]))),
+        api.getWorkItem(id, options),
+      ])
+      if (!projectItemIds.has(id)) throw unavailable()
+      if (scoped !== undefined && (item?.id !== id
+        || [item.project_id, item.project].some(owner => owner != null && (typeof owner === 'string' ? owner : owner.id) !== binding.id))) {
+        throw new PlaneBoardError('scope-mismatch', 'Plane returned a work item outside the bound project.')
+      }
+      assertCommentScope?.()
       const dependencies = await dependenciesOf(api, id, { ...options, projectItemIds })
-      return taskView(item, new Map(states.map(state => [state.id, state])), project, dependencies)
+      const task = taskView(item, stateById, project, dependencies)
+      if (assertCommentScope === undefined) return task
+      assertCommentScope()
+      const { comments, olderOmitted } = await api.listWorkItemComments(id, { signal, assertScope: assertCommentScope })
+      return { ...task, commentEvidence: {
+        source: 'plane', projectId: binding.id, workItemId: id, workItemRevision: task.revision,
+        readAt: new Date().toISOString(), comments: comments.map(commentView), olderOmitted,
+      } }
     }
     if (type === 'cycles') {
       const [cycle, dateFormat] = await Promise.all([readCycle(api, binding, id, options), cycleDateFormat(api, options)])
@@ -488,11 +538,19 @@ export function install(rt, { createClient = createPlaneBoardClient } = {}) {
     const [items, states] = await Promise.all([api.listWorkItems(undefined, { signal }), api.listStates({ signal })])
     const current = requireBinding(scope, binding.id, keyOf(binding))
     if (connectionKeyOf(current) !== connectionKeyOf(binding)) throw boardError('This group’s Plane connection changed.', 'bot/refused')
+    return reviewSnapshot(binding, items, new Map(states.map(state => [state.id, state])))
+  }
+
+  function reviewSnapshot(binding, items, stateById) {
     const knownGroups = new Set(['backlog', 'unstarted', 'started', 'in_review', 'completed', 'cancelled'])
-    const groups = new Map(states.map(({ id, group }) => [id, knownGroups.has(group) ? group : 'unknown']))
+    const terminalWorkItemIds = new Set()
     const open = items.flatMap(item => {
-      const state = groups.get(stateId(item)) ?? 'unknown'
-      if (state === 'completed' || state === 'cancelled') return []
+      const group = stateById.get(stateId(item))?.group
+      const state = knownGroups.has(group) ? group : 'unknown'
+      if (state === 'completed' || state === 'cancelled') {
+        terminalWorkItemIds.add(item.id)
+        return []
+      }
       const identifier = item.identifier ?? (recordId(binding.identifier) && Number.isSafeInteger(item.sequence_id) ? `${binding.identifier}-${item.sequence_id}` : undefined)
       return [{
         id: recordId(item.id) ? item.id : undefined,
@@ -502,29 +560,77 @@ export function install(rt, { createClient = createPlaneBoardClient } = {}) {
         due: readDate(item.target_date),
       }]
     })
-    return { projectId: binding.id, open: open.length, items: open.slice(0, 40) }
+    return Object.defineProperty({ projectId: binding.id, open: open.length, items: open.slice(0, 40) }, 'inventory', {
+      value: { projectItemIds: new Set(items.map(item => item.id)), states: stateById, reviewItems: open, terminalWorkItemIds },
+    })
   }
 
   rt.planeBoardTool = async (exec, args) => {
     const sessionId = exec?.agent?.id
-    const member = rt.groupOwners?.get(sessionId)
-    const roomId = member?.roomId ?? args.roomId
+    const roomId = rt.groupOwners?.get(sessionId)?.roomId ?? args.roomId
     if (!rt.hasPlaneBoardAssociation(roomId)) return undefined
-    const room = rt.roomOf(roomId)
-    const actor = rt.botOf(rt.selfOf(sessionId))
-    if (actor === undefined || !room?.members?.includes(actor.id) || actor.private === true
-      || (member !== undefined && args.roomId !== undefined && args.roomId !== roomId)
-      || (member === undefined && rt.chatOf(actor.id) !== sessionId)) {
-      throw boardError('Task board is unavailable in this conversation.', 'bot/refused')
+    const includeComments = args.action === 'show' && args.includeComments === true
+    const requireRoomAccess = () => {
+      const member = rt.groupOwners?.get(sessionId)
+      const room = rt.roomOf(roomId)
+      const actor = rt.botOf(rt.selfOf(sessionId))
+      if (actor === undefined || !room?.members?.includes(actor.id) || actor.private === true
+        || (member?.roomId ?? args.roomId) !== roomId
+        || (args.roomId !== undefined && args.roomId !== roomId)
+        || (includeComments && member !== undefined && room.sessions?.[actor.id] !== sessionId)
+        || (member === undefined && rt.chatOf(actor.id) !== sessionId)) {
+        throw boardError('Task board is unavailable in this conversation.', 'bot/refused')
+      }
+      return room
     }
-    const binding = requireBinding({ kind: 'room', id: roomId })
-    if (args.action === 'show') return detail(binding, { type: 'tasks', id: args.taskId })
+    requireRoomAccess()
+    const scope = { kind: 'room', id: roomId }
+    const binding = requireBinding(scope)
+    const inventoryStatus = rt.planePatrolInventoryStatus?.(exec, roomId)
+    if (inventoryStatus === 'rate-limited' && (args.action === 'list' || args.action === 'show')) {
+      throw new PlaneBoardError('rate-limited', 'Plane rate-limited this scheduled review. Read the project in a later review.')
+    }
+    if (args.action === 'show') {
+      const selection = { type: 'tasks', id: args.taskId }
+      if (!includeComments) return detail(binding, selection)
+      const assertCommentScope = () => {
+        const room = requireRoomAccess()
+        const current = requireBinding(scope, binding.id, keyOf(binding))
+        if (connectionKeyOf(current) !== connectionKeyOf(binding)) throw boardError('This group’s Plane connection changed.', 'bot/refused')
+        return room
+      }
+      if (!recordId(selection.id)) throw boardError('Choose a valid Plane record.')
+      assertCommentScope()
+      let result = rt.planePatrolCachedEvidence?.(exec, roomId, selection.id)
+      const evidence = result?.commentEvidence
+      if (result?.id !== selection.id || evidence?.source !== 'plane' || evidence.projectId !== binding.id
+        || evidence.workItemId !== selection.id || typeof result.revision !== 'string'
+        || evidence.workItemRevision !== result.revision || !Array.isArray(evidence.comments)) {
+        const inventory = rt.planePatrolInventory?.(exec, roomId)
+        assertCommentScope()
+        result = await detail(binding, selection, undefined, { assertCommentScope, inventory })
+        rt.notePlaneReviewEvidence?.(exec, assertCommentScope(), result)
+      }
+      assertCommentScope()
+      const patrolCoverage = rt.planePatrolRemaining?.(exec, roomId)
+      return patrolCoverage === undefined ? result : { ...result, patrolCoverage }
+    }
     if (args.action !== 'list') throw boardError('Use the group’s Plane board to confirm edits to Plane work items.', 'bot/refused')
-    const { project, tasks, releases } = await view(binding, undefined, true)
+    const recoverInventory = inventoryStatus === 'unavailable' && args.kind !== 'release' && args.releaseId === undefined
+    const { project, tasks, releases, patrolSnapshot } = await view(binding, recoverInventory ? exec?.signal : undefined, true, recoverInventory)
+    if (patrolSnapshot) {
+      const room = requireRoomAccess()
+      const current = requireBinding(scope, binding.id, keyOf(binding))
+      if (connectionKeyOf(current) !== connectionKeyOf(binding)) throw boardError('This group’s Plane connection changed.', 'bot/refused')
+      await rt.acceptPlanePatrolInventory?.(exec, room, patrolSnapshot)
+    }
     const selectedRelease = args.kind === 'release' ? undefined : releases.find(record => record.id === args.releaseId)
     const members = selectedRelease === undefined ? undefined : await detail(binding, { type: 'releases', id: selectedRelease.id })
     const records = args.kind === 'release' ? releases : tasks.filter(item => args.releaseId === undefined || members?.taskIds.includes(item.id))
     const query = typeof args.query === 'string' ? args.query.toLowerCase() : ''
-    return { source: 'plane', project, items: records.filter(item => [item.id, item.identifier, item.name, item.title].some(part => part?.toLowerCase().includes(query))).slice(0, 100) }
+    const patrolCoverage = recoverInventory ? rt.planePatrolRemaining?.(exec, roomId) : undefined
+    return { source: 'plane', project,
+      items: records.filter(item => [item.id, item.identifier, item.name, item.title].some(part => part?.toLowerCase().includes(query))).slice(0, 100),
+      ...(patrolCoverage === undefined ? {} : { patrolCoverage }) }
   }
 }

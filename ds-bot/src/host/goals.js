@@ -1855,7 +1855,8 @@ export function install(rt) {
     const previous = room.scheduledReviewOccurrence
     const retryingRecordedNonAdmission = previous?.at === at && previous.key === occurrenceKey
       && ['busy', 'pending'].includes(previous.outcome)
-    if (receivingRooms.has(room.id) || previous?.at > at || (previous?.at === at && !retryingRecordedNonAdmission)) return 'duplicate'
+    if (previous?.at > at || (previous?.at === at && !retryingRecordedNonAdmission)) return 'duplicate'
+    if (receivingRooms.has(room.id)) return 'pending'
     receivingRooms.add(room.id)
     const now = Date.now()
     const goal = room.goal
