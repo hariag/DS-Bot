@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, truncateSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { install } from '../src/host/plane-dispatcher.js'
@@ -52,8 +52,23 @@ function setup(t, { enabled = true, mode = 'shadow', items = [], fetchError, run
   }
   install(rt)
   const log = () => readFileSync(join(dir, 'dispatcher.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line))
-  return { tick: rt.planeDispatcherTick, log, fetchCalls: () => fetchCalls }
+  return { tick: rt.planeDispatcherTick, log, dir, fetchCalls: () => fetchCalls }
 }
+
+test('rotates the complete decision log while retaining the two newest archives and the current tick', async t => {
+  const f = setup(t)
+  const path = join(f.dir, 'dispatcher.jsonl')
+  await f.tick()
+  writeFileSync(`${path}.1`, '{"previous":true}\n')
+  writeFileSync(`${path}.2`, '{"oldest":true}\n')
+  const limit = 32 * 1024 * 1024
+  truncateSync(path, limit)
+  await f.tick()
+  assert.equal(statSync(`${path}.1`).size, limit)
+  assert.equal(readFileSync(`${path}.2`, 'utf8'), '{"previous":true}\n')
+  assert.equal(f.log().length, 1)
+  assert.equal(f.log()[0].dispatchDecision, 'no-eligible-cards')
+})
 
 test('shadow explains each eligible, excluded and follow-up card without attempting delivery', async t => {
   const updated_at = new Date(Date.now() - 60 * 60_000).toISOString()

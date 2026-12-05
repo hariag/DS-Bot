@@ -3,7 +3,7 @@
 //
 // Modes: shadow (observe), dry-run (plan), live (queue work and post follow-ups).
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, appendFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, appendFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fenceQuotedText, inlineUntrusted } from '../shared/quoted-text-fence.js'
 import { maskSecrets } from '../shared/secret-mask.js'
@@ -30,6 +30,7 @@ export const DEFAULTS = Object.freeze({
 const MODES = new Set(['shadow', 'dry-run', 'live'])
 const PRIORITY_WEIGHT = { urgent: 400, high: 300, medium: 200, low: 100, none: 0 }
 const MAX_PLANE_PAGES = 10
+const DISPATCH_LOG_LIMIT = 32 * 1024 * 1024
 
 function projectConfig(binding, fallback) {
   if (typeof binding?.baseUrl !== 'string' || typeof binding.workspace !== 'string' || !binding.workspace.trim()
@@ -290,6 +291,7 @@ export function install(rt) {
   const projectStates = new Map()
   let dispatches = []
   let logFailed = false
+  let rotationFailed = false
   let idleDecision
 
   rt.planeDispatcherStatus = () => ({ ...status, config: { enabled: config.enabled, mode: status.mode, tickMs: config.tickMs, planePollMs: config.planePollMs, followup: config.followup } })
@@ -297,7 +299,19 @@ export function install(rt) {
   const log = entry => {
     try {
       mkdirSync(dir, { recursive: true })
-      appendFileSync(logPath, JSON.stringify(entry) + '\n')
+      const line = JSON.stringify(entry) + '\n'
+      const size = statSync(logPath, { throwIfNoEntry: false })?.size ?? 0
+      if (size > 0 && size + Buffer.byteLength(line) > DISPATCH_LOG_LIMIT) {
+        try {
+          if (existsSync(`${logPath}.1`)) renameSync(`${logPath}.1`, `${logPath}.2`)
+          renameSync(logPath, `${logPath}.1`)
+          rotationFailed = false
+        } catch {
+          if (!rotationFailed) rt.warn?.('ds-bot: could not rotate the Plane dispatcher decision log')
+          rotationFailed = true
+        }
+      }
+      appendFileSync(logPath, line, { mode: 0o600 })
       logFailed = false
     } catch {
       if (!logFailed) rt.warn?.('ds-bot: could not write the Plane dispatcher decision log')
