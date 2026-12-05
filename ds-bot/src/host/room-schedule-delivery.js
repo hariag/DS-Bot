@@ -111,13 +111,16 @@ export function installRoomScheduleDelivery(rt) {
     let evidence = ''
     let boardResult
     let planeSnapshot
+    const exchangeId = createHash('sha256').update(JSON.stringify([room.id,key])).digest('hex')
     if (planeLinked) {
       try {
         const snapshot = await rt.planeRoomReviewSnapshot(room.id, AbortSignal.timeout(8000))
         if (snapshot.projectId !== projectId) return 'invalid'
         planeSnapshot = snapshot
         boardResult = `plane-read open=${snapshot.open} included=${snapshot.items.length}`
-        evidence = '\n\n本轮由宿主只读拉取当前关联 Plane 的未结工作项。按优先级和期限核对卡片；需采取行动时先用 board_task show 核实该卡的负责人、依赖和已有证据。不能仅凭本地巡查旧记录决定静默。若清单未列全，先用 board_task list 补齐。\n' + JSON.stringify({ open: snapshot.open, items: snapshot.items })
+        const batch = rt.previewPlanePatrolCoverage?.(room.id, exchangeId, snapshot)
+        evidence = '\n\n本轮由宿主只读拉取当前关联 Plane 的未结工作项。用 board_task show 核实本轮清单的原卡及最新评论。\n'
+          + JSON.stringify({ open: snapshot.open, items: batch?.items ?? snapshot.items, ...(batch?.outside ? { nextRounds: batch.outside } : {}) })
       } catch (error) {
         const code = typeof error?.code === 'string' && /^[a-z/-]{1,40}$/.test(error.code) ? error.code : 'unavailable'
         boardResult = `plane-read-failed code=${code}`
@@ -130,7 +133,6 @@ export function installRoomScheduleDelivery(rt) {
     if (beforeSend) return beforeSend
     const text = '本群尚无群目标。按已有任务看板和授权推进，记录结果或阻碍及负责人；没有可办事项时静默结束。\n' + (binding.instructions ?? binding.prompt)
       + (planeLinked ? `\n\n本轮 room_id=${room.id}。${planeDecisionGuidance(true)}` : '') + evidence
-    const exchangeId = createHash('sha256').update(JSON.stringify([room.id,key])).digest('hex')
     const rejected = new Error('The group or its administrator cannot receive the board check now')
     let rejection
     const checkAdmission = () => {
@@ -142,7 +144,8 @@ export function installRoomScheduleDelivery(rt) {
         exchangeId, note:'scheduled group board check', shouldEnqueue() { checkAdmission(); return true } }, {
         beforeAdmission: checkAdmission,
         afterAdmission() {
-          if (planeSnapshot) rt.beginPlanePatrolCoverage?.(target, room.id, exchangeId, planeSnapshot)
+          if (planeSnapshot) Promise.resolve(rt.beginPlanePatrolCoverage?.(target, room.id, exchangeId, planeSnapshot))
+            .catch(error => rt.warn?.('ds-bot: Plane patrol state could not be saved for %s: %s', room.id, error?.message || error))
           if (boardResult) rt.noteFailure?.({ level:'info', where:'room-schedule', sessionId:target,
             text:`scheduled Plane board check queued room=${room.id} occurrence=${occurrenceAt} ${boardResult}` })
         },

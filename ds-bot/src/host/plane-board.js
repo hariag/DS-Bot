@@ -537,10 +537,14 @@ export function install(rt, { createClient = createPlaneBoardClient } = {}) {
     if (connectionKeyOf(current) !== connectionKeyOf(binding)) throw boardError('This group’s Plane connection changed.', 'bot/refused')
     const knownGroups = new Set(['backlog', 'unstarted', 'started', 'in_review', 'completed', 'cancelled'])
     const stateById = new Map(states.map(state => [state.id, state]))
+    const terminalWorkItemIds = new Set()
     const open = items.flatMap(item => {
       const group = stateById.get(stateId(item))?.group
       const state = knownGroups.has(group) ? group : 'unknown'
-      if (state === 'completed' || state === 'cancelled') return []
+      if (state === 'completed' || state === 'cancelled') {
+        terminalWorkItemIds.add(item.id)
+        return []
+      }
       const identifier = item.identifier ?? (recordId(binding.identifier) && Number.isSafeInteger(item.sequence_id) ? `${binding.identifier}-${item.sequence_id}` : undefined)
       return [{
         id: recordId(item.id) ? item.id : undefined,
@@ -551,7 +555,7 @@ export function install(rt, { createClient = createPlaneBoardClient } = {}) {
       }]
     })
     return Object.defineProperty({ projectId: binding.id, open: open.length, items: open.slice(0, 40) }, 'inventory', {
-      value: { projectItemIds: new Set(items.map(item => item.id)), states: stateById },
+      value: { projectItemIds: new Set(items.map(item => item.id)), states: stateById, reviewItems: open, terminalWorkItemIds },
     })
   }
 

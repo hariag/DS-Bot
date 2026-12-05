@@ -490,3 +490,94 @@ test('answering one Plane decision keeps the unanswered decision visible and act
   assert.deepEqual(rt.inboxView().items, [])
   assert.equal((await report(rt, exec, requested)).status, 'unchanged')
 })
+
+for (const completionSource of ['project inventory', 'a fresh terminal work item read']) {
+  test(`Plane patrol reconciles only the completed item after ${completionSource}`, async t => {
+    const { ctx, rt, call, exec, room } = await patrolHost(t)
+    const completed = reviewedTask()
+    const other = reviewedTask()
+    other.id = 'rights-task'
+    other.identifier = 'REL-13'
+    other.commentEvidence.workItemId = other.id
+    rt.notePlaneReviewEvidence(exec, room, completed)
+    rt.notePlaneReviewEvidence(exec, room, other)
+    const initial = await report(rt, exec, [decision(), decision({ task_id: other.id, action: 'Confirm rollout permissions' })])
+    assert.equal(initial.status, 'published')
+
+    const exchangeId = 'scheduled-terminal-review'
+    rt.live.set(adminSession, { turn: 13, info: { exchangeId } })
+    const snapshot = { open: 1, items: [
+      { id: other.id, identifier: other.identifier, state: 'started', priority: 'high', due: null },
+    ], inventory: { projectItemIds: new Set([completed.id, other.id]), terminalWorkItemIds: new Set() } }
+    await rt.beginPlanePatrolCoverage(adminSession, roomId, exchangeId, snapshot)
+    assert.equal(rt.state.views[chiefSession].id, initial.viewId, 'absence from the current work list does not prove completion')
+
+    if (completionSource === 'project inventory') {
+      snapshot.inventory.terminalWorkItemIds.add(completed.id)
+      await rt.beginPlanePatrolCoverage(adminSession, roomId, exchangeId, snapshot)
+    } else {
+      completed.statusGroup = 'completed'
+      completed.revision = 'completed-revision'
+      completed.commentEvidence.workItemRevision = completed.revision
+      rt.notePlaneReviewEvidence(exec, room, completed)
+      assert.equal((await report(rt, exec, [])).status, 'incomplete')
+      assert.equal(rt.state.views[chiefSession].id, initial.viewId)
+      rt.notePlaneReviewEvidence(exec, room, other)
+      assert.equal((await report(rt, exec, [])).status, 'no-decisions')
+    }
+
+    const live = await call('state')
+    assert.equal(live.ok, true)
+    const remaining = live.value.views[chiefSession]
+    assert.notEqual(remaining.id, initial.viewId)
+    assert.deepEqual(live.value.inbox.items.map(item => item.ref), [remaining.id])
+    const form = remaining.view.children.find(child => child.type === 'form')
+    assert.deepEqual(form.fields.map(field => field.label), [other.identifier])
+    assert.deepEqual(room.planePatrolReceipts ?? [], [])
+
+    const { replies } = captureReplies(ctx, rt)
+    const submit = viewId => call('view-reply', { sessionId: chiefSession, viewId, action: form.id,
+      values: { fields: { answer_1: 'Rollout permissions confirmed.' } },
+    })
+    await call('dismiss-view', { sessionId: chiefSession, viewId: initial.viewId })
+    assert.equal((await submit(initial.viewId)).ok, false)
+    assert.deepEqual(replies, [])
+    assert.deepEqual(rt.inboxView().items.map(item => item.ref), [remaining.id])
+    assert.equal((await submit(remaining.id)).ok, true)
+    assert.deepEqual(replies.map(reply => reply.sessionId), [chiefSession])
+    assert.deepEqual(rt.inboxView().items, [])
+  })
+}
+
+test('Plane patrol preserves a decision through timestamp-only comment edits and alerts after a content change', async t => {
+  const { ctx, rt, call, exec, room } = await patrolHost(t)
+  const original = reviewedTask()
+  rt.notePlaneReviewEvidence(exec, room, original)
+  const initial = await report(rt, exec, [decision()])
+  assert.equal(initial.status, 'published')
+  const current = structuredClone(original)
+  const comment = current.commentEvidence.comments[0]
+  comment.updatedAt = new Date(Date.parse(comment.createdAt) + 200).toISOString()
+  comment.text = '  ' + comment.text.replace('verified. Only', 'verified.\nOnly') + '  '
+  rt.live.set(adminSession, { turn: 13 })
+  rt.notePlaneReviewEvidence(exec, room, current)
+  const duplicate = await report(rt, exec, [decision()])
+  assert.equal(duplicate.status, 'unchanged')
+  assert.equal(duplicate.viewId, initial.viewId)
+
+  captureReplies(ctx, rt)
+  assert.equal((await call('view-reply', { sessionId: chiefSession, viewId: initial.viewId, action: 'plane_decisions',
+    values: { fields: { answer_1: 'Approval recorded.' } },
+  })).ok, true)
+  assert.equal((await report(rt, exec, [decision()])).status, 'unchanged')
+  assert.deepEqual(rt.inboxView().items, [])
+
+  comment.text = 'The staging checklist now requires a second approval due to a changed release artifact.'
+  comment.updatedAt = new Date(Date.parse(comment.updatedAt) + 200).toISOString()
+  rt.live.set(adminSession, { turn: 14 })
+  rt.notePlaneReviewEvidence(exec, room, current)
+  const changed = await report(rt, exec, [decision({ action: 'Approve staging the replacement artifact' })])
+  assert.equal(changed.status, 'published')
+  assert.notEqual(changed.viewId, initial.viewId)
+  assert.deepEqual(rt.inboxView().items.map(item => item.ref), [changed.viewId])
+})

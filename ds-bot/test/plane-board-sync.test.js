@@ -302,6 +302,8 @@ test('Plane board summary loads 79 items without fetching relations or release m
   assert.deepEqual(Object.keys(review), ['projectId', 'open', 'items'])
   assert.equal(review.inventory.projectItemIds.size, 79)
   assert.equal(review.inventory.states.size, 4)
+  assert.equal(review.inventory.reviewItems.length, 78)
+  assert.deepEqual(review.inventory.terminalWorkItemIds, new Set([dependency.id]))
 
   tool.planePatrolInventory = (exec, roomId) => {
     assert.equal(exec, session)
@@ -449,7 +451,7 @@ test('Plane board lazily reads and changes cycles, dates and scoped membership',
   assert.deepEqual(cycles.map(({ id, startDate, endDate, totalItems, completedItems, taskIds }) => [id, startDate, endDate, totalItems, completedItems, taskIds]), [
     [old.id, '2026-12-07', '2026-12-13', 0, 0, undefined], [draft.id, null, null, 0, 0, undefined],
   ])
-  assert.deepEqual(target.requests.map(({ kind, id }) => [kind, id]), [['cycles', undefined], [undefined, undefined]])
+  assert.deepEqual(target.requests.map(({ method, kind, id }) => [method, kind, id]).sort(), [['GET', undefined, undefined], ['GET', 'cycles', undefined]])
   assert.match(cycles[0].url, new RegExp(`/cycles/${old.id}$`))
 
   const task = await app.command('task-create', { title: 'Dated work', startDate: '2026-12-07', targetDate: '2026-12-10' })
