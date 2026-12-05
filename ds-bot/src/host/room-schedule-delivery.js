@@ -84,8 +84,11 @@ export function installRoomScheduleDelivery(rt) {
   }, { prepend: true })
 
   async function checkBoardWithoutGoal(room, binding, key, messageId, root) {
-    const [scheduleId] = JSON.parse(key)
+    const [scheduleId, occurrenceAt] = JSON.parse(key)
     const openingSessionId = messageId === undefined ? undefined : root.id
+    const planeLinked = rt.hasPlaneBoardAssociation?.(room.id) === true
+    const projectId = planeLinked ? rt.planeRoomProjectId?.(room.id) : undefined
+    const planeScope = planeLinked ? rt.planeRoomReviewScope?.(room.id) : undefined
     const blocker = target => {
       const active = rt.managedRoomSchedule?.(scheduleId, root.id)
       const occurrence = room.scheduledReviewOccurrence
@@ -93,6 +96,8 @@ export function installRoomScheduleDelivery(rt) {
         || active.adminId !== binding.adminId || active.prompt !== binding.prompt
         || rt.roomOf(room.id) !== room || room.admin !== binding.adminId || room.goal
         || rt.sessionOfRoom(room) !== root.id || occurrence?.key !== key || occurrence.outcome !== 'no-goal'
+        || (rt.hasPlaneBoardAssociation?.(room.id) === true) !== planeLinked
+        || (planeLinked && rt.planeRoomReviewScope?.(room.id) !== planeScope)
         || (target !== undefined && room.sessions?.[binding.adminId] !== target)) return 'invalid'
       if (busy(room, messageId, openingSessionId)) return 'busy'
     }
@@ -100,25 +105,48 @@ export function installRoomScheduleDelivery(rt) {
     if (beforeResolve) return beforeResolve
     const target = await rt.ensureGroupTaskSession(room.id, binding.adminId)
     if (!target) return 'invalid'
+    const beforeRead = blocker(target)
+    if (beforeRead) return beforeRead
+    let evidence = ''
+    let boardResult
+    if (planeLinked) {
+      try {
+        const snapshot = await rt.planeRoomReviewSnapshot(room.id, AbortSignal.timeout(8000))
+        if (snapshot.projectId !== projectId) return 'invalid'
+        boardResult = `plane-read open=${snapshot.open} included=${snapshot.items.length}`
+        evidence = '\n\n本轮由宿主只读拉取当前关联 Plane 的未结工作项。按优先级和期限核对卡片；需采取行动时先用 board_task show 核实该卡的负责人、依赖和已有证据。不能仅凭本地巡查旧记录决定静默。若清单未列全，先用 board_task list 补齐。\n' + JSON.stringify({ open: snapshot.open, items: snapshot.items })
+      } catch (error) {
+        const code = typeof error?.code === 'string' && /^[a-z/-]{1,40}$/.test(error.code) ? error.code : 'unavailable'
+        boardResult = `plane-read-failed code=${code}`
+        evidence = code === 'rate-limited'
+          ? '\n\n本轮 Plane 限流。先核实已有交接及授权，保留看板状态未知；等下一轮再读取，不要立即重试。'
+          : '\n\n本轮宿主没有取得当前 Plane 卡片。先用 board_task list 核对；若仍读不到，明确记录未能核对的内容及原因，不能判为没有未结工作。'
+      }
+    }
     const beforeSend = blocker(target)
     if (beforeSend) return beforeSend
-    const text = '本群尚无群目标。按已有任务看板和授权推进，记录结果或阻碍及负责人；没有可办事项时静默结束。\n' + (binding.instructions ?? binding.prompt)
+    const text = '本群尚无群目标。按已有任务看板和授权推进，记录结果或阻碍及负责人；没有可办事项时静默结束。\n' + (binding.instructions ?? binding.prompt) + evidence
     const exchangeId = createHash('sha256').update(JSON.stringify([room.id,key])).digest('hex')
     const rejected = new Error('The group or its administrator cannot receive the board check now')
-    let beforeAdmission
+    let rejection
+    const checkAdmission = () => {
+      rejection = blocker(target)
+      if (rejection) throw rejected
+    }
     try {
       await rt.deliver({ roomId:room.id, toId:binding.adminId, sessionId:target, role:'room', fromName:'DS Bot', text,
-        exchangeId, note:'scheduled group board check' }, {
-        beforeAdmission() {
-          beforeAdmission = blocker(target)
-          if (beforeAdmission) throw rejected
+        exchangeId, note:'scheduled group board check', shouldEnqueue() { checkAdmission(); return true } }, {
+        beforeAdmission: checkAdmission,
+        afterAdmission() {
+          if (boardResult) rt.noteFailure?.({ level:'info', where:'room-schedule', sessionId:target,
+            text:`scheduled Plane board check queued room=${room.id} occurrence=${occurrenceAt} ${boardResult}` })
         },
       })
       return 'delivered'
     } catch (error) {
       if (error !== rejected) throw error
       rt.forgetDelivery?.(exchangeId)
-      return beforeAdmission
+      return rejection
     }
   }
 

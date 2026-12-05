@@ -26,7 +26,7 @@ function fixture() {
       return state.result
     },
     ensureGroupTaskSession:async()=>{state.afterResolve?.();return 'pm-in-room'},
-    deliver:async(args,guards)=>{guards.beforeAdmission();delivered.push(args)}}
+    deliver:async(args,guards)=>{guards.beforeAdmission();args.shouldEnqueue();delivered.push(args);guards.afterAdmission()}}
   installRoomScheduleDelivery(rt)
   const target=id=>hooks.get('schedule/resolve-agent')(id,async()=>agent)
   const step=(messages,more=[],number=1)=>hooks.get('agent/pre-step')({agent,step:number,turn:5,messages},
@@ -187,6 +187,52 @@ test('without a defined goal only the current group administrator receives the b
   assert.match(f.delivered[0].text,/Review the board/)
   f.state.afterResolve=()=>{f.room.admin='other'}
   await f.step([single(entry())]);assert.equal(f.delivered.length,1)
+})
+
+test('the scheduled Plane review carries current work-item evidence and records its admission', async () => {
+  const f = fixture(), diagnostics = []
+  f.state.result = 'no-goal'
+  f.rt.hasPlaneBoardAssociation = () => true
+  f.rt.planeRoomProjectId = () => 'project'
+  f.rt.planeRoomReviewSnapshot = async (roomId, signal) => {
+    assert.equal(roomId, 'room')
+    assert.equal(signal.aborted, false)
+    return { projectId:'project', open:2, items:[{ id:'current-item', state:'started' }] }
+  }
+  f.rt.noteFailure = entry => diagnostics.push(entry)
+  await f.step([single(entry())])
+  assert.equal(f.delivered.length, 1)
+  assert.equal(f.delivered[0].fromName, 'DS Bot')
+  assert.match(f.delivered[0].text, /"open":2,"items":\[\{"id":"current-item","state":"started"\}\]/)
+  assert.match(f.delivered[0].text, /board_task show/)
+  assert.match(diagnostics[0].text, /queued room=room .*plane-read open=2 included=1$/)
+})
+
+test('a failed Plane read remains unknown and a rebound project invalidates the old review before enqueue', async () => {
+  const f = fixture(), diagnostics = []
+  let connection = 'original-server'
+  f.state.result = 'no-goal'
+  f.rt.hasPlaneBoardAssociation = () => true
+  f.rt.planeRoomProjectId = () => 'project'
+  f.rt.planeRoomReviewScope = () => connection
+  f.rt.noteFailure = entry => diagnostics.push(entry)
+  f.rt.planeRoomReviewSnapshot = async () => { throw Object.assign(new Error('sensitive response'), { code:'request-failed' }) }
+  await f.step([single(entry())])
+  assert.equal(f.delivered.length, 1)
+  assert.match(f.delivered[0].text, /board_task list.*不能判为没有未结工作/)
+  assert.doesNotMatch(f.delivered[0].text, /sensitive response/)
+  assert.match(diagnostics[0].text, /plane-read-failed code=request-failed$/)
+
+  f.rt.planeRoomReviewSnapshot = async () => ({ projectId:'project', open:1, items:[{ id:'old-project-item' }] })
+  f.rt.deliver = async (args, guards) => {
+    guards.beforeAdmission()
+    connection = 'different-server-same-project-id'
+    args.shouldEnqueue()
+    assert.fail('A switched project must not receive the old board evidence')
+  }
+  await f.step([single(entry())])
+  assert.equal(f.delivered.length, 1)
+  assert.equal(diagnostics.length, 1)
 })
 
 const change = id => ({id:'change',source:{kind:'schedule'},content:[{type:'text',text:
