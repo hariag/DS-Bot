@@ -1420,7 +1420,8 @@ test('real DSH ToolsService + ReactLoopAgent contract: mail_* unmount/restore wi
     execute: async () => 'ok',
   })
   let schemaReads = 0
-  host.ctx.tools.schemas = (agent) => { schemaReads += 1; return root.tools.schemas(agent) }
+  delete host.ctx.tools.schemas
+  host.ctx.tools.getAll = (agent) => { schemaReads += 1; return root.tools.getAll(agent) }
   let localCliNotifications = 0
   rt.notifyLocalAgentToolsChanged = () => { localCliNotifications += 1 }
   root.on('tools/change', () => {
@@ -1458,7 +1459,7 @@ test('real DSH ToolsService + ReactLoopAgent contract: mail_* unmount/restore wi
   await created({ agent: agentA })
   await created({ agent: agentB })
 
-  const namesOf = (agent) => root.tools.schemas(agent).map(s => s.name)
+  const namesOf = (agent) => root.tools.getAll(agent).map(tool => tool.name)
   assert.equal(namesOf(agentA).includes('mail_search'), true)
   assert.equal(namesOf(agentA).includes('mail_send'), true)
   assert.equal(namesOf(agentA).includes('mcp__notion__search'), true)

@@ -232,7 +232,7 @@ test('the settings form shows a Connectors card with one switch per ready connec
   const rows = rendered.filter(node => node.props?.label !== undefined && typeof node.props.onChange === 'function' && node.props.hint === undefined && node.type.name === 'SwitchRow')
   assert.deepEqual(rows.map(row => [row.props.label, row.props.on, row.props.disabled]), [['GitHub', true, false]])
   rows[0].props.onChange(false)
-  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [['gh', { offFor: ['other', 'b'] }]])
+  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [['gh', { botId: 'b', enabled: false }]])
   const empty = named(walk(BotSettingsForm({ bot, roster: { ...roster, connectors: { connectors: [connectors.connectors[1]] } }, actions, run: fn => fn })), 'BotConnectors')
   assert.equal(empty.type(empty.props), null)
 })
@@ -280,13 +280,13 @@ test('local CLI Bots disable MCP connector switches with a note while keeping Ma
     )
     const note = rendered.find(node => node.props?.className === 'bt-set-hint')
     assert.equal(note?.props?.children?.[0], 'MCP connectors do not reach local agents. Local agents use their own integrations.')
-    // Disabled MCP switches never write offFor.
+    // Disabled MCP switches never update the connector.
     rows[1].props.onChange(true)
     rows[2].props.onChange(true)
     assert.equal(calls.length, 0)
     // Mailbox is bridged via rt.teamTools and stays interactive.
     rows[0].props.onChange(false)
-    assert.deepEqual(JSON.parse(JSON.stringify(calls)), [['mail', { offFor: ['other', 'b'] }]])
+    assert.deepEqual(JSON.parse(JSON.stringify(calls)), [['mail', { botId: 'b', enabled: false }]])
   }
 
   // When only Mailbox is connected, no MCP warning note is shown.
@@ -321,7 +321,7 @@ test('local CLI Bots disable MCP connector switches with a note while keeping Ma
       [['GitHub', true, false], ['Notion', true, false], ['Mailbox', true, false]],
     )
     modelRows[0].props.onChange(false)
-    assert.deepEqual(JSON.parse(JSON.stringify(calls)), [['github', { offFor: ['b'] }]])
+    assert.deepEqual(JSON.parse(JSON.stringify(calls)), [['github', { botId: 'b', enabled: false }]])
   }
 })
 

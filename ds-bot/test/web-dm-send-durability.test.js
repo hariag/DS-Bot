@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { cpSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, delimiter, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { after, test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -782,10 +782,17 @@ test('Issue #3035: Web DM send that itself triggers a real folder part-switch co
 })
 
 test('Issue #3035: local-agent route Bot confirms Web DM durability cleanly without hanging or false-failing', async (t) => {
+  // Use normal executable lookup so Node installed under Program Files is accepted.
+  const originalPath = process.env.PATH
+  process.env.PATH = [dirname(process.execPath), originalPath].filter(Boolean).join(delimiter)
+  t.after(() => {
+    if (originalPath === undefined) delete process.env.PATH
+    else process.env.PATH = originalPath
+  })
   const host1 = await createRealDshWebHost(t)
   const added = await host1.postBot('local-agent-add', {
     name: 'Fake ACP Durability',
-    command: process.execPath,
+    command: basename(process.execPath),
     args: [FAKE_ACP_FIXTURE],
   })
   assert.equal(added.status, 200)
