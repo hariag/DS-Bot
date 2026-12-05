@@ -2,23 +2,20 @@ import { createElement as h, Fragment, useCallback, useEffect, useLayoutEffect, 
 import { createPortal, flushSync } from 'react-dom'
 import { mentionSpans } from '../shared/mentions.js'
 import { call } from './api.js'
+import { failureLabelWithStatus } from './diagnostics.js'
 import { ProjectCoordinationPanel, ProjectEvent } from './project-coordination-panel.js'
 import { dateLocale, hostText, t } from './i18n.js'
 import { CheckIcon, ChevronLeftIcon, ChevronRightIcon, CloseIcon, CopyIcon, PaperclipIcon, PencilIcon, PlusIcon, SearchIcon, TrashIcon, ChatsIcon, ClockIcon, TextIcon } from './icons.js'
 import { SPRING_SHAPE } from './motion.js'
 import { PlaneBoard, PlaneBoardStatus, usePlaneBoardSource } from './plane-board.js'
+import { boardPortalOwner, pruneDetachedTaskBoardPortals } from './task-board-portal.js'
+
+export { OPEN, STATUS_KEY, taskUrgency } from './group-task-board.js'
+export { pruneDetachedTaskBoardPortals } from './task-board-portal.js'
 
 // The board is a global overlay. Only the most recently mounted instance may
 // stay open; mounting another one closes the previous instance first.
 let activeBoardInstance = null
-// A stale DOM copy keeps the marker without retaining the live React anchor.
-const boardPortalOwner = Symbol.for('ds-bot.task-board.owner')
-
-export function pruneDetachedTaskBoardPortals(doc = globalThis.document) {
-  for (const portal of doc?.querySelectorAll('[data-bt-board-portal]') ?? []) {
-    if (!portal[boardPortalOwner]?.isConnected) portal.remove()
-  }
-}
 
 // A stalled host response must not leave the board on "Loading…" forever.
 const BOARD_LIST_TIMEOUT_MS = 15_000
@@ -48,7 +45,7 @@ const TASK_TYPES = [
 // A block DS Bot set from how the member's work ended, not one the Bot reported.
 const blockedReason = blocked => blocked?.cause === 'stopped' ? t('Stopped by the user')
   : blocked?.cause === 'restarted' ? t('Not updated after a restart')
-    : blocked?.code ? t('Its model call failed ({code})', { code: `${blocked.code}${blocked.status ? ` ${blocked.status}` : ''}` }) : ''
+    : blocked?.code ? t('Its model call failed ({code})', { code: failureLabelWithStatus(blocked.code, blocked.status) }) : ''
 
 const TASK_TYPE_LABELS = Object.fromEntries(TASK_TYPES)
 const TASK_TYPE_KEYS = new Set(TASK_TYPES.map(([id]) => id))

@@ -36,5 +36,5 @@ export function pollDelay(base, unchanged, networkFailures = 0) {
  */
 export function needsIdleSample(computer, settings) {
   return Object.values(computer?.bots ?? {}).some(entry => entry?.waitingFor === 'user-idle')
-    || Object.values(settings?.bots ?? {}).some(bot => bot?.level === 'foreground')
+    || Object.values(settings?.bots ?? {}).some(bot => bot?.level === 'foreground' || bot?.level === 'full')
 }

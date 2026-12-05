@@ -1083,10 +1083,10 @@ export function install(rt) {
   // in `book`, deduplicating by record.id. Returns true only when every incoming record
   // is confirmed on disk (either already present on an existing book file or atomically
   // written); returns false on write failure, read-only transition, or concurrent drop(book).
-  async function mergeRecords(book, incoming) {
+  async function mergeRecords(book, incoming, transform) {
     if (!writes()) return false
     const list = Array.isArray(incoming) ? incoming.filter(record => record !== null && typeof record === 'object') : []
-    if (list.length === 0) return true
+    if (list.length === 0 && transform === undefined) return true
     // Snapshot drop generation and pre-existing in-memory membership synchronously at call time,
     // and track any synchronous `append()` calls queued after this run so they are never written
     // twice on disk and concurrent cold `open()` never duplicates existing disk events in RAM.
@@ -1139,8 +1139,10 @@ export function install(rt) {
             deduped.push(record)
           }
         }
-        if (existingOnDisk && deduped.length === 0) return true
-        const merged = deduped.length > 0 ? [...deduped, ...current] : [...current]
+        if (existingOnDisk && deduped.length === 0 && transform === undefined) return true
+        const combined = deduped.length > 0 ? [...deduped, ...current] : current
+        const merged = transform === undefined ? combined : combined.map(transform)
+        if (existingOnDisk && deduped.length === 0 && merged.every((record, i) => record === current[i])) return true
         if (merged.length === 0) return true
         const snapshot = merged.map(record => `${JSON.stringify(record)}\n`).join('')
         await mkdir(dir, { recursive: true })
@@ -1477,9 +1479,9 @@ export function install(rt) {
       }
       return out
     },
-    searchGroup: (book, query, options) => {
+    searchGroup: (book, query, options, project) => {
       const entry = open(book)
-      if (entry.shards.length === 0 && (entry.pendingPrepends?.length ?? 0) === 0) {
+      if (project === undefined && entry.shards.length === 0 && (entry.pendingPrepends?.length ?? 0) === 0) {
         return searchGroupBook(entry.records, query, options)
       }
       const terms = [...new Set(String(query ?? '').toLowerCase().slice(0, GROUP_QUERY_MAX).split(/\s+/).filter(Boolean))].slice(0, GROUP_TERMS_MAX)
@@ -1500,6 +1502,10 @@ export function install(rt) {
         return row ? JSON.parse(row.payload) : undefined
       }
 
+      const projectLine = record => record === undefined ? undefined : (project?.(record) ?? record)
+      const projectedText = line => typeof line?.text === 'string' ? line.text.toLowerCase() : ''
+      const matches = text => typeof text === 'string' && text !== ''
+        && terms.every(term => text.includes(term))
       const tryPush = (hit, prevRecord, nextRecord) => {
         if (skipped < offset) {
           skipped += 1
@@ -1511,8 +1517,8 @@ export function install(rt) {
         }
         results.push({
           ...hit,
-          before: prevRecord ? groupLineOf(prevRecord) : undefined,
-          after: nextRecord ? groupLineOf(nextRecord) : undefined,
+          before: groupLineOf(projectLine(prevRecord)),
+          after: groupLineOf(projectLine(nextRecord)),
         })
         return false
       }
@@ -1522,9 +1528,10 @@ export function install(rt) {
       for (let at = entry.records.length - 1; at >= 0; at -= 1) {
         const record = entry.records[at]
         if (before !== undefined && !(Number.isInteger(record?.seq) && record.seq < before)) continue
-        const text = lowerHot(at, record?.text)
-        if (text === '' || !terms.every(term => text.includes(term))) continue
-        const hit = groupLineOf(record)
+        const line = projectLine(record)
+        const text = project === undefined ? lowerHot(at, line?.text) : projectedText(line)
+        if (!matches(text)) continue
+        const hit = groupLineOf(line)
         if (hit === undefined) continue
         const prev = at > 0 ? entry.records[at - 1] : shardEdgeRow(entry.shards.length - 1, 'last')
         const next = at + 1 < entry.records.length ? entry.records[at + 1] : undefined
@@ -1532,8 +1539,10 @@ export function install(rt) {
       }
 
       // 2. SQLite shards newest-first.
-      const termSql = terms.map(() => "text_lower LIKE ? ESCAPE '\\'").join(' AND ')
-      const termParams = terms.map(term => `%${escapeLike(term)}%`)
+      // The indexed raw text can omit matches introduced by projection, and can
+      // include text the caller must not be able to search for.
+      const termSql = project === undefined ? terms.map(() => "text_lower LIKE ? ESCAPE '\\'").join(' AND ') : '1 = 1'
+      const termParams = project === undefined ? terms.map(term => `%${escapeLike(term)}%`) : []
       for (let s = entry.shards.length - 1; s >= 0; s -= 1) {
         const shard = entry.shards[s]
         if (before !== undefined && shard.minSeq !== null && shard.minSeq >= before) continue
@@ -1541,10 +1550,12 @@ export function install(rt) {
           ? `SELECT idx, payload FROM records WHERE seq IS NOT NULL AND seq < ? AND ${termSql} ORDER BY idx DESC`
           : `SELECT idx, payload FROM records WHERE ${termSql} ORDER BY idx DESC`
         const full = readShard(shardsDir, shard.file, db => {
-          const matched = before !== undefined ? db.prepare(sql).all(before, ...termParams) : db.prepare(sql).all(...termParams)
+          const statement = db.prepare(sql)
+          const matched = before !== undefined ? statement.iterate(before, ...termParams) : statement.iterate(...termParams)
           for (const row of matched) {
-            const record = JSON.parse(row.payload)
-            const hit = groupLineOf(record)
+            const line = projectLine(JSON.parse(row.payload))
+            if (project !== undefined && !matches(projectedText(line))) continue
+            const hit = groupLineOf(line)
             if (hit === undefined) continue
             const prevRow = db.prepare('SELECT payload FROM records WHERE idx < ? ORDER BY idx DESC LIMIT 1').get(row.idx)
             const nextRow = db.prepare('SELECT payload FROM records WHERE idx > ? ORDER BY idx ASC LIMIT 1').get(row.idx)
@@ -1562,10 +1573,9 @@ export function install(rt) {
       for (let at = pre.length - 1; at >= 0; at -= 1) {
         const record = pre[at]
         if (before !== undefined && !(Number.isInteger(record?.seq) && record.seq < before)) continue
-        if (typeof record?.text !== 'string') continue
-        const lower = record.text.toLowerCase()
-        if (!terms.every(term => lower.includes(term))) continue
-        const hit = groupLineOf(record)
+        const line = projectLine(record)
+        if (!matches(projectedText(line))) continue
+        const hit = groupLineOf(line)
         if (hit === undefined) continue
         const prev = at > 0 ? pre[at - 1] : undefined
         const next = at + 1 < pre.length ? pre[at + 1] : (entry.shards.length > 0 ? shardEdgeRow(0, 'first') : entry.records[0])
