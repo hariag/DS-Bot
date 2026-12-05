@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
+import { Context } from '@deepseek-ai/cordis'
+import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { createUserMessage, LlmAdapter } from '@deepseek-ai/dsh-llm'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import { installRoomScheduleDelivery } from '../src/host/room-schedule-delivery.js'
 import { openHost } from './inbox-team.js'
 
@@ -12,13 +16,13 @@ const batch = entries => ({id:'batch',source:{kind:'schedule'},content:[{type:'t
   '[SCHEDULE REMINDER BATCH]\nreminders_json: '+JSON.stringify(entries)}]})
 const context = {id:'ctx',source:{kind:'runtime-context',form:'snapshot'}}
 
-function fixture(restored) {
+function fixture(restored, { nativeContext, nativeAgent } = {}) {
   let room=restored ?? {id:'room',admin:'pm',sessions:{pm:'pm-in-room'}},agent
   const state={busy:false,result:'admitted',replaceOnLoad:false}
   const hooks=new Map(),calls=[],native=[],delivered=[],cleanups=[],warnings=[]
-  agent={id:'root',session:{id:'root'},followup:m=>native.push(m),whenIdle:()=>Promise.resolve(1)}
+  agent=nativeAgent ?? {id:'root',session:{id:'root'},followup:m=>native.push(m),whenIdle:()=>Promise.resolve(1)}
   const replaceRoom=()=>{room={...room,sessions:{...room.sessions}};agent={...agent,session:{...agent.session}}}
-  const rt={ctx:{on:(name,fn)=>hooks.set(name,fn),effect:fn=>{const cleanup=fn();if(typeof cleanup==='function')cleanups.push(cleanup)}},load:async()=>{if(state.replaceOnLoad){state.replaceOnLoad=false;replaceRoom()}},roomOf:id=>['root','room'].includes(id)?room:undefined,
+  const rt={ctx:{on:(name,fn,options)=>{hooks.set(name,fn);nativeContext?.on(name,fn,options)},effect:fn=>{const cleanup=fn();if(typeof cleanup==='function')cleanups.push(cleanup)}},load:async()=>{if(state.replaceOnLoad){state.replaceOnLoad=false;replaceRoom()}},roomOf:id=>['root','room'].includes(id)?room:undefined,
     state:{ get rooms() { return { room } } },
     save:async options=>{assert.equal(options.required,true);state.savedRoom=structuredClone(room)},
     warn:(...args)=>warnings.push(args),
@@ -43,7 +47,7 @@ function fixture(restored) {
   const step=(messages,more=[],number=1)=>hooks.get('agent/pre-step')({agent,step:number,turn:5,messages},
     async()=>({kind:'enter',messages:[...messages,...more,context]}))
   return {get room(){return room},get agent(){return agent},state,rt,calls,native,delivered,target,step,warnings,
-    replaceRoom, recover: () => recovery(),
+    replaceRoom, recover: () => recovery(), flush: (session = agent.session) => hooks.get('session/flush')(session),
     dispose:()=>{for(const cleanup of cleanups)cleanup()}}
 }
 
@@ -166,12 +170,10 @@ test('a native Plane occurrence in a busy room survives restart and waits for th
   first.state.busy = true
   const agent = await first.target('root')
   const message = single(entry())
-  const nativeTimers = await captureTimers(async () => agent.followup(message))
-  assert.deepEqual(first.native, [message], 'native receipt can recover the verified envelope before host pre-step')
-  assert.deepEqual(nativeTimers, [])
-  const human = { id:'work', source:{kind:'user'} }
   const beforeRestart = await captureTimers(async () => {
-    assert.deepEqual((await first.step([message, human])).messages, [human, context])
+    agent.followup(message)
+    assert.deepEqual(first.native, [], 'the busy Plane occurrence must never enqueue a root turn')
+    await first.flush()
   })
   assert.equal(beforeRestart.length, 1)
   assert.deepEqual(first.calls, [])
@@ -179,7 +181,7 @@ test('a native Plane occurrence in a busy room survives restart and waits for th
   assert.equal(saved.scheduledPlaneReview.phase, 'pending')
   assert.equal(saved.scheduledPlaneReview.key, JSON.stringify(['managed', at]))
   assert.doesNotMatch(JSON.stringify(saved.scheduledPlaneReview), /Review the board/)
-  assert.deepEqual(first.warnings.map(value => value.slice(1)), [[Date.parse(at), 'pending', 'competing-traffic']])
+  assert.deepEqual(first.warnings.map(value => value.slice(1)), [[Date.parse(at), 'pending', 'room-busy']])
   first.dispose()
 
   const restored = fixture(saved)
@@ -204,6 +206,119 @@ test('a native Plane occurrence in a busy room survives restart and waits for th
   beforeRestart[0].callback()
   await settle()
   assert.deepEqual(first.delivered, [])
+})
+
+test('the native checkpoint fences overlapping flushes for this Session only and preserves ordinary input', async t => {
+  const f = fixture()
+  t.after(() => f.dispose())
+  bindPlane(f)
+  const proxy = await f.target('root')
+  const gate = Promise.withResolvers()
+  const saving = Promise.withResolvers()
+  const originalSave = f.rt.save
+  let writes = 0
+  f.rt.save = async options => { ++writes; saving.resolve(); await gate.promise; await originalSave(options) }
+  const timers = await captureTimers(async () => {
+    proxy.followup(batch([entry(), entry('ordinary', 'Custom reminder')]))
+    assert.equal(f.native.length, 1)
+    assert.match(f.native[0].content[0].text, /"ordinary"/)
+    assert.doesNotMatch(f.native[0].content[0].text, /"managed"/)
+    let acknowledged = 0
+    const flushes = [f.flush().then(() => ++acknowledged), f.flush().then(() => ++acknowledged)]
+    await f.flush({ id:f.agent.session.id })
+    await saving.promise
+    try {
+      assert.equal(writes, 1)
+      assert.equal(acknowledged, 0)
+    } finally { gate.resolve() }
+    await Promise.all(flushes)
+    assert.equal(acknowledged, 2)
+  })
+  assert.equal(timers.length, 1)
+  assert.equal(f.state.savedRoom.scheduledPlaneReview.phase, 'pending')
+  assert.deepEqual(f.warnings.map(value => value.slice(1)), [[Date.parse(at), 'pending', 'competing-traffic']])
+})
+
+test('native flush rejects a busy Plane occurrence whose store write fails', async t => {
+  const f = fixture()
+  t.after(() => f.dispose())
+  bindPlane(f)
+  f.state.busy = true
+  f.rt.save = async () => { throw new Error('durable write failed') }
+  const proxy = await f.target('root')
+  const timers = await captureTimers(async () => {
+    proxy.followup(single(entry()))
+    await assert.rejects(f.flush(), /durable write failed/)
+  })
+  assert.deepEqual(f.native, [])
+  assert.equal(f.room.scheduledPlaneReview, undefined)
+  assert.deepEqual(timers, [])
+})
+
+test('a busy native Plane checkpoint does not adopt a rebound project', async t => {
+  const f = fixture()
+  t.after(() => f.dispose())
+  bindPlane(f)
+  f.state.busy = true
+  const proxy = await f.target('root')
+  const timers = await captureTimers(async () => {
+    proxy.followup(single(entry()))
+    bindPlane(f, 'rebound-server/fixture-project')
+    await f.flush()
+  })
+  assert.deepEqual(f.native, [])
+  assert.equal(f.room.scheduledPlaneReview, undefined)
+  assert.deepEqual(timers, [])
+})
+
+test('the pinned native loop processes the ordinary message behind a busy Plane reminder', async t => {
+  const ctx = new Context()
+  t.after(() => ctx.fiber.dispose())
+  await mountAgentLoopTestDependencies(ctx)
+  const errors = []
+  ctx.on('agent/error', info => errors.push(info.error?.stack))
+  const started = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  let turns = 0
+  class Model extends LlmAdapter {
+    async resolveModel(provider, id) {
+      return { provider, id, name:id, inputModalities:['text'], context:{ contextWindow:100_000 } }
+    }
+    async *stream() {
+      if (++turns === 1) { started.resolve(); await release.promise }
+      yield { type:'block-start', index:0, blockType:'text' }
+      yield { type:'text-delta', index:0, text:'Reviewed.' }
+      yield { type:'block-end', index:0, block:{ type:'text', text:'Reviewed.' } }
+      yield { type:'finish', reason:{ kind:'stop' } }
+    }
+  }
+  ctx.llm.registerAdapter(['mock'], new Model())
+  const harness = await mountAgentLoopTestHarness(ctx)
+  const agent = await harness.create(SessionId('root'), { provider:'mock', model:'mock' })
+  const f = fixture(undefined, { nativeContext:ctx, nativeAgent:agent })
+  t.after(() => f.dispose())
+  bindPlane(f)
+  f.rt.roomBusyForPatrol = () => agent.status === 'running'
+  const user = text => createUserMessage({ source:{ kind:'user' }, content:[{ type:'text', text }] })
+  const first = user('Initial work')
+  const later = user('Later work')
+  const scheduled = createUserMessage({ source:{ kind:'schedule' }, content:single(entry()).content })
+  agent.followup(first)
+  try {
+    await started.promise
+    const proxy = await f.target('root')
+    proxy.followup(scheduled)
+    agent.followup(later)
+    assert.equal(await ctx.sessions.flush(agent.session), true)
+    assert.deepEqual(agent.inbox.nextTurn.map(message => message.id), [later.id])
+  } finally { release.resolve() }
+  await agent.whenIdle()
+  const events = agent.session.snapshotEvents()
+  const messages = events.filter(event => event.type === 'user/message')
+  assert.equal(turns, 2, errors.join('\n'))
+  assert.deepEqual(messages.filter(event => event.data.source?.kind === 'user').map(event => event.data.id), [first.id, later.id])
+  assert.equal(agent.inbox.nextTurn.length, 0)
+  assert.equal(f.state.savedRoom.scheduledPlaneReview.phase, 'pending')
 })
 
 test('restart resumes only the board check after a durable no-goal claim and never replays a possible admission', async t => {

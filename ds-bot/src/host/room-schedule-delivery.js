@@ -62,6 +62,7 @@ function keepEntries(message, frame, accept) {
 export function installRoomScheduleDelivery(rt) {
   const skippedTurns = new Map()
   const retriggers = new Map()
+  const nativeCheckpoints = new WeakMap()
   let disposed = false
   const known = id => rt.isManagedRoomScheduleId?.(id) === true
   function bindingFor(entry, sessionId) {
@@ -115,6 +116,39 @@ export function installRoomScheduleDelivery(rt) {
       promptHash:digest(binding.prompt), scopeHash })
   }
 
+  // The native scheduler flushes this exact Session before committing its
+  // reminder receipt. Keep an occupied managed reminder out of its Agent
+  // queue, but require the deferred occurrence to be saved at that checkpoint.
+  rt.ctx.on('session/flush', session => {
+    const pending = nativeCheckpoints.get(session)
+    if (!pending) return
+    return pending.finally(() => {
+      if (nativeCheckpoints.get(session) === pending) nativeCheckpoints.delete(session)
+    })
+  })
+  function deferNativePlaneReview(session, room, binding, entry, reason) {
+    const key = JSON.stringify([entry.schedule_id, entry.occurrence_at])
+    const scope = planeScopeOf(room)
+    const previous = nativeCheckpoints.get(session)
+    const pending = Promise.resolve(previous).catch(() => {}).then(async () => {
+      const currentRoom = rt.roomOf(room.id)
+      // This runs inside the scheduler's delivery lease. Only consult the
+      // already verified catalog here, since refreshing it may wait for the lease.
+      const currentBinding = rt.managedRoomSchedule?.(entry.schedule_id, session.id)
+      if (!currentRoom || !planeLinkedFor(currentRoom) || currentBinding?.roomId !== room.id
+        || currentBinding.adminId !== binding.adminId || currentBinding.prompt !== binding.prompt
+        || planeScopeOf(currentRoom) !== scope) return
+      if (disposed || rt.readOnly?.() !== undefined) throw new Error('The deferred Plane occurrence cannot be saved by this host.')
+      if (await retainPlaneReview(currentRoom, currentBinding, key, session.id)) {
+        retryScheduledReview(currentRoom, currentBinding, key, { durable:true, reason })
+      }
+    })
+    nativeCheckpoints.set(session, pending)
+    // A later native flush receives the failure. A scheduler canceled before
+    // requesting that flush must not leave an unhandled rejection.
+    void pending.catch(() => {})
+  }
+
   rt.ctx.on('schedule/resolve-agent', async (sessionId, next) => {
     const [agent] = await Promise.all([next(), rt.load()])
     // Catalog reads must not edit schedules while DSH owns its delivery lock.
@@ -130,11 +164,10 @@ export function installRoomScheduleDelivery(rt) {
           if (!binding) return false
           const room = rt.roomOf(binding.roomId)
           if (room) supersedeRetry(room.id, Date.parse(entry.occurrence_at))
-          // Keep the verified native envelope in the inbox until pre-step can
-          // persist the deferred Plane occurrence. Only that hook may consume it.
-          if (room && planeLinkedFor(room) && rt.readOnly?.() === undefined) return true
           const occupied = ordinary || busy(room, message.id)
-          if (occupied) retryScheduledReview(room, binding, JSON.stringify([entry.schedule_id, entry.occurrence_at]))
+          if (occupied && room && planeLinkedFor(room) && rt.readOnly?.() === undefined) {
+            deferNativePlaneReview(target.session, room, binding, entry, ordinary ? 'competing-traffic' : 'room-busy')
+          } else if (occupied) retryScheduledReview(room, binding, JSON.stringify([entry.schedule_id, entry.occurrence_at]))
           return !occupied
         }) : message
         skipped = !remaining
