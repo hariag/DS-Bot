@@ -204,7 +204,61 @@ test('board_task reads only the bounded comments requested for the bound card be
   const later = await call({ action: 'show', task_id: taskId, include_comments: true })
   assert.equal(later.patrolCoverage, undefined)
   assert.equal(requests.filter(request => request.route?.endsWith('/comments/')).length, 2)
+
+  const beforeRecovery = requests.length
+  await rt.beginPlanePatrolCoverage(adminSession, roomId, 'recover-inventory', undefined)
+  rt.live.set(adminSession, { turn: 14, info: { exchangeId: 'recover-inventory' } })
+  const recovery = await call({ action: 'list', query: 'no matching cards' })
+  assert.deepEqual(recovery.items, [])
+  assert.deepEqual(recovery.patrolCoverage, { total: 1, outside: 0, remaining: [{ id: taskId, identifier: item.identifier }] })
+  assert.equal(requests.slice(beforeRecovery).filter(request => request.route === 'work-items/').length, 1)
+  assert.equal((await report(rt, exec, [])).status, 'incomplete')
+
+  const beforeRateLimit = requests.length
+  await rt.beginPlanePatrolCoverage(adminSession, roomId, 'rate-limited-inventory', undefined, { rateLimited: true })
+  rt.live.set(adminSession, { turn: 15, info: { exchangeId: 'rate-limited-inventory' } })
+  await assert.rejects(call({ action: 'list' }), { code: 'rate-limited' })
+  await assert.rejects(call({ action: 'show', task_id: taskId, include_comments: true }), { code: 'rate-limited' })
+  assert.equal(requests.length, beforeRateLimit)
+  assert.equal((await report(rt, exec, [])).reason, 'rate-limited')
   assert.ok(requests.every(request => request.method === 'GET' && routes.has(request.route)))
+})
+
+test('a scheduled review without project inventory cannot mistake a single verified card for a complete decision report', async t => {
+  const { rt, exec, room } = await patrolHost(t)
+  await rt.beginPlanePatrolCoverage(adminSession, roomId, 'missing-inventory', undefined)
+  rt.live.get(adminSession).info = { exchangeId: 'missing-inventory' }
+  rt.notePlaneReviewEvidence(exec, room, reviewedTask())
+  for (const decisions of [[], [decision()]]) {
+    const result = await report(rt, exec, decisions)
+    assert.equal(result.status, 'inventory-unavailable')
+    assert.equal(result.checked, 1)
+  }
+  assert.deepEqual(rt.inboxView().items, [])
+})
+
+test('turn completion reports coverage only for the admitted patrol exchange', async t => {
+  const { ctx, rt, exec, room } = await patrolHost(t)
+  const messages = []
+  rt.noteFailure = entry => messages.push(entry.text)
+  const listener = ctx.listeners.get('session/event').find(fn => fn.name === 'trackPlanePatrolTurn')
+  const on = (type, data) => listener({ id: adminSession }, { type, data })
+  await rt.beginPlanePatrolCoverage(adminSession, roomId, 'review-without-report', { items: [{ id: taskId }] })
+  on('user/message', { source: { kind: 'bot', roomId, exchangeId: 'unrelated' } })
+  on('turn/end', { turn: 12 })
+  assert.equal(messages.length, 0)
+  on('user/message', { source: { kind: 'bot', roomId, exchangeId: 'review-without-report' } })
+  on('turn/end', { turn: 12 })
+  assert.match(messages.pop(), /review-finished .*report=missing checked=0 remaining=1$/)
+
+  await rt.beginPlanePatrolCoverage(adminSession, roomId, 'review-with-report', { items: [{ id: taskId }] })
+  rt.live.set(adminSession, { turn: 13, info: { exchangeId: 'review-with-report' } })
+  on('user/message', { source: { kind: 'bot', roomId, exchangeId: 'review-with-report' } })
+  rt.notePlaneReviewEvidence(exec, room, reviewedTask())
+  assert.equal((await report(rt, exec, [])).status, 'no-decisions')
+  on('turn/end', { turn: 13 })
+  assert.match(messages.pop(), /review-finished .*report=no-decisions checked=1 remaining=0$/)
+  assert.equal(rt.planePatrolRemaining(exec, roomId), undefined)
 })
 
 test('a scheduled Plane report leaves an unrelated active Chief view in place', async t => {
@@ -397,6 +451,25 @@ test('scheduled Plane coverage stays with the admitted group session and exchang
   rt.live.set(adminSession, { turn: 13, info: { exchangeId: 'later-group-message' } })
   rt.notePlaneReviewEvidence(exec, room, first)
   assert.equal((await report(rt, exec, [decision()])).status, 'published')
+  assert.equal(rt.inboxView().items.length, 1)
+})
+
+test('a scheduled review cannot move an execution gate to a different date with the same clock time', async t => {
+  const { rt, exec, room } = await patrolHost(t)
+  const task = reviewedTask()
+  task.commentEvidence.comments[0].text = '采样结束是2026年12月5日23:23。后续检查安排在2026年12月6日08:00。'
+  const exchangeId = 'dated-execution-gate'
+  await rt.beginPlanePatrolCoverage(adminSession, roomId, exchangeId, { items: [{ id: task.id }] })
+  rt.live.get(adminSession).info = { exchangeId }
+  rt.notePlaneReviewEvidence(exec, room, task)
+
+  const wrong = await report(rt, exec, [decision({ deadline: '', condition: '只可在 2026-12-06 23:23 之后执行。' })])
+  assert.equal(wrong.status, 'unsupported-time')
+  assert.deepEqual(wrong.unsupported, ['2026-12-06 23:23'])
+  assert.equal(rt.inboxView().items.length, 0)
+
+  const correct = await report(rt, exec, [decision({ deadline: '', condition: '只可在 2026-12-05 23:23 之后执行。' })])
+  assert.equal(correct.status, 'published')
   assert.equal(rt.inboxView().items.length, 1)
 })
 

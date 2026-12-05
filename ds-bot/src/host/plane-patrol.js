@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { checkShownView } from 'deep-view/core'
+import { SOURCE_KIND } from './constants.js'
 import { chineseRolePrompt } from './prompt-language.mjs'
 import { selectPlanePatrolBatch } from './plane-patrol-rotation.js'
 
@@ -11,18 +12,39 @@ const text = (value, limit) => typeof value === 'string' ? value.trim().slice(0,
 const normalized = value => typeof value === 'string' ? value.trim().replace(/\s+/gu, ' ') : ''
 const clocks = value => [...String(value ?? '').matchAll(/(?<![\d:])([01]?\d|2[0-3]):([0-5]\d)(?::([0-5]\d))?(?![\d:])/g)]
   .map(([, hours, minutes, seconds]) => `${hours.padStart(2, '0')}:${minutes}${seconds && seconds !== '00' ? ':' + seconds : ''}`)
+const calendarDate = /(?<![\d/-])(?:(?<isoYear>\d{4})[-/](?<isoMonth>\d{1,2})[-/](?<isoDay>\d{1,2})(?![\d/-])|(?:(?<zhYear>\d{4})年)?(?<zhMonth>\d{1,2})月(?<zhDay>\d{1,2})(?!\d)日?)/gu
+const clockAfterDate = /^[T\s]*(?:北京时间|凌晨|上午|下午|晚间|晚)?\s*((?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d)?)(?![\d:])/u
+
+function dates(value, aliases = false) {
+  const source = String(value ?? '')
+  return [...source.matchAll(calendarDate)].flatMap(match => {
+    const { isoYear, isoMonth, isoDay, zhYear, zhMonth, zhDay } = match.groups
+    const month = isoMonth ?? zhMonth
+    const day = isoDay ?? zhDay
+    if (Number(month) < 1 || Number(month) > 12 || Number(day) < 1 || Number(day) > 31) return []
+    const shortDate = `${month.padStart(2, '0')}-${day.padStart(2, '0')}`
+    const year = isoYear ?? zhYear
+    const date = year ? `${year}-${shortDate}` : shortDate
+    const [clock] = clocks(clockAfterDate.exec(source.slice(match.index + match[0].length))?.[1])
+    const stamped = clock ? `${date} ${clock}` : date
+    if (!aliases) return [stamped]
+    return year ? [date, shortDate, stamped, clock ? `${shortDate} ${clock}` : shortDate] : [date, stamped]
+  })
+}
 const replyLimit = /\b(?:reply|respond|confirm|approve|answer|decide)\s+(?:by|before|no later than)\b|\b(?:reply|response|decision|approval)\s+(?:deadline|due)\b|(?:答复|回复|反馈|确认|拍板|决定)(?:的)?(?:期限|时限|截止)|(?:最迟|截至|截止|请于|须于)[^。！？\n]{0,30}前[^。！？\n]{0,12}(?:答复|回复|确认|反馈|拍板)/iu
 
 function explicitDeadline(value, source) {
   const deadline = text(value, 80)
   if (!deadline) return ''
   const times = clocks(deadline)
+  const calendar = dates(deadline)
   const documented = String(source ?? '').split(/[。！？\n;；]+|[.!?](?=\s|$)/u).some(line => {
     const marker = replyLimit.exec(line)
     if (!marker) return false
     const after = line.slice(marker.index + marker[0].length, marker.index + marker[0].length + 48).split(/[,，]/u)[0]
     const clause = marker[0] + after
-    return times.length ? times.length === 1 && clocks(clause)[0] === times[0] : clause.includes(deadline)
+    if (calendar.length > 0 && !calendar.every(date => dates(clause, true).includes(date))) return false
+    return times.length ? times.length === 1 && clocks(clause)[0] === times[0] : calendar.length > 0 || clause.includes(deadline)
   })
   return documented ? deadline : ''
 }
@@ -81,12 +103,32 @@ export function installPlanePatrol(rt) {
     return coverage !== undefined && coverage.roomId === roomId && scopeOf(roomId) === coverage.scope
       && rt.live.get(id)?.info?.exchangeId === coverage.exchangeId ? coverage : undefined
   }
-  const readEvidence = (exec, roomId, taskId) => {
-    const id = exec?.agent?.id
-    const reviewed = evidence.get(id)
+  const readInTurn = (sessionId, turn, roomId, taskId) => {
+    const reviewed = evidence.get(sessionId)
     const entry = reviewed?.tasks.get(`${roomId}:${taskId}`)
-    if (entry && reviewed.turn === rt.live.get(id)?.turn && entry.scope === scopeOf(roomId)) return entry.task
+    if (entry && reviewed.turn === turn && entry.scope === scopeOf(roomId)) return entry.task
   }
+  const readEvidence = (exec, roomId, taskId) => readInTurn(exec?.agent?.id, rt.live.get(exec?.agent?.id)?.turn, roomId, taskId)
+
+  rt.ctx.on('session/event', function trackPlanePatrolTurn(session, event) {
+    const id = session?.id
+    const coverage = coverages.get(id)
+    if (!coverage) return
+    if (event.type === 'user/message') {
+      const source = event.data?.source
+      if (source?.kind === SOURCE_KIND && source.exchangeId === coverage.exchangeId && source.roomId === coverage.roomId) {
+        coverage.turn = rt.live.get(id)?.turn
+      }
+      return
+    }
+    if (event.type !== 'turn/end' || !Number.isSafeInteger(coverage.turn) || event.data?.turn !== coverage.turn) return
+    coverages.delete(id)
+    const room = rt.roomOf(coverage.roomId)
+    if (!room || coverage.scope !== scopeOf(room.id)) return
+    const checked = coverage.items?.filter(item => readInTurn(id, coverage.turn, room.id, item.id)).length
+    const missing = checked === undefined ? 'unknown' : coverage.items.length - checked
+    reportLog(id, room, 'review-finished', `exchange=${coverage.exchangeId} report=${coverage.report ?? 'missing'} checked=${checked ?? 0} remaining=${missing}`)
+  })
 
   async function reconcileTerminal(room, scope, terminal, sessionId) {
     if (terminal.size === 0 || rt.readOnly?.() !== undefined) return 0
@@ -125,13 +167,10 @@ export function installPlanePatrol(rt) {
     }
   }
 
-  rt.beginPlanePatrolCoverage = async (sessionId, roomId, exchangeId, snapshot) => {
-    const scope = scopeOf(roomId)
-    const room = rt.roomOf(roomId)
-    if (scope === undefined || !room || !snapshot || !Array.isArray(snapshot.items)) return
-    if (!coverages.has(sessionId) && coverages.size >= 128) coverages.delete(coverages.keys().next().value)
+  async function applySnapshot(sessionId, room, coverage, snapshot) {
+    const { scope, exchangeId } = coverage
     const { previous, offset, items, outside, nextOffset } = planBatch(room, scope, exchangeId, snapshot)
-    coverages.set(sessionId, { roomId, scope, exchangeId, items, inventory: snapshot.inventory, outside })
+    Object.assign(coverage, { items, inventory: snapshot.inventory, outside })
     const writable = rt.readOnly?.() === undefined
     const rotate = writable && (outside > 0 || room.planePatrolRotation) && previous?.exchangeId !== exchangeId
     if (rotate) room.planePatrolRotation = { scope, exchangeId, offset, nextOffset }
@@ -141,13 +180,36 @@ export function installPlanePatrol(rt) {
     if (outside) reportLog(sessionId, room, 'coverage-batch', `items=${items.length} outside=${outside} offset=${offset} next=${nextOffset}`)
   }
 
+  rt.beginPlanePatrolCoverage = async (sessionId, roomId, exchangeId, snapshot, { rateLimited = false } = {}) => {
+    const scope = scopeOf(roomId)
+    const room = rt.roomOf(roomId)
+    if (scope === undefined || !room) return
+    if (!coverages.has(sessionId) && coverages.size >= 128) coverages.delete(coverages.keys().next().value)
+    const coverage = { roomId, scope, exchangeId, rateLimited }
+    coverages.set(sessionId, coverage)
+    if (Array.isArray(snapshot?.items)) await applySnapshot(sessionId, room, coverage, snapshot)
+  }
+
+  rt.planePatrolInventoryStatus = (exec, roomId) => {
+    const coverage = activeCoverage(exec, roomId)
+    if (coverage && !coverage.items) return coverage.rateLimited ? 'rate-limited' : 'unavailable'
+  }
+
+  rt.acceptPlanePatrolInventory = async (exec, room, snapshot) => {
+    const coverage = activeCoverage(exec, room.id)
+    if (!coverage || coverage.items || coverage.rateLimited) return
+    const id = exec.agent.id
+    await applySnapshot(id, room, coverage, snapshot)
+    reportLog(id, room, 'inventory-recovered', `items=${coverage.items.length} outside=${coverage.outside}`)
+  }
+
   rt.planePatrolInventory = (exec, roomId) => activeCoverage(exec, roomId)?.inventory
   rt.planePatrolCachedEvidence = (exec, roomId, taskId) => {
     if (activeCoverage(exec, roomId)) return readEvidence(exec, roomId, taskId)
   }
   rt.planePatrolRemaining = (exec, roomId) => {
     const coverage = activeCoverage(exec, roomId)
-    if (coverage) return { total: coverage.items.length, outside: coverage.outside,
+    if (coverage?.items) return { total: coverage.items.length, outside: coverage.outside,
       remaining: coverage.items.filter(item => !readEvidence(exec, roomId, item.id)) }
   }
 
@@ -226,11 +288,23 @@ export function installPlanePatrol(rt) {
     if (!Array.isArray(proposed) || proposed.length > maxDecisions || new Set(proposed.map(item => item?.task_id)).size !== proposed.length) {
       refuse('Report at most six decisions, one per work item.')
     }
+    const active = activeCoverage(exec, room.id)
+    const outcome = result => {
+      if (active) active.report = result.status
+      return result
+    }
+    const missingInventory = rt.planePatrolInventoryStatus(exec, room.id)
+    if (missingInventory) {
+      reportLog(sessionId, room, 'inventory-unavailable', `reason=${missingInventory} details=${checked.length}`)
+      return outcome({ status: 'inventory-unavailable', reason: missingInventory, checked: checked.length,
+        instruction: missingInventory === 'rate-limited' ? 'Plane rate-limited this review. Leave the project unverified until a later review.'
+          : 'Read the scoped Plane work-item list before submitting any decision report for this scheduled review.' })
+    }
     const coverage = rt.planePatrolRemaining(exec, room.id)
     if (coverage?.remaining.length > 0) {
       reportLog(sessionId, room, 'incomplete', `details=${checked.length} remaining=${coverage.remaining.length}`)
-      return { status: 'incomplete', checked: checked.length, remaining: coverage.remaining,
-        instruction: 'Read each remaining work item with board_task show and include_comments:true, then submit the full decision report again.' }
+      return outcome({ status: 'incomplete', checked: checked.length, remaining: coverage.remaining,
+        instruction: 'Read each remaining work item with board_task show and include_comments:true, then submit the full decision report again.' })
     }
     const terminal = new Set(checked.filter(entry => terminalStates.has(entry.task.statusGroup)).map(entry => entry.task.id))
     if (terminal.size) {
@@ -242,7 +316,7 @@ export function installPlanePatrol(rt) {
     if (proposed.length === 0) {
       const verified = checked.length > 0 || coverage?.total === 0
       reportLog(sessionId, room, verified ? 'no-decisions' : 'unverified', `details=${checked.length}`)
-      return { status: verified ? 'no-decisions' : 'unverified', checked: checked.length, ...(coverage ? { outside: coverage.outside } : {}) }
+      return outcome({ status: verified ? 'no-decisions' : 'unverified', checked: checked.length, ...(coverage ? { outside: coverage.outside } : {}) })
     }
     const receipts = new Set(room.planePatrolReceipts ?? [])
     const decisions = []
@@ -262,12 +336,16 @@ export function installPlanePatrol(rt) {
       const timingSource = comment?.text ?? task.description
       if (coverage) {
         const sourceTimes = new Set(clocks(timingSource))
-        const unsupported = [...new Set([decision.action, decision.deadline, decision.condition].flatMap(clocks))]
+        const sourceDates = new Set(dates(timingSource, true))
+        const unsupportedClocks = [decision.action, decision.deadline, decision.condition].flatMap(clocks)
           .filter(clock => !sourceTimes.has(clock))
+        const unsupportedDates = [...dates(decision.action), ...dates(decision.condition), ...dates(decision.deadline).filter(date => date.includes(' '))]
+          .filter(date => !sourceDates.has(date))
+        const unsupported = [...new Set([...unsupportedClocks, ...unsupportedDates])]
         if (unsupported.length > 0) {
           reportLog(sessionId, room, 'unsupported-time', `task=${task.identifier ?? task.id} clocks=${unsupported.length}`)
-          return { status: 'unsupported-time', taskId: task.id, identifier: task.identifier, unsupported,
-            instruction: 'Exact clock times in action, deadline and condition must be present in the cited Plane comment, or in the original card description when no comment is cited. Correct or omit unsupported times, then submit the full report again.' }
+          return outcome({ status: 'unsupported-time', taskId: task.id, identifier: task.identifier, unsupported,
+            instruction: 'Exact dates and times in action, deadline and condition must match the cited Plane comment, or the original card description when no comment is cited. Correct or omit unsupported dates and times, then submit the full report again.' })
         }
       }
       const deadline = explicitDeadline(decision.deadline, timingSource)
@@ -284,7 +362,7 @@ export function installPlanePatrol(rt) {
     }
     if (decisions.length === 0) {
       reportLog(sessionId, room, 'already-answered', `details=${checked.length}`)
-      return { status: 'unchanged', checked: checked.length }
+      return outcome({ status: 'unchanged', checked: checked.length })
     }
     const mainId = mainOf(room, actor.id)
     const target = mainId === undefined ? undefined : rt.chatOf(mainId)
@@ -295,7 +373,7 @@ export function installPlanePatrol(rt) {
       || (existing && (!oldReport || oldReport.roomId !== room.id || oldReport.scope !== scope))) {
       const reason = target === undefined ? 'main-chat-unavailable' : 'main-chat-has-pending-card'
       reportLog(sessionId, room, reason, `details=${checked.length} items=${decisions.length}`)
-      return { status: 'deferred', reason, checked: checked.length }
+      return outcome({ status: 'deferred', reason, checked: checked.length })
     }
     const records = new Map((oldReport?.decisions ?? []).map(item => [item.id, item]))
     for (const decision of decisions) {
@@ -308,7 +386,7 @@ export function installPlanePatrol(rt) {
     const pending = [...records.values()].slice(0, maxDecisions)
     if (existing && pending.every((item, index) => item.key === oldReport.decisions[index]?.key)) {
       reportLog(sessionId, room, 'already-in-inbox', `view=${existing.id} items=${pending.length}`)
-      return { status: 'unchanged', viewId: existing.id, checked: checked.length }
+      return outcome({ status: 'unchanged', viewId: existing.id, checked: checked.length })
     }
     const card = makeCard(room, scope, mainId, pending)
     rt.state.views[target] = card
@@ -320,7 +398,7 @@ export function installPlanePatrol(rt) {
       throw error
     }
     reportLog(sessionId, room, 'inbox-published', `view=${card.id} main=${mainId} details=${checked.length} items=${pending.length}`)
-    return { status: 'published', viewId: card.id, checked: checked.length, items: pending.length, ...(coverage ? { outside: coverage.outside } : {}) }
+    return outcome({ status: 'published', viewId: card.id, checked: checked.length, items: pending.length, ...(coverage ? { outside: coverage.outside } : {}) })
   }
 }
 

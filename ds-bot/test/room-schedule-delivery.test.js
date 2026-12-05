@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import { installRoomScheduleDelivery } from '../src/host/room-schedule-delivery.js'
+import { openHost } from './inbox-team.js'
 
 const at = '2026-11-19T09:00:00.000Z'
 const entry = (id='managed', prompt='Review the board') => ({schedule_id:id,occurrence_at:at,reminder_prompt:prompt})
@@ -10,31 +12,49 @@ const batch = entries => ({id:'batch',source:{kind:'schedule'},content:[{type:'t
   '[SCHEDULE REMINDER BATCH]\nreminders_json: '+JSON.stringify(entries)}]})
 const context = {id:'ctx',source:{kind:'runtime-context',form:'snapshot'}}
 
-function fixture() {
-  let room={id:'room',admin:'pm',sessions:{pm:'pm-in-room'}},agent
+function fixture(restored) {
+  let room=restored ?? {id:'room',admin:'pm',sessions:{pm:'pm-in-room'}},agent
   const state={busy:false,result:'admitted',replaceOnLoad:false}
-  const hooks=new Map(),calls=[],native=[],delivered=[],cleanups=[]
+  const hooks=new Map(),calls=[],native=[],delivered=[],cleanups=[],warnings=[]
   agent={id:'root',session:{id:'root'},followup:m=>native.push(m),whenIdle:()=>Promise.resolve(1)}
   const replaceRoom=()=>{room={...room,sessions:{...room.sessions}};agent={...agent,session:{...agent.session}}}
   const rt={ctx:{on:(name,fn)=>hooks.set(name,fn),effect:fn=>{const cleanup=fn();if(typeof cleanup==='function')cleanups.push(cleanup)}},load:async()=>{if(state.replaceOnLoad){state.replaceOnLoad=false;replaceRoom()}},roomOf:id=>['root','room'].includes(id)?room:undefined,
+    state:{ get rooms() { return { room } } },
+    save:async options=>{assert.equal(options.required,true);state.savedRoom=structuredClone(room)},
+    warn:(...args)=>warnings.push(args),
     sessionOfRoom:()=>agent.id,resolveAgent:async id=>id===agent.id?agent:undefined,roomBusyForPatrol:()=>state.busy,isManagedRoomScheduleId:id=>id==='managed',
     managedRoomSchedule:(id,sid)=>id==='managed'&&sid===agent.id?{roomId:room.id,adminId:room.admin,prompt:'Review the board'}:undefined,
     runScheduledRoomReview:async(...args)=>{
       if(args[0]!==room||args[2]!==agent)return 'invalid'
       calls.push(args)
-      if(state.result==='no-goal')room.scheduledReviewOccurrence={key:args[1],outcome:'no-goal'}
+      if(state.result==='no-goal'){
+        room.scheduledReviewOccurrence={key:args[1],at:Date.parse(JSON.parse(args[1])[1]),outcome:'no-goal'}
+        await rt.save({required:true})
+      }
       return state.result
     },
     ensureGroupTaskSession:async()=>{state.afterResolve?.();return 'pm-in-room'},
     deliver:async(args,guards)=>{guards.beforeAdmission();args.shouldEnqueue();delivered.push(args);guards.afterAdmission()}}
-  installRoomScheduleDelivery(rt)
+  let recovery
+  const original = setInterval
+  globalThis.setInterval = callback => { recovery = callback; return { unref() {} } }
+  try { installRoomScheduleDelivery(rt) } finally { globalThis.setInterval = original }
   const target=id=>hooks.get('schedule/resolve-agent')(id,async()=>agent)
   const step=(messages,more=[],number=1)=>hooks.get('agent/pre-step')({agent,step:number,turn:5,messages},
     async()=>({kind:'enter',messages:[...messages,...more,context]}))
-  return {get room(){return room},get agent(){return agent},state,rt,calls,native,delivered,target,step,
-    replaceRoom,
+  return {get room(){return room},get agent(){return agent},state,rt,calls,native,delivered,target,step,warnings,
+    replaceRoom, recover: () => recovery(),
     dispose:()=>{for(const cleanup of cleanups)cleanup()}}
 }
+
+function bindPlane(f, scope = 'example-server/fixture-project') {
+  f.rt.hasPlaneBoardAssociation = () => true
+  f.rt.planeRoomProjectId = () => 'project'
+  f.rt.planeRoomReviewScope = () => scope
+  f.rt.planeRoomReviewSnapshot = async () => ({ projectId:'project', open:0, items:[] })
+}
+
+const settle = () => new Promise(resolve => setImmediate(resolve))
 
 async function captureTimers(run) {
   const original=setTimeout,timers=[]
@@ -139,6 +159,166 @@ test('a newer verified occurrence supersedes a deferred one without replaying bo
   assert.equal(f.delivered.length, 1)
 })
 
+test('a native Plane occurrence in a busy room survives restart and waits for the room to quiet', async t => {
+  const first = fixture()
+  t.after(() => first.dispose())
+  bindPlane(first)
+  first.state.busy = true
+  const agent = await first.target('root')
+  const message = single(entry())
+  const nativeTimers = await captureTimers(async () => agent.followup(message))
+  assert.deepEqual(first.native, [message], 'native receipt can recover the verified envelope before host pre-step')
+  assert.deepEqual(nativeTimers, [])
+  const human = { id:'work', source:{kind:'user'} }
+  const beforeRestart = await captureTimers(async () => {
+    assert.deepEqual((await first.step([message, human])).messages, [human, context])
+  })
+  assert.equal(beforeRestart.length, 1)
+  assert.deepEqual(first.calls, [])
+  const saved = first.state.savedRoom
+  assert.equal(saved.scheduledPlaneReview.phase, 'pending')
+  assert.equal(saved.scheduledPlaneReview.key, JSON.stringify(['managed', at]))
+  assert.doesNotMatch(JSON.stringify(saved.scheduledPlaneReview), /Review the board/)
+  assert.deepEqual(first.warnings.map(value => value.slice(1)), [[Date.parse(at), 'pending', 'competing-traffic']])
+  first.dispose()
+
+  const restored = fixture(saved)
+  t.after(() => restored.dispose())
+  bindPlane(restored)
+  restored.state.busy = true
+  restored.state.result = 'busy'
+  const [wake] = await captureTimers(() => restored.recover())
+  assert.equal(wake.delay, 15_000)
+  assert.deepEqual(restored.warnings.map(value => value.slice(1)), [[Date.parse(at), 'pending', 'host-recovery']])
+  const [second] = await captureTimers(async () => { wake.callback(); await settle() })
+  assert.equal(second.delay, 30_000)
+  assert.deepEqual(restored.calls, [])
+  assert.deepEqual(restored.delivered, [])
+  restored.state.busy = false
+  restored.state.result = 'no-goal'
+  second.callback()
+  await settle()
+  assert.equal(restored.delivered.length, 1)
+  assert.equal(restored.delivered[0].sessionId, 'pm-in-room')
+  assert.equal(restored.state.savedRoom.scheduledPlaneReview.phase, 'admitting')
+  beforeRestart[0].callback()
+  await settle()
+  assert.deepEqual(first.delivered, [])
+})
+
+test('restart resumes only the board check after a durable no-goal claim and never replays a possible admission', async t => {
+  const first = fixture()
+  t.after(() => first.dispose())
+  bindPlane(first)
+  first.state.result = 'no-goal'
+  first.state.afterResolve = () => { first.state.busy = true }
+  await captureTimers(async () => assert.deepEqual((await first.step([single(entry())])).messages, []))
+  assert.equal(first.calls.length, 1)
+  assert.equal(first.state.savedRoom.scheduledReviewOccurrence.outcome, 'no-goal')
+  assert.equal(first.state.savedRoom.scheduledPlaneReview.phase, 'pending')
+  assert.deepEqual(first.delivered, [])
+  first.dispose()
+
+  const restored = fixture(first.state.savedRoom)
+  t.after(() => restored.dispose())
+  bindPlane(restored)
+  const deliver = restored.rt.deliver
+  restored.rt.deliver = async (args, guards) => {
+    assert.equal(restored.state.savedRoom.scheduledPlaneReview.phase, 'admitting')
+    await deliver(args, guards)
+    throw new Error('native session flush was not confirmed')
+  }
+  const [wake] = await captureTimers(() => restored.recover())
+  wake.callback()
+  await settle()
+  assert.deepEqual(restored.calls, [], 'the board-only retry never claims the occurrence again')
+  assert.equal(restored.delivered.length, 1)
+  assert.deepEqual(restored.warnings.at(-1).slice(1), [Date.parse(at), 'admitting', 'delivery-outcome-unknown'])
+  restored.dispose()
+
+  const uncertain = fixture(restored.state.savedRoom)
+  t.after(() => uncertain.dispose())
+  bindPlane(uncertain)
+  assert.deepEqual(await captureTimers(() => uncertain.recover()), [])
+  assert.deepEqual((await uncertain.step([single(entry())])).messages, [])
+  assert.deepEqual(uncertain.calls, [])
+  assert.deepEqual(uncertain.delivered, [])
+})
+
+test('a stored Plane occurrence cannot replay after the project or prompt changes or authentication scope is unavailable', async t => {
+  const first = fixture()
+  t.after(() => first.dispose())
+  bindPlane(first)
+  first.state.busy = true
+  await captureTimers(() => first.step([single(entry())]))
+  const saved = first.state.savedRoom
+  for (const changed of ['project', 'prompt', 'missing']) {
+    const restore = fixture(structuredClone(saved))
+    t.after(() => restore.dispose())
+    bindPlane(restore, changed === 'project' ? 'changed-server/fixture-project' : undefined)
+    if (changed === 'prompt') {
+      const lookup = restore.rt.managedRoomSchedule
+      restore.rt.managedRoomSchedule = (...args) => ({ ...lookup(...args), prompt:'Changed schedule text' })
+    }
+    if (changed === 'missing') restore.rt.planeRoomReviewScope = () => undefined
+    assert.deepEqual(await captureTimers(() => restore.recover()), [])
+    assert.deepEqual(restore.calls, [])
+    assert.deepEqual(restore.delivered, [])
+  }
+})
+
+test('the actual team store roundtrips a deferred Plane occurrence across runtime load', async t => {
+  const driver = fixture()
+  t.after(() => driver.dispose())
+  bindPlane(driver)
+  driver.state.busy = true
+  await captureTimers(() => driver.step([single(entry())]))
+  const deferred = driver.state.savedRoom.scheduledPlaneReview
+  const shell = openHost(t)
+  await shell.rt.load()
+  shell.rt.roomOf('desk').scheduledPlaneReview = deferred
+  await shell.rt.save({ required:true })
+  const written = JSON.parse(await readFile(shell.rt.statePath, 'utf8'))
+  assert.deepEqual(written.rooms.desk.scheduledPlaneReview, deferred)
+  const restarted = openHost(t, written)
+  await restarted.rt.load()
+  assert.deepEqual(restarted.rt.roomOf('desk').scheduledPlaneReview, deferred)
+})
+
+test('a later Plane occurrence is the only durable retry and a failed save does not consume its envelope', async t => {
+  const first = fixture()
+  t.after(() => first.dispose())
+  bindPlane(first)
+  first.state.busy = true
+  const next = '2026-11-19T09:30:00.000Z'
+  const newer = single({ ...entry(), occurrence_at:next })
+  const write = first.rt.save
+  first.rt.save = async () => { throw new Error('durable write failed') }
+  const none = await captureTimers(async () => assert.rejects(first.step([newer]), /durable write failed/))
+  assert.deepEqual(none, [])
+  assert.equal(first.room.scheduledPlaneReview, undefined)
+  assert.deepEqual(first.calls, [])
+
+  first.rt.save = write
+  await captureTimers(async () => {
+    await first.step([single(entry())])
+    await first.step([newer])
+    await first.step([single(entry())])
+  })
+  assert.equal(first.state.savedRoom.scheduledPlaneReview.key, JSON.stringify(['managed', next]))
+  first.dispose()
+
+  const restored = fixture(first.state.savedRoom)
+  t.after(() => restored.dispose())
+  bindPlane(restored)
+  restored.state.result = 'no-goal'
+  const [wake] = await captureTimers(() => restored.recover())
+  wake.callback()
+  await settle()
+  assert.deepEqual(restored.calls.map(call => call[1]), [JSON.stringify(['managed', next])])
+  assert.equal(restored.delivered.length, 1)
+})
+
 test('a deferred board check waits out room work that starts while resolving the administrator', async t => {
   const f=fixture();t.after(()=>f.dispose())
   f.state.busy=true
@@ -240,8 +420,7 @@ test('without a defined goal only the current group administrator receives the b
 test('the scheduled Plane review carries current work-item evidence and records its admission', async () => {
   const f = fixture(), diagnostics = [], coverage = []
   f.state.result = 'no-goal'
-  f.rt.hasPlaneBoardAssociation = () => true
-  f.rt.planeRoomProjectId = () => 'project'
+  bindPlane(f)
   f.rt.planeRoomReviewSnapshot = async (roomId, signal) => {
     assert.equal(roomId, 'room')
     assert.equal(signal.aborted, false)
@@ -263,19 +442,21 @@ test('the scheduled Plane review carries current work-item evidence and records 
 })
 
 test('a failed Plane read remains unknown and a rebound project invalidates the old review before enqueue', async () => {
-  const f = fixture(), diagnostics = []
+  const f = fixture(), diagnostics = [], coverage = []
   let connection = 'original-server'
   f.state.result = 'no-goal'
   f.rt.hasPlaneBoardAssociation = () => true
   f.rt.planeRoomProjectId = () => 'project'
   f.rt.planeRoomReviewScope = () => connection
   f.rt.noteFailure = entry => diagnostics.push(entry)
-  f.rt.planeRoomReviewSnapshot = async () => { throw Object.assign(new Error('sensitive response'), { code:'request-failed' }) }
+  f.rt.beginPlanePatrolCoverage = (...args) => coverage.push(args)
+  f.rt.planeRoomReviewSnapshot = async () => { throw Object.assign(new Error('sensitive response'), { code:'rate-limited' }) }
   await f.step([single(entry())])
   assert.equal(f.delivered.length, 1)
-  assert.match(f.delivered[0].text, /board_task list.*不能判为没有未结工作/)
+  assert.match(f.delivered[0].text, /本轮 Plane 限流.*保留看板状态未知/)
   assert.doesNotMatch(f.delivered[0].text, /sensitive response/)
-  assert.match(diagnostics[0].text, /plane-read-failed code=request-failed$/)
+  assert.match(diagnostics[0].text, /plane-read-failed code=rate-limited$/)
+  assert.deepEqual(coverage, [['pm-in-room', 'room', f.delivered[0].exchangeId, undefined, { rateLimited:true }]])
 
   f.rt.planeRoomReviewSnapshot = async () => ({ projectId:'project', open:1, items:[{ id:'old-project-item' }] })
   f.rt.deliver = async (args, guards) => {
@@ -284,7 +465,7 @@ test('a failed Plane read remains unknown and a rebound project invalidates the 
     args.shouldEnqueue()
     assert.fail('A switched project must not receive the old board evidence')
   }
-  await f.step([single(entry())])
+  await f.step([single({ ...entry(), occurrence_at:'2026-11-19T09:30:00.000Z' })])
   assert.equal(f.delivered.length, 1)
   assert.equal(diagnostics.length, 1)
 })

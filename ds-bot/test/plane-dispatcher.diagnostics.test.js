@@ -52,7 +52,8 @@ function setup(t, { enabled = true, mode = 'shadow', items = [], fetchError, run
   }
   install(rt)
   const log = () => readFileSync(join(dir, 'dispatcher.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line))
-  return { tick: rt.planeDispatcherTick, log, dir, fetchCalls: () => fetchCalls }
+  const status = () => JSON.parse(readFileSync(join(dir, 'status.json'), 'utf8'))
+  return { tick: rt.planeDispatcherTick, log, status, dir, fetchCalls: () => fetchCalls }
 }
 
 test('rotates the complete decision log while retaining the two newest archives and the current tick', async t => {
@@ -113,6 +114,51 @@ test('reports missing cached Plane data after a transport error and keeps the er
   assert.equal(waiting.error, failed.error)
   assert.equal(f.fetchCalls(), 1)
   assert.ok(!JSON.stringify(f.log()).includes('mock private transport detail'))
+})
+
+test('reports only allowlisted nested transport labels in the Plane log and status', async t => {
+  const privateText = 'https://user:private-value@hidden.test/?token=secret-value'
+  const inner = new Error(privateText, { cause: { code: 'EAI_AGAIN', address: 'hidden.test' } })
+  const aggregate = new AggregateError([
+    inner,
+    { code: 'ENETUNREACH', address: '198.51.100.5' },
+    { code: 'ERR_TLS_CERT_ALTNAME_INVALID', message: privateText },
+    { code: 'not-a-known-code', headers: { 'X-API-Key': 'secret-value' } },
+    { code: 'UND_ERR_CONNECT_TIMEOUT' },
+    { code: 'EAI_AGAIN' },
+  ], privateText)
+  const cases = [
+    ['nested aggregate', new TypeError(privateText, { cause: new Error(privateText, { cause: aggregate }) }),
+      'fetch failed (ENETUNREACH, ERR_TLS_CERT_ALTNAME_INVALID, UND_ERR_CONNECT_TIMEOUT, EAI_AGAIN)'],
+    ['aborted', new DOMException(privateText, 'AbortError'), 'fetch failed (AbortError)'],
+    ['timed out', new TypeError(privateText, { cause: new DOMException(privateText, 'TimeoutError') }), 'fetch failed (TimeoutError)'],
+  ]
+  for (const [name, fetchError, expected] of cases) {
+    await t.test(name, async child => {
+      const f = setup(child, { fetchError })
+      await f.tick()
+      const [failed] = f.log()
+      const status = f.status()
+      assert.equal(failed.stage, 'plane-states')
+      assert.equal(failed.error, expected)
+      assert.equal(status.lastError, expected)
+      assert.equal(status.projects[0].lastError, expected)
+      const publicOutput = JSON.stringify([failed, status])
+      assert.doesNotMatch(publicOutput, /hidden\.test|198\.51\.100\.5|private-value|secret-value|not-a-known-code|X-API-Key/)
+      assert.equal(f.fetchCalls(), 1)
+    })
+  }
+})
+
+test('bounds transport inspection for cyclic and oversized errors', async t => {
+  const error = new AggregateError(Array.from({ length: 40 }, () => ({ code: 'private-error-detail' })), 'private error text')
+  error.cause = error
+  error.errors[39] = { code: 'ECONNRESET' }
+  const f = setup(t, { fetchError: error })
+  await f.tick()
+  assert.equal(f.log()[0].stage, 'plane-states')
+  assert.equal(f.log()[0].error, 'fetch failed')
+  assert.equal(f.status().lastError, 'fetch failed')
 })
 
 test('rejects an unrecognized mode before polling or dispatch', async t => {
