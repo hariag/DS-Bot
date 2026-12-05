@@ -13,14 +13,15 @@ const makeItem = (sequence_id, state = 'todo', extra = {}) => ({
   ...extra,
 })
 
-function setup(t, { enabled = true, mode = 'shadow', items = [], fetchError, runtime } = {}) {
+function setup(t, { enabled = true, mode = 'shadow', items = [], fetchError, runtime,
+  roles = { Engineer: 'Engineering Bot', Operations: 'Missing Bot' } } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'plane-diagnostics-'))
   const dir = join(home, 'plane-dispatcher')
   mkdirSync(dir)
   writeFileSync(join(dir, 'config.json'), JSON.stringify({
     enabled, mode, tickMs: 100_000, planePollMs: 100_000,
     baseUrl: 'https://mock.example', workspace: 'workspace', projectId: 'project', projectIdentifier: 'PROJ',
-    roles: { Engineer: 'Engineering Bot', Operations: 'Missing Bot' },
+    roles,
     gates: { blockedCards: ['PROJ-4'], skipText: [] },
     followup: { maxPerTick: 1, roomName: 'VoiceInsight 项目组', sender: '项目经理' },
   }))
@@ -197,4 +198,45 @@ test('a follow-up never posts into a group whose selected project is different',
   selected = 'project'
   await f.tick()
   assert.deepEqual(f.log()[1].nudgeAttempts, [{ id: 'PROJ-1', route: 'invite', botId: owner.id, outcome: 'posted', seq: 8 }])
+})
+
+test('unreachable owners do not consume the per-tick follow-up limit', async t => {
+  const sender = { id: 'manager' }
+  const absent = { id: 'absent' }
+  const owner = { id: 'owner' }
+  const room = { id: 'room', name: 'VoiceInsight 项目组', members: [sender.id, owner.id] }
+  const updated_at = new Date(0).toISOString()
+  const bots = { 项目经理: sender, 'Outside Engineer': absent, 'Engineering Bot': owner }
+  const invited = []
+  const f = setup(t, {
+    mode: 'live',
+    roles: { Lead: '项目经理', Outside: 'Outside Engineer', Engineer: 'Engineering Bot' },
+    items: [
+      makeItem(1, 'started', { updated_at, description_html: '负责人：Lead' }),
+      makeItem(2, 'started', { updated_at, description_html: '负责人：Outside' }),
+      makeItem(3, 'started', { updated_at }),
+    ],
+    runtime: {
+      state: { rooms: { room } },
+      findBot: name => bots[name],
+      postToRoom: async (_room, _sender, _text, options) => {
+        invited.push(...options.route.to)
+        return { seq: 8 }
+      },
+    },
+  })
+
+  await f.tick()
+  await f.tick()
+  const [sent, remaining] = f.log()
+  assert.deepEqual(sent.followupChecks.map(({ id, outcome }) => [id, outcome]), [
+    ['PROJ-1', 'sender-is-owner'], ['PROJ-2', 'owner-not-in-room'], ['PROJ-3', 'selected'],
+  ])
+  assert.deepEqual(sent.nudgeAttempts, [
+    { id: 'PROJ-1', outcome: 'sender-is-owner' },
+    { id: 'PROJ-2', outcome: 'owner-not-in-room' },
+    { id: 'PROJ-3', route: 'invite', botId: owner.id, outcome: 'posted', seq: 8 },
+  ])
+  assert.equal(remaining.followupChecks.find(({ id }) => id === 'PROJ-3').outcome, 'cooldown')
+  assert.deepEqual(invited, [owner.id])
 })

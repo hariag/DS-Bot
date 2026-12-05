@@ -13,6 +13,7 @@ const plainText = value => value.replace(/<br\s*\/?\s*>|<\/p>/gi, '\n').replace(
 const stateId = item => typeof item.state === 'string' ? item.state : item.state_id ?? item.state?.id
 const cycleId = item => item.cycle_id ?? (typeof item.cycle === 'string' ? item.cycle : item.cycle?.id)
 const keyOf = binding => JSON.stringify([binding.baseUrl, binding.workspace, binding.id])
+const connectionKeyOf = binding => JSON.stringify([keyOf(binding), binding.tokenName, binding.legacy === true])
 const recordId = value => typeof value === 'string' && /^[a-z\d][a-z\d_-]{0,127}$/i.test(value)
 const datePattern = /^\d{4}-\d{2}-\d{2}$/u
 const count = value => Number.isSafeInteger(value) && value >= 0
@@ -152,7 +153,7 @@ export function install(rt, { createClient = createPlaneBoardClient } = {}) {
 
   function clients(binding) {
     const { baseUrl, workspace, id: projectId, tokenName, legacy } = binding
-    const key = JSON.stringify([keyOf(binding), tokenName, legacy])
+    const key = connectionKeyOf(binding)
     let client = remoteClients.get(key)
     if (client === undefined) {
       client = createClient({ baseUrl, workspace, projectId, legacy, getToken: () => rt.secretValue(tokenName) })
@@ -471,6 +472,37 @@ export function install(rt, { createClient = createPlaneBoardClient } = {}) {
     const job = (writes.get(key) ?? Promise.resolve()).catch(() => {}).then(() => { guard(); return command(body, binding, guard) })
     writes.set(key, job)
     try { return await job } finally { if (writes.get(key) === job) writes.delete(key) }
+  }
+
+  rt.planeRoomReviewScope = roomId => {
+    try {
+      const binding = bindingOf({ kind: 'room', id: roomId })
+      if (binding) return connectionKeyOf(binding)
+    } catch { /* The saved project may be unavailable. */ }
+  }
+
+  rt.planeRoomReviewSnapshot = async (roomId, signal) => {
+    const scope = { kind: 'room', id: roomId }
+    const binding = requireBinding(scope)
+    const api = clients(binding)
+    const [items, states] = await Promise.all([api.listWorkItems(undefined, { signal }), api.listStates({ signal })])
+    const current = requireBinding(scope, binding.id, keyOf(binding))
+    if (connectionKeyOf(current) !== connectionKeyOf(binding)) throw boardError('This group’s Plane connection changed.', 'bot/refused')
+    const knownGroups = new Set(['backlog', 'unstarted', 'started', 'in_review', 'completed', 'cancelled'])
+    const groups = new Map(states.map(({ id, group }) => [id, knownGroups.has(group) ? group : 'unknown']))
+    const open = items.flatMap(item => {
+      const state = groups.get(stateId(item)) ?? 'unknown'
+      if (state === 'completed' || state === 'cancelled') return []
+      const identifier = item.identifier ?? (recordId(binding.identifier) && Number.isSafeInteger(item.sequence_id) ? `${binding.identifier}-${item.sequence_id}` : undefined)
+      return [{
+        id: recordId(item.id) ? item.id : undefined,
+        identifier: recordId(identifier) ? identifier : undefined,
+        state,
+        priority: priorities.has(item.priority) ? item.priority : 'none',
+        due: readDate(item.target_date),
+      }]
+    })
+    return { projectId: binding.id, open: open.length, items: open.slice(0, 40) }
   }
 
   rt.planeBoardTool = async (exec, args) => {

@@ -280,6 +280,18 @@ test('Plane board summary loads 79 items without fetching relations or release m
   target.requests.length = 0
   assert.deepEqual(await tool.planeBoardTool(session, { action: 'show', taskId: task.id }), taskDetail)
   assert.deepEqual(target.requests.filter(request => request.id !== undefined).map(({ id, child }) => [id, child]), [[task.id, undefined], [task.id, 'dependencies']])
+
+  await target.direct('PATCH', `/work-items/${dependency.id}/`, { state: 'completed' })
+  target.requests.length = 0
+  const review = await tool.planeRoomReviewSnapshot(scope.id)
+  assert.equal(review.projectId, projectId)
+  assert.equal(review.open, 78)
+  assert.equal(review.items.length, 40)
+  assert.deepEqual(review.items[0], { id: task.id, identifier: `LOGIN-${task.sequence_id}`, state: 'unstarted', priority: 'none', due: null })
+  assert.ok(!review.items.some(item => item.id === dependency.id))
+  assert.deepEqual(target.requests.map(({ method, kind, id }) => [method, kind, id]).sort(), [
+    ['GET', 'states', undefined], ['GET', 'work-items', undefined],
+  ])
 })
 
 test('Plane board lazily reads and changes cycles, dates and scoped membership', async t => {

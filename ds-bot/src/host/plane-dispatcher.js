@@ -393,8 +393,7 @@ export function install(rt) {
     } catch { return false }
   }
 
-  async function nudge(project, followups, outcomes, projectStatus, tokenHash) {
-    if (followups.length === 0) return []
+  function followupDestination(project) {
     const rooms = rt.state?.rooms ?? {}
     const room = project.followup.roomId ? rooms[project.followup.roomId]
       : project.followup.roomName ? Object.values(rooms).find(r => r?.name === project.followup.roomName) : undefined
@@ -402,6 +401,17 @@ export function install(rt) {
     const blocked = !room ? 'room-not-found' : !sender?.id ? 'sender-not-found'
       : Array.isArray(room.members) && !room.members.includes(sender.id) ? 'sender-not-in-room'
         : typeof rt.postToRoom !== 'function' ? 'post-unavailable' : null
+    return { room, sender, blocked }
+  }
+
+  function followupOwnerBlock(room, sender, botId) {
+    if (Array.isArray(room.members) && !room.members.includes(botId)) return 'owner-not-in-room'
+    if (sender.id === botId) return 'sender-is-owner'
+  }
+
+  async function nudge(project, followups, outcomes, projectStatus, tokenHash) {
+    if (followups.length === 0) return []
+    const { room, sender, blocked } = followupDestination(project)
     if (blocked) {
       outcomes.push(...followups.map(f => ({ id: f.id, outcome: blocked })))
       return []
@@ -411,8 +421,8 @@ export function install(rt) {
       if (!mayDispatch(project, tokenHash)) { outcomes.push({ id: f.id, outcome: 'binding-changed' }); continue }
       const selected = rt.planeRoomProjectId?.(room.id)
       if (selected != null && selected !== project.projectId) { outcomes.push({ id: f.id, outcome: 'session-project-mismatch' }); continue }
-      if (Array.isArray(room.members) && !room.members.includes(f.botId)) { outcomes.push({ id: f.id, outcome: 'owner-not-in-room' }); continue }
-      if (sender.id === f.botId) { outcomes.push({ id: f.id, outcome: 'sender-is-owner' }); continue }
+      const ownerBlock = followupOwnerBlock(room, sender, f.botId)
+      if (ownerBlock) { outcomes.push({ id: f.id, outcome: ownerBlock }); continue }
       let busyReason
       if (rt.roomBusyForPatrol?.(room, undefined, undefined, reason => { busyReason = reason })) {
         outcomes.push({ id: f.id, outcome: 'room-busy', busyReason })
@@ -560,11 +570,20 @@ export function install(rt) {
           followups.push({ id: a.id, target, minutes: check.idleMinutes, botId: bot.id })
         }
       }
-      const picked = followups.slice(0, project.followup.maxPerTick)
+      const destination = followups.length > 0 ? followupDestination(project) : undefined
+      const unavailableOwners = new Map()
+      const picked = followups.filter(card => {
+        if (destination.blocked) return true
+        const reason = followupOwnerBlock(destination.room, destination.sender, card.botId)
+        if (reason) unavailableOwners.set(card.id, reason)
+        return reason === undefined
+      }).slice(0, project.followup.maxPerTick)
       projectStatus.followups = picked.length
       const pickedIds = new Set(picked.map(card => card.id))
       for (const check of followupChecks) {
-        if (check.outcome === 'candidate') check.outcome = pickedIds.has(check.id) ? 'selected' : 'per-tick-limit'
+        if (check.outcome === 'candidate') {
+          check.outcome = unavailableOwners.get(check.id) ?? (pickedIds.has(check.id) ? 'selected' : 'per-tick-limit')
+        }
       }
       const decision = config.mode === 'shadow' ? 'observe-only' : config.mode === 'dry-run' ? 'plan-only' : 'live'
       const entry = {
@@ -644,7 +663,7 @@ export function install(rt) {
         }
       }
       stage = 'nudge'
-      entry.nudgeAttempts = []
+      entry.nudgeAttempts = [...unavailableOwners].map(([id, outcome]) => ({ id, outcome }))
       const nudged = await nudge(project, picked, entry.nudgeAttempts, projectStatus, state.tokenHash)
       if (nudged.length > 0) entry.nudged = nudged
       logProject(entry)
