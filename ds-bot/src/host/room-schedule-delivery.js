@@ -1,6 +1,7 @@
 // A managed occurrence is a clock tick for one room. DSH persists the reminder
 // before its first step. Only the host can turn that tick into an admin review.
 import { createHash } from 'node:crypto'
+import { planeDecisionGuidance } from './room-schedule-registry.mjs'
 
 const contextSources = new Set(['runtime-context', 'time-context', 'ds-bot-time-context',
   'ds-bot-group-memory', 'ds-bot-memory-update', 'ds-bot-memory-recall'])
@@ -125,7 +126,8 @@ export function installRoomScheduleDelivery(rt) {
     }
     const beforeSend = blocker(target)
     if (beforeSend) return beforeSend
-    const text = '本群尚无群目标。按已有任务看板和授权推进，记录结果或阻碍及负责人；没有可办事项时静默结束。\n' + (binding.instructions ?? binding.prompt) + evidence
+    const text = '本群尚无群目标。按已有任务看板和授权推进，记录结果或阻碍及负责人；没有可办事项时静默结束。\n' + (binding.instructions ?? binding.prompt)
+      + (planeLinked ? `\n\n本轮 room_id=${room.id}。${planeDecisionGuidance(true)}` : '') + evidence
     const exchangeId = createHash('sha256').update(JSON.stringify([room.id,key])).digest('hex')
     const rejected = new Error('The group or its administrator cannot receive the board check now')
     let rejection

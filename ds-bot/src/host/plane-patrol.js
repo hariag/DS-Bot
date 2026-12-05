@@ -1,0 +1,168 @@
+import { createHash, randomUUID } from 'node:crypto'
+import { checkShownView } from 'deep-view/core'
+import { chineseRolePrompt } from './prompt-language.mjs'
+
+const maxDecisions = 6
+const openStates = new Set(['backlog', 'unstarted', 'started', 'in_review'])
+const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
+const text = (value, limit) => typeof value === 'string' ? value.trim().slice(0, limit) : ''
+
+function refuse(message) {
+  throw Object.assign(new Error(message), { code: 'bot/refused' })
+}
+
+function decisionView(room, decisions, zh) {
+  const title = `${text(room.name, 80)} · ${zh ? '需要你决定' : 'Decisions for you'}`
+  const descriptions = decisions.map(decision => ({ type: 'text', text: [
+    `${decision.identifier} — ${decision.action}`,
+    decision.reason,
+    ...(decision.deadline ? [`${zh ? '答复时间' : 'Reply by'}  ${decision.deadline}`] : []),
+    ...(decision.condition ? [`${zh ? '执行前提' : 'Before execution'}  ${decision.condition}`] : []),
+  ].join('\n') }))
+  const links = decisions.filter(record => /^https?:\/\/[^\s]+$/i.test(record.url ?? ''))
+    .map(record => ({ label: record.identifier, url: record.url }))
+  const view = { type: 'stack', children: [
+    ...descriptions,
+    ...(links.length ? [{ type: 'sources', items: links }] : []),
+    { type: 'form', id: 'plane_decisions', submitLabel: zh ? '发送给主 Bot' : 'Send to Main Bot', fields: decisions.map((decision, index) => ({
+      id: `answer_${index + 1}`, label: decision.identifier, placeholder: zh ? '填写你的决定或下一步' : 'Your decision or next step',
+    })) },
+  ] }
+  const checked = checkShownView(title, view)
+  if (checked.error) refuse('The reported decisions do not fit a single Inbox card. Report fewer decisions.')
+  return { title: checked.title, view: checked.view }
+}
+
+export function installPlanePatrol(rt) {
+  const evidence = new Map()
+  const scopeOf = roomId => {
+    const scope = rt.planeRoomReviewScope?.(roomId)
+    return scope === undefined ? undefined : digest(scope)
+  }
+  const mainOf = (room, reporter) => {
+    const allowed = botId => room.members.includes(botId) && rt.botOf(botId) !== undefined && rt.botOf(botId).private !== true
+    if (rt.isMain(reporter) && allowed(reporter)) return reporter
+    return rt.state.mainBotIds.find(allowed)
+  }
+  const reportLog = (sessionId, room, status, counts = '') => rt.noteFailure?.({
+    level: 'info', where: 'plane-patrol', sessionId,
+    text: `Plane patrol room=${room.id} decision-report=${status}${counts ? ' ' + counts : ''}`,
+  })
+
+  rt.notePlaneReviewEvidence = (exec, room, task) => {
+    const id = exec?.agent?.id
+    const turn = rt.live.get(id)?.turn
+    const scope = scopeOf(room.id)
+    const comments = task.commentEvidence
+    if (!Number.isSafeInteger(turn) || scope === undefined || comments?.source !== 'plane'
+      || comments.workItemId !== task.id || comments.workItemRevision !== task.revision
+      || comments.projectId !== rt.planeRoomProjectId?.(room.id) || !Array.isArray(comments.comments)) return
+    const previous = evidence.get(id)
+    if (previous?.turn !== turn) {
+      evidence.delete(id)
+      if (evidence.size >= 128) evidence.delete(evidence.keys().next().value)
+      evidence.set(id, { turn, tasks: new Map() })
+    }
+    evidence.get(id).tasks.set(`${room.id}:${task.id}`, { roomId: room.id, scope, task })
+    rt.noteFailure?.({ level: 'info', where: 'plane-patrol', sessionId: id,
+      text: `Plane patrol room=${room.id} task=${task.identifier ?? task.id} evidence=read comments=${comments.comments.length} older-omitted=${comments.olderOmitted === true}` })
+  }
+
+  rt.planePatrolViewCurrent = (sessionId, view) => {
+    const report = view?.planePatrol
+    if (report === undefined) return true
+    const room = rt.roomOf(report.roomId)
+    return Boolean(room && scopeOf(room.id) === report.scope
+      && mainOf(room, report.mainId) === report.mainId && rt.chatOf(report.mainId) === sessionId)
+  }
+
+  rt.recordPlanePatrolAnswer = (view, values) => {
+    const report = view?.planePatrol
+    if (report === undefined) return
+    const room = rt.roomOf(report.roomId)
+    if (!room || scopeOf(room.id) !== report.scope) return
+    const answered = report.decisions.filter((_record, index) => values?.canceled === true || text(values?.fields?.[`answer_${index + 1}`], 1))
+    if (answered.length === 0) return
+    room.planePatrolReceipts = [...new Set([...(room.planePatrolReceipts ?? []), ...answered.map(record => record.key)])].slice(-128)
+    reportLog(rt.chatOf(report.mainId), room, 'answered', `view=${view.id} items=${answered.length}`)
+  }
+
+  rt.reportPlaneUserDecisions = async (exec, args) => {
+    const sessionId = exec?.agent?.id
+    const member = rt.groupOwners?.get(sessionId)
+    const actor = rt.botOf(rt.selfOf(sessionId))
+    const room = rt.roomOf(member?.roomId ?? args.roomId)
+    if (rt.readOnly?.() !== undefined || !room || !actor || actor.private === true || !room.members.includes(actor.id)
+      || (member && (room.admin !== actor.id || room.sessions?.[actor.id] !== sessionId || (args.roomId !== undefined && args.roomId !== room.id)))
+      || (!member && (!rt.isMain(actor.id) || rt.chatOf(actor.id) !== sessionId))) {
+      refuse('Only the current group administrator or a Main Bot in the bound group can report decisions for it.')
+    }
+    const scope = scopeOf(room.id)
+    const current = evidence.get(sessionId)
+    const turn = rt.live.get(sessionId)?.turn
+    if (scope === undefined || !Number.isSafeInteger(turn)) refuse('The current review is not bound to a Plane project and live turn.')
+    const checked = current?.turn === turn ? [...current.tasks.values()].filter(entry => entry.roomId === room.id && entry.scope === scope) : []
+    const proposed = rt.redactGroupVault?.(sessionId, args.decisions) ?? args.decisions
+    if (!Array.isArray(proposed) || proposed.length > maxDecisions || new Set(proposed.map(item => item?.task_id)).size !== proposed.length) {
+      refuse('Report at most six decisions, one per work item.')
+    }
+    if (proposed.length === 0) {
+      reportLog(sessionId, room, checked.length ? 'no-decisions' : 'unverified', `details=${checked.length}`)
+      return { status: checked.length ? 'no-decisions' : 'unverified', checked: checked.length }
+    }
+    const receipts = new Set(room.planePatrolReceipts ?? [])
+    const decisions = []
+    for (const decision of proposed) {
+      const reviewed = current?.turn === turn ? current.tasks.get(`${room.id}:${decision?.task_id}`) : undefined
+      const task = reviewed?.task
+      const supplied = decision?.evidence_comment_id
+      const comment = task?.commentEvidence.comments.find(item => item.id === supplied)
+      const action = text(decision?.action, 180)
+      const reason = text(decision?.reason, 220)
+      if (!task || reviewed.scope !== scope || !openStates.has(task.statusGroup) || decision.revision !== task.revision
+        || (supplied !== undefined && !comment) || !action || !reason) {
+        reportLog(sessionId, room, 'evidence-rejected', `details=${checked.length}`)
+        refuse('Read this open Plane card and its latest comments in this turn. Copy the exact task revision and any cited comment ID.')
+      }
+      const key = digest([scope, task.id, comment?.id ?? task.revision, comment?.updatedAt ?? comment?.createdAt])
+      if (!receipts.has(key)) decisions.push({ key, id: task.id, identifier: task.identifier ?? task.id, url: task.url,
+        action, reason, deadline: text(decision.deadline, 80), condition: text(decision.condition, 150) })
+    }
+    if (decisions.length === 0) {
+      reportLog(sessionId, room, 'already-answered', `details=${checked.length}`)
+      return { status: 'unchanged', checked: checked.length }
+    }
+    const mainId = mainOf(room, actor.id)
+    const target = mainId === undefined ? undefined : rt.chatOf(mainId)
+    const previousView = target === undefined ? undefined : rt.state.views[target]
+    const existing = rt.planePatrolViewCurrent(target, previousView) ? previousView : undefined
+    const oldReport = existing?.planePatrol
+    if (target === undefined || rt.state.questions[target]
+      || (existing && (!oldReport || oldReport.roomId !== room.id || oldReport.scope !== scope))) {
+      const reason = target === undefined ? 'main-chat-unavailable' : 'main-chat-has-pending-card'
+      reportLog(sessionId, room, reason, `details=${checked.length} items=${decisions.length}`)
+      return { status: 'deferred', reason, checked: checked.length }
+    }
+    const records = new Map((oldReport?.decisions ?? []).map(item => [item.id, item]))
+    for (const decision of decisions) if (records.get(decision.id)?.key !== decision.key) records.set(decision.id, decision)
+    const pending = [...records.values()].slice(0, maxDecisions)
+    if (existing && pending.every((item, index) => item.key === oldReport.decisions[index]?.key)) {
+      reportLog(sessionId, room, 'already-in-inbox', `view=${existing.id} items=${pending.length}`)
+      return { status: 'unchanged', viewId: existing.id, checked: checked.length }
+    }
+    const card = { ...decisionView(room, pending, chineseRolePrompt(rt.botOf(mainId)?.instructions)), id: randomUUID(), askedAt: Date.now(),
+      planePatrol: { roomId: room.id, scope, mainId, decisions: pending } }
+    rt.state.views[target] = card
+    try { await rt.save({ required: true }) } catch (error) {
+      if (rt.state.views[target] === card) {
+        if (previousView) rt.state.views[target] = previousView
+        else delete rt.state.views[target]
+      }
+      throw error
+    }
+    reportLog(sessionId, room, 'inbox-published', `view=${card.id} main=${mainId} details=${checked.length} items=${pending.length}`)
+    return { status: 'published', viewId: card.id, checked: checked.length, items: pending.length }
+  }
+}
+
+export { installPlanePatrol as install }

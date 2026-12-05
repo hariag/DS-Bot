@@ -17,6 +17,35 @@ const connectionKeyOf = binding => JSON.stringify([keyOf(binding), binding.token
 const recordId = value => typeof value === 'string' && /^[a-z\d][a-z\d_-]{0,127}$/i.test(value)
 const datePattern = /^\d{4}-\d{2}-\d{2}$/u
 const count = value => Number.isSafeInteger(value) && value >= 0
+const maximumCommentBody = 16_000
+const maximumCommentText = 1_200
+
+function commentTimestamp(value) {
+  const timestamp = typeof value === 'string' ? Date.parse(value) : NaN
+  return Number.isFinite(timestamp) ? new Date(timestamp).toISOString() : undefined
+}
+
+function commentView(comment) {
+  const { id, comment_html: html, comment_stripped: stripped } = comment
+  const fromHtml = typeof html === 'string' && html.trim() !== ''
+  const content = (fromHtml ? html : stripped) ?? ''
+  const snippet = content.slice(0, maximumCommentBody)
+  const text = fromHtml ? plainText(snippet
+    .replace(/<!--[\s\S]*?(?:-->|$)|<(script|style)\b[^<>]*>[\s\S]*?(?:<\/\1\s*>|$)/giu, '')
+    .replace(/<\/?[^<>]*$/u, '')
+    .replace(/<\/(?:div|li|blockquote|h[1-6])>/giu, '\n')) : snippet
+  const characters = Array.from(text.replace(/[\p{Cc}\p{Bidi_Control}]/gu, char => char === '\n' || char === '\t' ? char : '').trim())
+  const author = comment.actor_id ?? comment.actor ?? comment.created_by_id ?? comment.created_by
+  const authorId = typeof author === 'string' ? author : author?.id
+  const updatedAt = commentTimestamp(comment.edited_at ?? comment.updated_at)
+  return {
+    id, createdAt: commentTimestamp(comment.created_at),
+    ...(updatedAt === undefined ? {} : { updatedAt }),
+    ...(recordId(authorId) ? { authorId } : {}),
+    text: characters.slice(0, maximumCommentText).join(''),
+    ...(content.length > maximumCommentBody || characters.length > maximumCommentText ? { truncated: true } : {}),
+  }
+}
 
 function boardError(message, code = 'bot/invalid') {
   return Object.assign(new Error(message), { code })
@@ -230,7 +259,7 @@ export function install(rt, { createClient = createPlaneBoardClient } = {}) {
     return { project, tasks, releases, states: publicStates }
   }
 
-  async function detail(binding, { type, id }, signal) {
+  async function detail(binding, { type, id }, signal, assertCommentScope) {
     if (!recordId(id) || !['tasks', 'releases', 'cycles'].includes(type)) throw boardError('Choose a valid Plane record.')
     const api = clients(binding)
     const project = publicProject(binding)
@@ -240,7 +269,14 @@ export function install(rt, { createClient = createPlaneBoardClient } = {}) {
       const projectItemIds = new Set(items.map(record => record.id))
       if (!projectItemIds.has(id)) throw boardError('This work item is unavailable in the bound Plane project.', 'bot/not-found')
       const dependencies = await dependenciesOf(api, id, { ...options, projectItemIds })
-      return taskView(item, new Map(states.map(state => [state.id, state])), project, dependencies)
+      const task = taskView(item, new Map(states.map(state => [state.id, state])), project, dependencies)
+      if (assertCommentScope === undefined) return task
+      assertCommentScope()
+      const { comments, olderOmitted } = await api.listWorkItemComments(id, { signal, assertScope: assertCommentScope })
+      return { ...task, commentEvidence: {
+        source: 'plane', projectId: binding.id, workItemId: id, workItemRevision: task.revision,
+        readAt: new Date().toISOString(), comments: comments.map(commentView), olderOmitted,
+      } }
     }
     if (type === 'cycles') {
       const [cycle, dateFormat] = await Promise.all([readCycle(api, binding, id, options), cycleDateFormat(api, options)])
@@ -507,18 +543,39 @@ export function install(rt, { createClient = createPlaneBoardClient } = {}) {
 
   rt.planeBoardTool = async (exec, args) => {
     const sessionId = exec?.agent?.id
-    const member = rt.groupOwners?.get(sessionId)
-    const roomId = member?.roomId ?? args.roomId
+    const roomId = rt.groupOwners?.get(sessionId)?.roomId ?? args.roomId
     if (!rt.hasPlaneBoardAssociation(roomId)) return undefined
-    const room = rt.roomOf(roomId)
-    const actor = rt.botOf(rt.selfOf(sessionId))
-    if (actor === undefined || !room?.members?.includes(actor.id) || actor.private === true
-      || (member !== undefined && args.roomId !== undefined && args.roomId !== roomId)
-      || (member === undefined && rt.chatOf(actor.id) !== sessionId)) {
-      throw boardError('Task board is unavailable in this conversation.', 'bot/refused')
+    const includeComments = args.action === 'show' && args.includeComments === true
+    const requireRoomAccess = () => {
+      const member = rt.groupOwners?.get(sessionId)
+      const room = rt.roomOf(roomId)
+      const actor = rt.botOf(rt.selfOf(sessionId))
+      if (actor === undefined || !room?.members?.includes(actor.id) || actor.private === true
+        || (member?.roomId ?? args.roomId) !== roomId
+        || (args.roomId !== undefined && args.roomId !== roomId)
+        || (includeComments && member !== undefined && room.sessions?.[actor.id] !== sessionId)
+        || (member === undefined && rt.chatOf(actor.id) !== sessionId)) {
+        throw boardError('Task board is unavailable in this conversation.', 'bot/refused')
+      }
+      return room
     }
-    const binding = requireBinding({ kind: 'room', id: roomId })
-    if (args.action === 'show') return detail(binding, { type: 'tasks', id: args.taskId })
+    requireRoomAccess()
+    const scope = { kind: 'room', id: roomId }
+    const binding = requireBinding(scope)
+    if (args.action === 'show') {
+      const selection = { type: 'tasks', id: args.taskId }
+      if (!includeComments) return detail(binding, selection)
+      const assertCommentScope = () => {
+        const room = requireRoomAccess()
+        const current = requireBinding(scope, binding.id, keyOf(binding))
+        if (connectionKeyOf(current) !== connectionKeyOf(binding)) throw boardError('This group’s Plane connection changed.', 'bot/refused')
+        return room
+      }
+      const result = await detail(binding, selection, undefined, assertCommentScope)
+      const room = assertCommentScope()
+      rt.notePlaneReviewEvidence?.(exec, room, result)
+      return result
+    }
     if (args.action !== 'list') throw boardError('Use the group’s Plane board to confirm edits to Plane work items.', 'bot/refused')
     const { project, tasks, releases } = await view(binding, undefined, true)
     const selectedRelease = args.kind === 'release' ? undefined : releases.find(record => record.id === args.releaseId)

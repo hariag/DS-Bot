@@ -1,0 +1,259 @@
+import assert from 'node:assert/strict'
+import { once } from 'node:events'
+import { createServer } from 'node:http'
+import { test } from 'node:test'
+import { installPlanePatrol } from '../src/host/plane-patrol.js'
+import { openHost } from './inbox-team.js'
+
+const roomId = 'release-room'
+const adminSession = 'release-admin'
+const chiefSession = 'chief-current'
+const projectId = 'release-project'
+const taskId = 'stage-task'
+const commentId = 'confirmation'
+const scopeKey = 'fixture-plane/fixture-workspace/release-project'
+
+async function patrolHost(t) {
+  const state = {
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: {
+        id: 'chief', sessionId: chiefSession, name: 'Chief', role: 'Lead', instructions: '', createdAt: 1,
+        segments: [{ sessionId: 'chief-old', endedAt: 2 }],
+      },
+      admin: { id: 'admin', sessionId: 'admin-private', name: 'Coordinator', role: 'Project manager', instructions: '', createdAt: 2 },
+    },
+    rooms: {
+      [roomId]: {
+        id: roomId, name: 'Release team', named: true, members: ['chief', 'admin'], admin: 'admin',
+        mode: 'everyone', sessions: { admin: adminSession },
+      },
+    },
+  }
+  const app = openHost(t, state)
+  const { rt } = app
+  await rt.load()
+  if (rt.reportPlaneUserDecisions === undefined) installPlanePatrol(rt)
+  const room = rt.roomOf(roomId)
+  assert.ok(room)
+  assert.equal(rt.chatOf('chief'), chiefSession)
+  rt.live.set(adminSession, { turn: 12 })
+  rt.hasPlaneBoardAssociation = id => id === roomId
+  rt.planeRoomProjectId = id => id === roomId ? projectId : undefined
+  rt.planeRoomReviewScope = id => id === roomId ? scopeKey : undefined
+  const exec = { agent: { id: adminSession, session: { id: adminSession } }, signal: new AbortController().signal }
+  return { ...app, exec, room }
+}
+
+function reviewedTask() {
+  const now = Date.now()
+  return {
+    id: taskId,
+    identifier: 'REL-12',
+    title: 'Stage the verified Windows installer',
+    revision: 'revision-one',
+    statusGroup: 'started',
+    url: 'https://plane.example.test/fixture/projects/release-project/issues/stage-task',
+    commentEvidence: {
+      source: 'plane',
+      projectId,
+      workItemId: taskId,
+      workItemRevision: 'revision-one',
+      readAt: now,
+      comments: [{
+        id: commentId,
+        createdAt: new Date(now - 1000).toISOString(),
+        text: 'The stage checklist is verified. Only the user can approve staging now.',
+      }],
+    },
+  }
+}
+
+function decision(over = {}) {
+  return {
+    task_id: taskId,
+    revision: 'revision-one',
+    evidence_comment_id: commentId,
+    action: 'Approve staging the verified installer',
+    reason: 'The signed checklist passed; proceeding still requires user approval.',
+    deadline: new Date(Date.now() + 60 * 60_000).toISOString(),
+    condition: 'Only the recorded build hash may be used.',
+    ...over,
+  }
+}
+
+function report(rt, exec, decisions) {
+  return rt.reportPlaneUserDecisions(exec, { roomId, decisions })
+}
+
+test('reviewed Plane evidence produces one Chief Inbox card and repeated reports reuse it', async t => {
+  const { rt, call, exec, room } = await patrolHost(t)
+  const requested = decision()
+  assert.equal((await report(rt, exec, [])).status, 'unverified')
+  assert.deepEqual(rt.inboxView().items, [])
+
+  rt.notePlaneReviewEvidence(exec, room, reviewedTask())
+  assert.equal((await report(rt, exec, [])).status, 'no-decisions')
+  assert.deepEqual(rt.inboxView().items, [])
+  assert.equal((await report(rt, exec, [requested])).status, 'published')
+  const view = rt.state.views[chiefSession]
+  assert.ok(view)
+  assert.equal(rt.planePatrolViewCurrent(chiefSession, view), true)
+  assert.equal(rt.planePatrolViewCurrent('chief-old', view), false)
+  assert.match(JSON.stringify(view.view), /answer_1/)
+  assert.match(JSON.stringify(view.view), /REL-12/)
+  assert.equal(rt.state.views[adminSession], undefined)
+  assert.equal(rt.state.views[roomId], undefined)
+
+  const expected = { id: 'view:' + view.id, kind: 'view', group: 'decide', botId: 'chief', sessionId: chiefSession }
+  const describe = ({ id, kind, group, botId, sessionId, roomId }) => ({
+    id, kind, group, botId, sessionId, ...(roomId === undefined ? {} : { roomId }),
+  })
+  assert.deepEqual(rt.inboxView().items.map(describe), [expected])
+  const live = await call('state')
+  assert.equal(live.ok, true)
+  assert.deepEqual(live.value.inbox.items.map(describe), [expected])
+
+  assert.equal((await report(rt, exec, [requested])).status, 'unchanged')
+  assert.equal(rt.state.views[chiefSession].id, view.id)
+  assert.deepEqual(rt.inboxView().items.map(describe), [expected])
+})
+
+test('board_task reads only the bounded comments requested for the bound card before publishing', async t => {
+  const { rt, exec } = await patrolHost(t)
+  const board = rt.teamTools.find(tool => tool.name === 'board_task')
+  assert.ok(board)
+  const item = { id: taskId, identifier: 'REL-12', name: 'Stage the verified installer', state: 'active', project_id: projectId }
+  const newest = Date.now()
+  const comments = Array.from({ length: 12 }, (_, index) => ({
+    id: index === 0 ? commentId : `comment-${index}`, work_item_id: taskId, project_id: projectId,
+    created_at: new Date(newest - (index + 1) * 1000).toISOString(),
+    comment_html: index === 0 ? '<p>Only the user may approve staging now.</p>' : '<p>Earlier preparation note.</p>',
+  }))
+  const root = new RegExp(`^/api/v[12]/workspaces/fixture/projects/${projectId}/`)
+  const routes = new Map([
+    ['states/', { results: [{ id: 'active', name: 'In progress', group: 'started' }], next_page_results: false }],
+    ['work-items/', { results: [item], next_page_results: false }],
+    [`work-items/${taskId}/`, item],
+    [`work-items/${taskId}/dependencies/`, { blocked_by: [] }],
+    [`work-items/${taskId}/comments/`, { results: comments, next_page_results: false }],
+  ])
+  const requests = []
+  const server = createServer((request, response) => {
+    const url = new URL(request.url, 'http://127.0.0.1')
+    const route = root.test(url.pathname) ? url.pathname.replace(root, '') : undefined
+    requests.push({ method: request.method, route, query: Object.fromEntries(url.searchParams) })
+    const match = request.method === 'GET' ? routes.get(route) : undefined
+    response.writeHead(match === undefined ? 404 : 200, { 'content-type': 'application/json' })
+    response.end(JSON.stringify(match ?? {}))
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => new Promise(resolve => server.close(resolve)))
+  rt.planeBoardBinding = id => id === roomId ? {
+    id: projectId, name: 'Release project', identifier: 'REL', workspace: 'fixture',
+    baseUrl: `http://127.0.0.1:${server.address().port}`, tokenName: 'FIXTURE_PLANE',
+  } : undefined
+  rt.secretValue = name => name === 'FIXTURE_PLANE' ? 'loopback-only-fixture' : undefined
+  const call = async args => JSON.parse(await board.execute({ room_id: roomId, ...args }, exec))
+
+  const ordinary = await call({ action: 'show', task_id: taskId })
+  assert.equal(ordinary.commentEvidence, undefined)
+  assert.equal(requests.some(request => request.route?.endsWith('/comments/')), false)
+  const reviewed = await call({ action: 'show', task_id: taskId, include_comments: true })
+  assert.equal(reviewed.commentEvidence.source, 'plane')
+  assert.equal(reviewed.commentEvidence.projectId, projectId)
+  assert.equal(reviewed.commentEvidence.workItemId, taskId)
+  assert.equal(reviewed.commentEvidence.workItemRevision, reviewed.revision)
+  assert.equal(reviewed.commentEvidence.olderOmitted, true)
+  assert.deepEqual(reviewed.commentEvidence.comments.map(row => row.id), comments.slice(0, 10).map(row => row.id))
+  assert.equal(reviewed.commentEvidence.comments[0].text, 'Only the user may approve staging now.')
+  assert.deepEqual(requests.filter(request => request.route?.endsWith('/comments/')), [{
+    method: 'GET', route: `work-items/${taskId}/comments/`, query: { per_page: '25', order_by: '-created_at' },
+  }])
+
+  const published = await call({ action: 'report_user_decisions', decisions: [decision({ revision: reviewed.revision })] })
+  assert.equal(published.status, 'published')
+  assert.deepEqual(rt.inboxView().items.map(item => [item.ref, item.botId, item.sessionId]), [[published.viewId, 'chief', chiefSession]])
+  assert.ok(requests.every(request => request.method === 'GET' && routes.has(request.route)))
+})
+
+test('a scheduled Plane report leaves an unrelated active Chief view in place', async t => {
+  const { rt, exec, room } = await patrolHost(t)
+  const active = { id: 'existing-view', title: 'Existing user decision', view: { type: 'text', text: 'Keep this question' }, askedAt: Date.now() }
+  rt.state.views[chiefSession] = active
+  await rt.save()
+  rt.notePlaneReviewEvidence(exec, room, reviewedTask())
+
+  assert.equal((await report(rt, exec, [decision()])).status, 'deferred')
+  assert.equal(rt.state.views[chiefSession].id, active.id)
+  assert.deepEqual(rt.inboxView().items.map(item => item.id), ['view:existing-view'])
+})
+
+test('a Plane decision rejects missing or mismatched evidence and an outdated review turn', async t => {
+  const { rt, exec, room } = await patrolHost(t)
+  const reject = requested => assert.rejects(async () => report(rt, exec, [requested]))
+  await reject(decision())
+
+  rt.notePlaneReviewEvidence(exec, room, reviewedTask())
+  await reject(decision({ task_id: 'another-card' }))
+  await reject(decision({ revision: 'unreviewed-revision' }))
+  await reject(decision({ evidence_comment_id: 'another-comment' }))
+
+  rt.live.get(adminSession).turn++
+  await reject(decision())
+  assert.deepEqual(rt.inboxView().items, [])
+})
+
+test('a Plane decision rejects a changed connection or an unauthorized session', async t => {
+  const { rt, exec, room } = await patrolHost(t)
+  rt.notePlaneReviewEvidence(exec, room, reviewedTask())
+  const privateExec = { ...exec, agent: { id: 'admin-private', session: { id: 'admin-private' } } }
+  await assert.rejects(async () => report(rt, privateExec, [decision()]))
+
+  rt.planeRoomReviewScope = id => id === roomId ? 'alternate-plane/fixture-workspace/release-project' : undefined
+  await assert.rejects(async () => report(rt, exec, [decision()]))
+  assert.deepEqual(rt.inboxView().items, [])
+})
+
+test('only a recorded answer settles a Plane decision and the reply reaches the Chief session', async t => {
+  const { ctx, rt, call, exec, room } = await patrolHost(t)
+  const asked = decision()
+  rt.notePlaneReviewEvidence(exec, room, reviewedTask())
+  assert.equal((await report(rt, exec, [asked])).status, 'published')
+  const pending = rt.state.views[chiefSession]
+  const replies = []
+  const flushed = []
+  ctx.sessions = { flush: async session => flushed.push(session.id) }
+  rt.ensureCapabilities = async () => {}
+  rt.resolveAgent = async sessionId => ({
+    session: { id: sessionId },
+    followup: message => replies.push({ sessionId, message }),
+  })
+
+  rt.recordPlanePatrolAnswer(pending, { fields: { answer_1: '  ' } })
+  assert.deepEqual(room.planePatrolReceipts ?? [], [])
+  assert.deepEqual(rt.inboxView().items.map(item => item.ref), [pending.id])
+
+  const submit = {
+    sessionId: chiefSession, viewId: pending.id, action: 'plane_decisions',
+    values: { fields: { answer_1: 'Proceed after the hash is verified.' } },
+  }
+  const blank = await call('view-reply', { ...submit, values: { fields: { answer_1: '  ' } } })
+  assert.equal(blank.ok, false)
+  assert.deepEqual(replies, [])
+  assert.deepEqual(rt.inboxView().items.map(item => item.ref), [pending.id])
+
+  const response = await call('view-reply', submit)
+  assert.equal(response.ok, true, JSON.stringify(response.error))
+  assert.deepEqual(flushed, [chiefSession])
+  assert.deepEqual(replies.map(reply => reply.sessionId), [chiefSession])
+  assert.match(JSON.stringify(replies[0].message.content), /Proceed after the hash is verified\./)
+  assert.equal(room.planePatrolReceipts.length, 1)
+  assert.deepEqual(rt.inboxView().items, [])
+  assert.equal((await call('view-reply', submit)).ok, false)
+  assert.equal((await report(rt, exec, [asked])).status, 'unchanged')
+  assert.equal(replies.length, 1)
+  assert.deepEqual(rt.inboxView().items, [])
+})

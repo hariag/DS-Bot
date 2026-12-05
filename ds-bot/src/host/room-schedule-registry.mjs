@@ -90,6 +90,11 @@ export function planeBoardReviewGuidance(zh) {
   return 'This group uses Plane. The board_task tool supports only list/show; the user confirms card creation, updates, and acceptance status on the group board. First check open work, original handoffs, owners, dependencies, and evidence. Proactively continue independent preparation covered by the existing authorization. If that check is incomplete, name the missing evidence before concluding no work is available. For a new card, prepare its title, parent, owner, independent acceptance criteria, and next check. State the specific action that needs confirmation and do not delegate unregistered implementation. Address a needed follow-up to the exact owner with a plain-text @Name.'
 }
 
+export function planeDecisionGuidance(zh) {
+  if (zh) return '核对需要用户介入的事项时，以本轮 Plane 原卡和最新评论为准。用 board_task show，传清单里的工作项 id 作为 task_id 和 include_comments:true，检查进行中工作、父项及其他可能需要介入的未结卡。派单门禁、旧群消息与本地巡查脚本仅供找线索。分别核对采样/等待结束时间、用户答复期限以及获准执行的窗口。只有用户须在当前明确拍板、提供权限或推动外部方才提请。通过 board_task report_user_decisions 提交确切 task_id、revision、引用评论时的 evidence_comment_id、action、reason、deadline 和 condition。工具确认后才算已发到收件箱；没有用户事项传 decisions:[]。读不到原卡或评论时说清未核实项，不用 [PASS] 代替。'
+  return 'Review decisions against the original Plane cards and their latest comments in this turn. Call board_task show with the work item id and include_comments:true. Check active work, parent cards and other open items that might need intervention. Dispatch gates, old chat and local patrol scripts are leads only. Distinguish the end of a wait or measurement, the reply deadline and the authorized execution window. Report only a concrete decision, permission or external step the user must handle now. Use board_task report_user_decisions with task_id, revision, evidence_comment_id when citing a comment, action, reason, deadline and condition. Wait for the tool receipt before claiming an Inbox delivery. Send decisions:[] when there is no user decision. Explicitly report inaccessible evidence instead of [PASS].'
+}
+
 function reviewInstructions(prompt, token, planeLinked) {
   const instructions = prompt.replace(marker(token), '').trim()
   if (!planeLinked) return instructions

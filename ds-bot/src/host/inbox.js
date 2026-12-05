@@ -105,7 +105,7 @@ export function install(rt) {
       add('question', card.id, card.askedAt, { ...owner, sessionId }, { text: clip(card.question), ...task(owner) })
     }
     for (const [sessionId, card] of Object.entries(state.views ?? {})) {
-      if (card?.id === undefined || archived(sessionId)) continue
+      if (card?.id === undefined || archived(sessionId) || rt.planePatrolViewCurrent?.(sessionId, card) === false) continue
       const owner = ownerOf(sessionId)
       add('view', card.id, card.askedAt, { ...owner, sessionId }, { text: clip(card.title), ...task(owner) })
     }

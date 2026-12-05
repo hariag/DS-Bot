@@ -1,4 +1,7 @@
 const PAGE_LIMIT = 200
+const COMMENT_LIMIT = 10
+const COMMENT_PAGE_SIZE = 25
+const COMMENT_PAGE_LIMIT = 5
 const HTTP_CODES = new Map([[400, 'invalid-request'], [401, 'unauthorized'], [402, 'feature-unavailable'], [403, 'forbidden'], [404, 'not-found'], [405, 'method-not-allowed'], [409, 'conflict'], [429, 'rate-limited']])
 const DEPENDENCY_TYPES = new Set(['blocking', 'blocked_by', 'start_before', 'start_after', 'finish_before', 'finish_after'])
 
@@ -17,9 +20,10 @@ const invalid = message => new PlaneBoardError('invalid-request', message)
 const malformed = (uncertain = false) => new PlaneBoardError('invalid-response', 'Plane returned an unexpected response.', { uncertain })
 const routeMissing = error => error instanceof PlaneBoardError && (error.status === 404 || error.status === 405)
 const recordId = value => typeof value === 'string' ? value : value?.id
+const validSegment = value => typeof value === 'string' && /^[a-z\d][a-z\d_-]{0,127}$/iu.test(value)
 
 function segment(value) {
-  if (typeof value !== 'string' || !/^[a-z\d][a-z\d_-]{0,127}$/iu.test(value)) throw invalid('Invalid Plane resource identifier.')
+  if (!validSegment(value)) throw invalid('Invalid Plane resource identifier.')
   return value
 }
 
@@ -172,6 +176,59 @@ export function createPlaneBoardClient({ baseUrl, workspace, projectId, getToken
     return get([await resolveWorkItemRoute(signal)], id, { signal })
   }
 
+  async function listWorkItemComments(id, { signal, assertScope } = {}) {
+    segment(id)
+    const preferred = await resolveWorkItemRoute(signal)
+    const readPage = (route, cursor) => {
+      assertScope?.()
+      return request([route, id, 'comments'], { query: { per_page: COMMENT_PAGE_SIZE, order_by: '-created_at', cursor }, signal })
+    }
+    let route = preferred
+    let value
+    try {
+      value = await readPage(route)
+    } catch (error) {
+      if (!routeMissing(error)) throw error
+      route = preferred === 'issues' ? 'work-items' : 'issues'
+      value = await readPage(route)
+    }
+
+    const comments = new Map()
+    const cursors = new Set()
+    let previousCreated = Infinity
+    for (let pageIndex = 0; pageIndex < COMMENT_PAGE_LIMIT; pageIndex++) {
+      const page = pageOf(value)
+      const ordered = !Array.isArray(value)
+      if ((ordered ? typeof value.next_page_results !== 'boolean' : pageIndex !== 0)
+        || page.rows.length > COMMENT_PAGE_LIMIT * COMMENT_PAGE_SIZE) throw malformed()
+      for (const row of page.rows) {
+        record(row)
+        if (!validSegment(row.id)) throw malformed()
+        const parents = [row.work_item_id, row.work_item, row.issue_id, row.issue].filter(parent => parent != null)
+        if (parents.length === 0) throw malformed()
+        if (parents.some(parent => recordId(parent) !== id) || [row.project_id, row.project].some(owner => owner != null && recordId(owner) !== project)) {
+          throw new PlaneBoardError('scope-mismatch', 'Plane returned a comment outside the bound work item.')
+        }
+        if (row.deleted_at != null || row.hidden_at != null) continue
+        const created = typeof row.created_at === 'string' ? Date.parse(row.created_at) : NaN
+        if (!Number.isFinite(created) || (ordered && created > previousCreated)) throw malformed()
+        if (typeof row.comment_html !== 'string' && row.comment_html !== null && typeof row.comment_stripped !== 'string') throw malformed()
+        previousCreated = created
+        if (!comments.has(row.id)) comments.set(row.id, { row, created })
+      }
+      if (page.cursor !== undefined) {
+        if (cursors.has(page.cursor)) throw malformed()
+        cursors.add(page.cursor)
+      }
+      if (page.cursor === undefined || comments.size > COMMENT_LIMIT) {
+        const newest = [...comments.values()].sort((left, right) => right.created - left.created).slice(0, COMMENT_LIMIT)
+        return { comments: newest.map(({ row }) => row), olderOmitted: comments.size > COMMENT_LIMIT }
+      }
+      if (pageIndex + 1 < COMMENT_PAGE_LIMIT) value = await readPage(route, page.cursor)
+    }
+    throw new PlaneBoardError('incomplete-list', 'Plane comment pagination exceeded the task board’s read limit.')
+  }
+
   const listModules = (filters, { signal } = {}) => list(['modules'], { filters, signal })
   const listModuleWorkItems = (id, { signal } = {}) => list(['modules', id, 'module-issues'], { signal })
   const listCycles = (filters, { signal } = {}) => list(['cycles'], { filters: { cycle_view: 'all', ...filters }, signal })
@@ -278,6 +335,7 @@ export function createPlaneBoardClient({ baseUrl, workspace, projectId, getToken
     listStates: ({ signal } = {}) => list(['states'], { signal }),
     listWorkItems,
     getWorkItem,
+    listWorkItemComments,
     async createWorkItem(fields, options = {}) { return create([await resolveWorkItemRoute(options.signal)], fields, options) },
     async updateWorkItem(id, fields, options = {}) {
       segment(id)
