@@ -589,7 +589,7 @@ export function install(rt) {
       const imWithheld = rt.questionImWithheld?.(sessionId, card)
       return imWithheld === undefined ? undefined : { imWithheld }
     }),
-    views: publicCards(state.views),
+    views: publicCards(Object.fromEntries(Object.entries(state.views).filter(([id, card]) => rt.planePatrolViewCurrent?.(id, card) !== false))),
     closedCards: state.closedCards ?? {},
     // Aside answers of each Bot's current part, newest first. Not part of the
     // model-visible history; earlier parts send their cards on their own pages.

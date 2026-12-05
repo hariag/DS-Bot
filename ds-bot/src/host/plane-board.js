@@ -571,10 +571,19 @@ export function install(rt, { createClient = createPlaneBoardClient } = {}) {
         if (connectionKeyOf(current) !== connectionKeyOf(binding)) throw boardError('This group’s Plane connection changed.', 'bot/refused')
         return room
       }
-      const result = await detail(binding, selection, undefined, assertCommentScope)
-      const room = assertCommentScope()
-      rt.notePlaneReviewEvidence?.(exec, room, result)
-      return result
+      if (!recordId(selection.id)) throw boardError('Choose a valid Plane record.')
+      assertCommentScope()
+      let result = rt.planePatrolCachedEvidence?.(exec, roomId, selection.id)
+      const evidence = result?.commentEvidence
+      if (result?.id !== selection.id || evidence?.source !== 'plane' || evidence.projectId !== binding.id
+        || evidence.workItemId !== selection.id || typeof result.revision !== 'string'
+        || evidence.workItemRevision !== result.revision || !Array.isArray(evidence.comments)) {
+        result = await detail(binding, selection, undefined, assertCommentScope)
+        rt.notePlaneReviewEvidence?.(exec, assertCommentScope(), result)
+      }
+      assertCommentScope()
+      const patrolCoverage = rt.planePatrolRemaining?.(exec, roomId)
+      return patrolCoverage === undefined ? result : { ...result, patrolCoverage }
     }
     if (args.action !== 'list') throw boardError('Use the group’s Plane board to confirm edits to Plane work items.', 'bot/refused')
     const { project, tasks, releases } = await view(binding, undefined, true)

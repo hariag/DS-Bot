@@ -64,7 +64,7 @@ function reviewedTask() {
       comments: [{
         id: commentId,
         createdAt: new Date(now - 1000).toISOString(),
-        text: 'The stage checklist is verified. Only the user can approve staging now.',
+        text: 'The stage checklist is verified. Only the user can approve staging after 09:00.',
       }],
     },
   }
@@ -77,7 +77,7 @@ function decision(over = {}) {
     evidence_comment_id: commentId,
     action: 'Approve staging the verified installer',
     reason: 'The signed checklist passed; proceeding still requires user approval.',
-    deadline: new Date(Date.now() + 60 * 60_000).toISOString(),
+    deadline: '2026-12-06',
     condition: 'Only the recorded build hash may be used.',
     ...over,
   }
@@ -173,6 +173,11 @@ test('board_task reads only the bounded comments requested for the bound card be
   const ordinary = await call({ action: 'show', task_id: taskId })
   assert.equal(ordinary.commentEvidence, undefined)
   assert.equal(requests.some(request => request.route?.endsWith('/comments/')), false)
+  const exchangeId = 'scheduled-comment-review'
+  rt.beginPlanePatrolCoverage(adminSession, roomId, exchangeId, {
+    open: 1, items: [{ id: taskId, identifier: item.identifier, state: 'started', priority: 'high', due: null }],
+  })
+  rt.live.get(adminSession).info = { exchangeId }
   const reviewed = await call({ action: 'show', task_id: taskId, include_comments: true })
   assert.equal(reviewed.commentEvidence.source, 'plane')
   assert.equal(reviewed.commentEvidence.projectId, projectId)
@@ -184,10 +189,19 @@ test('board_task reads only the bounded comments requested for the bound card be
   assert.deepEqual(requests.filter(request => request.route?.endsWith('/comments/')), [{
     method: 'GET', route: `work-items/${taskId}/comments/`, query: { per_page: '25', order_by: '-created_at' },
   }])
+  const afterFirstRead = requests.length
+  for (let count = 0; count < 2; count++) {
+    assert.deepEqual(await call({ action: 'show', task_id: taskId, include_comments: true }), reviewed)
+  }
+  assert.equal(requests.length, afterFirstRead)
 
   const published = await call({ action: 'report_user_decisions', decisions: [decision({ revision: reviewed.revision })] })
   assert.equal(published.status, 'published')
   assert.deepEqual(rt.inboxView().items.map(item => [item.ref, item.botId, item.sessionId]), [[published.viewId, 'chief', chiefSession]])
+  rt.live.set(adminSession, { turn: 13, info: { exchangeId: 'later-comment-review' } })
+  const later = await call({ action: 'show', task_id: taskId, include_comments: true })
+  assert.equal(later.patrolCoverage, undefined)
+  assert.equal(requests.filter(request => request.route?.endsWith('/comments/')).length, 2)
   assert.ok(requests.every(request => request.method === 'GET' && routes.has(request.route)))
 })
 
@@ -227,6 +241,86 @@ test('a Plane decision rejects a changed connection or an unauthorized session',
   rt.planeRoomReviewScope = id => id === roomId ? 'alternate-plane/fixture-workspace/release-project' : undefined
   await assert.rejects(async () => report(rt, exec, [decision()]))
   assert.deepEqual(rt.inboxView().items, [])
+})
+
+test('a scheduled report waits for all known required Plane items even if the proposed item was read repeatedly', async t => {
+  const { rt, call, exec, room } = await patrolHost(t)
+  const first = reviewedTask()
+  const second = reviewedTask()
+  second.id = 'rights-task'
+  second.identifier = 'REL-13'
+  second.commentEvidence.workItemId = second.id
+  const exchangeId = 'scheduled-plane-review'
+  const included = [first, second].map(task => ({
+    id: task.id, identifier: task.identifier, state: 'started', priority: 'high', due: null,
+  }))
+  rt.beginPlanePatrolCoverage(adminSession, roomId, exchangeId, { open: included.length, items: included })
+  rt.live.get(adminSession).info = { exchangeId }
+
+  for (let read = 0; read < 3; read++) rt.notePlaneReviewEvidence(exec, room, first)
+  const requested = decision()
+  for (const proposed of [[], [requested]]) {
+    const incomplete = await report(rt, exec, proposed)
+    assert.equal(incomplete.status, 'incomplete')
+    assert.deepEqual(incomplete.remaining, [{ id: second.id, identifier: second.identifier }])
+  }
+  assert.equal(rt.state.views[chiefSession], undefined)
+  assert.deepEqual(rt.inboxView().items, [])
+  const stillEmpty = await call('state')
+  assert.equal(stillEmpty.ok, true)
+  assert.deepEqual(stillEmpty.value.inbox.items, [])
+
+  rt.notePlaneReviewEvidence(exec, room, second)
+  const published = await report(rt, exec, [requested])
+  assert.equal(published.status, 'published')
+  assert.deepEqual(rt.state.views[chiefSession].planePatrol.decisions.map(record => record.id), [first.id])
+  const live = await call('state')
+  assert.equal(live.ok, true)
+  assert.deepEqual(live.value.inbox.items.map(item => [item.ref, item.botId, item.sessionId]), [
+    [published.viewId, 'chief', chiefSession],
+  ])
+})
+
+test('a scheduled Plane decision only uses clock times in its cited evidence', async t => {
+  const { rt, exec, room } = await patrolHost(t)
+  const current = reviewedTask()
+  const exchangeId = 'scheduled-dates'
+  rt.beginPlanePatrolCoverage(adminSession, roomId, exchangeId, { open: 1, items: [
+    { id: current.id, identifier: current.identifier, state: 'started', priority: 'high', due: null },
+  ] })
+  rt.live.get(adminSession).info = { exchangeId }
+  rt.notePlaneReviewEvidence(exec, room, current)
+  const invalid = await report(rt, exec, [decision({ action: 'Approve the 09:00–12:00 window', deadline: '22:00' })])
+  assert.equal(invalid.status, 'unsupported-time')
+  assert.deepEqual(invalid.unsupported, ['12:00', '22:00'])
+  assert.deepEqual(rt.inboxView().items, [])
+  assert.equal((await report(rt, exec, [decision({ action: 'Approve a window after 09:00' })])).status, 'published')
+})
+
+test('scheduled Plane coverage stays with the admitted group session and exchange', async t => {
+  const { rt, exec, room } = await patrolHost(t)
+  const first = reviewedTask()
+  const exchangeId = 'scheduled-plane-review'
+  rt.beginPlanePatrolCoverage(adminSession, roomId, exchangeId, {
+    open: 2,
+    items: [
+      { id: first.id, identifier: first.identifier, state: 'started', priority: 'high', due: null },
+      { id: 'rights-task', identifier: 'REL-13', state: 'started', priority: 'high', due: null },
+    ],
+  })
+  rt.live.get(adminSession).info = { exchangeId }
+  rt.notePlaneReviewEvidence(exec, room, first)
+  assert.equal((await report(rt, exec, [decision()])).status, 'incomplete')
+
+  const privateExec = { ...exec, agent: { id: chiefSession, session: { id: chiefSession } } }
+  rt.live.set(chiefSession, { turn: 1, info: { exchangeId } })
+  rt.notePlaneReviewEvidence(privateExec, room, first)
+  assert.equal((await report(rt, privateExec, [])).status, 'no-decisions')
+
+  rt.live.set(adminSession, { turn: 13, info: { exchangeId: 'later-group-message' } })
+  rt.notePlaneReviewEvidence(exec, room, first)
+  assert.equal((await report(rt, exec, [decision()])).status, 'published')
+  assert.equal(rt.inboxView().items.length, 1)
 })
 
 test('only a recorded answer settles a Plane decision and the reply reaches the Chief session', async t => {

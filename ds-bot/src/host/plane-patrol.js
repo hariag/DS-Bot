@@ -3,9 +3,14 @@ import { checkShownView } from 'deep-view/core'
 import { chineseRolePrompt } from './prompt-language.mjs'
 
 const maxDecisions = 6
+const maxPatrolCards = 12
+const reviewStateOrder = ['in_review', 'started', 'unstarted', 'backlog']
+const priorityOrder = ['urgent', 'high', 'medium', 'low', 'none']
 const openStates = new Set(['backlog', 'unstarted', 'started', 'in_review'])
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 const text = (value, limit) => typeof value === 'string' ? value.trim().slice(0, limit) : ''
+const clocks = value => [...String(value ?? '').matchAll(/(?<![\d:])([01]?\d|2[0-3]):([0-5]\d)(?::([0-5]\d))?(?![\d:])/g)]
+  .map(([, hours, minutes, seconds]) => `${hours.padStart(2, '0')}:${minutes}${seconds && seconds !== '00' ? ':' + seconds : ''}`)
 
 function refuse(message) {
   throw Object.assign(new Error(message), { code: 'bot/refused' })
@@ -35,6 +40,7 @@ function decisionView(room, decisions, zh) {
 
 export function installPlanePatrol(rt) {
   const evidence = new Map()
+  const coverages = new Map()
   const scopeOf = roomId => {
     const scope = rt.planeRoomReviewScope?.(roomId)
     return scope === undefined ? undefined : digest(scope)
@@ -49,9 +55,44 @@ export function installPlanePatrol(rt) {
     text: `Plane patrol room=${room.id} decision-report=${status}${counts ? ' ' + counts : ''}`,
   })
   const makeCard = (room, scope, mainId, decisions) => ({
-    ...decisionView(room, decisions, chineseRolePrompt(rt.botOf(mainId)?.instructions)), id: randomUUID(), askedAt: Date.now(),
-    planePatrol: { roomId: room.id, scope, mainId, decisions },
+    ...decisionView(room, decisions, chineseRolePrompt(rt.botOf(mainId)?.instructions) || decisions.some(item => /\p{Script=Han}/u.test(item.action))),
+    id: randomUUID(), askedAt: Date.now(),
+    planePatrol: { version: 1, roomId: room.id, scope, mainId, decisions },
   })
+  const activeCoverage = (exec, roomId) => {
+    const id = exec?.agent?.id
+    const coverage = coverages.get(id)
+    return coverage !== undefined && coverage.roomId === roomId && scopeOf(roomId) === coverage.scope
+      && rt.live.get(id)?.info?.exchangeId === coverage.exchangeId ? coverage : undefined
+  }
+  const readEvidence = (exec, roomId, taskId) => {
+    const id = exec?.agent?.id
+    const reviewed = evidence.get(id)
+    const entry = reviewed?.tasks.get(`${roomId}:${taskId}`)
+    if (entry && reviewed.turn === rt.live.get(id)?.turn && entry.scope === scopeOf(roomId)) return entry.task
+  }
+
+  rt.beginPlanePatrolCoverage = (sessionId, roomId, exchangeId, snapshot) => {
+    const scope = scopeOf(roomId)
+    if (scope === undefined || !snapshot || !Array.isArray(snapshot.items)) return
+    if (!coverages.has(sessionId) && coverages.size >= 128) coverages.delete(coverages.keys().next().value)
+    const items = snapshot.items.filter(item => typeof item.id === 'string')
+      .sort((left, right) => reviewStateOrder.indexOf(left.state) - reviewStateOrder.indexOf(right.state)
+        || priorityOrder.indexOf(left.priority) - priorityOrder.indexOf(right.priority)
+        || (left.due ?? '9999').localeCompare(right.due ?? '9999'))
+      .slice(0, maxPatrolCards)
+      .map(({ id, identifier }) => ({ id, identifier }))
+    coverages.set(sessionId, { roomId, scope, exchangeId, items, outside: Math.max(0, snapshot.open - items.length) })
+  }
+
+  rt.planePatrolCachedEvidence = (exec, roomId, taskId) => {
+    if (activeCoverage(exec, roomId)) return readEvidence(exec, roomId, taskId)
+  }
+  rt.planePatrolRemaining = (exec, roomId) => {
+    const coverage = activeCoverage(exec, roomId)
+    if (coverage) return { total: coverage.items.length, outside: coverage.outside,
+      remaining: coverage.items.filter(item => !readEvidence(exec, roomId, item.id)) }
+  }
 
   rt.notePlaneReviewEvidence = (exec, room, task) => {
     const id = exec?.agent?.id
@@ -76,7 +117,7 @@ export function installPlanePatrol(rt) {
     const report = view?.planePatrol
     if (report === undefined) return true
     const room = rt.roomOf(report.roomId)
-    return Boolean(room && scopeOf(room.id) === report.scope
+    return Boolean(report.version === 1 && room && scopeOf(room.id) === report.scope
       && mainOf(room, report.mainId) === report.mainId && rt.chatOf(report.mainId) === sessionId)
   }
 
@@ -121,9 +162,16 @@ export function installPlanePatrol(rt) {
     if (!Array.isArray(proposed) || proposed.length > maxDecisions || new Set(proposed.map(item => item?.task_id)).size !== proposed.length) {
       refuse('Report at most six decisions, one per work item.')
     }
+    const coverage = rt.planePatrolRemaining(exec, room.id)
+    if (coverage?.remaining.length > 0) {
+      reportLog(sessionId, room, 'incomplete', `details=${checked.length} remaining=${coverage.remaining.length}`)
+      return { status: 'incomplete', checked: checked.length, remaining: coverage.remaining,
+        instruction: 'Read each remaining work item with board_task show and include_comments:true, then submit the full decision report again.' }
+    }
     if (proposed.length === 0) {
-      reportLog(sessionId, room, checked.length ? 'no-decisions' : 'unverified', `details=${checked.length}`)
-      return { status: checked.length ? 'no-decisions' : 'unverified', checked: checked.length }
+      const verified = checked.length > 0 || coverage?.total === 0
+      reportLog(sessionId, room, verified ? 'no-decisions' : 'unverified', `details=${checked.length}`)
+      return { status: verified ? 'no-decisions' : 'unverified', checked: checked.length, ...(coverage ? { outside: coverage.outside } : {}) }
     }
     const receipts = new Set(room.planePatrolReceipts ?? [])
     const decisions = []
@@ -138,6 +186,16 @@ export function installPlanePatrol(rt) {
         || (supplied !== undefined && !comment) || !action || !reason) {
         reportLog(sessionId, room, 'evidence-rejected', `details=${checked.length}`)
         refuse('Read this open Plane card and its latest comments in this turn. Copy the exact task revision and any cited comment ID.')
+      }
+      if (coverage) {
+        const sourceTimes = new Set(clocks(comment?.text ?? task.description))
+        const unsupported = [...new Set([decision.action, decision.deadline, decision.condition].flatMap(clocks))]
+          .filter(clock => !sourceTimes.has(clock))
+        if (unsupported.length > 0) {
+          reportLog(sessionId, room, 'unsupported-time', `task=${task.identifier ?? task.id} clocks=${unsupported.length}`)
+          return { status: 'unsupported-time', taskId: task.id, identifier: task.identifier, unsupported,
+            instruction: 'Exact clock times in action, deadline and condition must be present in the cited Plane comment, or in the original card description when no comment is cited. Correct or omit unsupported times, then submit the full report again.' }
+        }
       }
       const key = digest([scope, task.id, comment?.id ?? task.revision, comment?.updatedAt ?? comment?.createdAt])
       if (!receipts.has(key)) decisions.push({ key, id: task.id, identifier: task.identifier ?? task.id, url: task.url,
@@ -175,7 +233,7 @@ export function installPlanePatrol(rt) {
       throw error
     }
     reportLog(sessionId, room, 'inbox-published', `view=${card.id} main=${mainId} details=${checked.length} items=${pending.length}`)
-    return { status: 'published', viewId: card.id, checked: checked.length, items: pending.length }
+    return { status: 'published', viewId: card.id, checked: checked.length, items: pending.length, ...(coverage ? { outside: coverage.outside } : {}) }
   }
 }
 

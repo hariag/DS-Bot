@@ -190,7 +190,7 @@ test('without a defined goal only the current group administrator receives the b
 })
 
 test('the scheduled Plane review carries current work-item evidence and records its admission', async () => {
-  const f = fixture(), diagnostics = []
+  const f = fixture(), diagnostics = [], coverage = []
   f.state.result = 'no-goal'
   f.rt.hasPlaneBoardAssociation = () => true
   f.rt.planeRoomProjectId = () => 'project'
@@ -200,12 +200,18 @@ test('the scheduled Plane review carries current work-item evidence and records 
     return { projectId:'project', open:2, items:[{ id:'current-item', state:'started' }] }
   }
   f.rt.noteFailure = entry => diagnostics.push(entry)
+  f.rt.beginPlanePatrolCoverage = (...args) => coverage.push(args)
   await f.step([single(entry())])
   assert.equal(f.delivered.length, 1)
   assert.equal(f.delivered[0].fromName, 'DS Bot')
   assert.match(f.delivered[0].text, /"open":2,"items":\[\{"id":"current-item","state":"started"\}\]/)
   assert.match(f.delivered[0].text, /board_task show/)
   assert.match(diagnostics[0].text, /queued room=room .*plane-read open=2 included=1$/)
+  assert.equal(coverage.length, 1)
+  const [sessionId, roomId, exchangeId, snapshot] = coverage[0]
+  assert.deepEqual([sessionId, roomId, exchangeId], ['pm-in-room', 'room', f.delivered[0].exchangeId])
+  assert.equal(snapshot.open, 2)
+  assert.deepEqual(snapshot.items, [{ id:'current-item', state:'started' }])
 })
 
 test('a failed Plane read remains unknown and a rebound project invalidates the old review before enqueue', async () => {

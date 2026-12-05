@@ -110,10 +110,12 @@ export function installRoomScheduleDelivery(rt) {
     if (beforeRead) return beforeRead
     let evidence = ''
     let boardResult
+    let planeSnapshot
     if (planeLinked) {
       try {
         const snapshot = await rt.planeRoomReviewSnapshot(room.id, AbortSignal.timeout(8000))
         if (snapshot.projectId !== projectId) return 'invalid'
+        planeSnapshot = snapshot
         boardResult = `plane-read open=${snapshot.open} included=${snapshot.items.length}`
         evidence = '\n\n本轮由宿主只读拉取当前关联 Plane 的未结工作项。按优先级和期限核对卡片；需采取行动时先用 board_task show 核实该卡的负责人、依赖和已有证据。不能仅凭本地巡查旧记录决定静默。若清单未列全，先用 board_task list 补齐。\n' + JSON.stringify({ open: snapshot.open, items: snapshot.items })
       } catch (error) {
@@ -140,6 +142,7 @@ export function installRoomScheduleDelivery(rt) {
         exchangeId, note:'scheduled group board check', shouldEnqueue() { checkAdmission(); return true } }, {
         beforeAdmission: checkAdmission,
         afterAdmission() {
+          if (planeSnapshot) rt.beginPlanePatrolCoverage?.(target, room.id, exchangeId, planeSnapshot)
           if (boardResult) rt.noteFailure?.({ level:'info', where:'room-schedule', sessionId:target,
             text:`scheduled Plane board check queued room=${room.id} occurrence=${occurrenceAt} ${boardResult}` })
         },

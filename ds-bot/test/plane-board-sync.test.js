@@ -314,15 +314,23 @@ test('Plane board show adds scoped plain-text comments only after an explicit re
   const session = { agent: { id: 'reviewer-session' } }
   const room = { id: scope.id, members: [actor.id], sessions: { [actor.id]: session.agent.id } }
   const recorded = []
+  const coverage = { remaining: ['second-item'] }
+  let tokenName = 'EXAMPLE_KEY_VAULT_REFERENCE'
   const tool = {
     roomOf: id => id === scope.id ? room : undefined,
     botOf: id => id === actor.id ? actor : undefined,
     selfOf: id => id === session.agent.id ? actor.id : undefined,
     groupOwners: new Map([[session.agent.id, { roomId: scope.id }]]),
     hasPlaneBoardAssociation: id => id === scope.id,
-    planeBoardBinding: () => ({ id: projectId, identifier: 'LOGIN', name: 'Login acceptance', workspace: target.workspace, baseUrl: target.baseUrl }),
+    planeBoardBinding: () => ({ id: projectId, identifier: 'LOGIN', name: 'Login acceptance', workspace: target.workspace, baseUrl: target.baseUrl, tokenName }),
     secretValue: () => target.token,
     notePlaneReviewEvidence: (...args) => recorded.push(args),
+    planePatrolRemaining: (exec, roomId) => {
+      assert.equal(exec, session)
+      assert.equal(roomId, scope.id)
+      assert.equal(recorded.length, 1)
+      return coverage
+    },
   }
   installBoard(tool)
   const show = (values = {}) => tool.planeBoardTool(session, { action: 'show', taskId: task.id, ...values })
@@ -332,7 +340,8 @@ test('Plane board show adds scoped plain-text comments only after an explicit re
   assert.deepEqual(recorded, [])
 
   target.requests.length = 0
-  const result = await show({ includeComments: true })
+  const { patrolCoverage, ...result } = await show({ includeComments: true })
+  assert.deepEqual(patrolCoverage, coverage)
   const { commentEvidence, ...view } = result
   assert.deepEqual(view, plain)
   assert.equal(view.startDate, '2026-12-01')
@@ -347,12 +356,33 @@ test('Plane board show adds scoped plain-text comments only after an explicit re
   assert.deepEqual(recorded, [[session, room, result]])
   assert.deepEqual(target.requests.filter(({ child }) => child === 'comments'), [{ method: 'GET', kind: 'work-items', id: task.id, child: 'comments', target: undefined }])
 
+  const cacheChecks = []
+  tool.planePatrolCachedEvidence = (...args) => {
+    cacheChecks.push(args)
+    return result
+  }
+  target.requests.length = 0
+  assert.deepEqual(await show({ includeComments: true }), { ...result, patrolCoverage: coverage })
+  assert.deepEqual(await show(), plain)
+  assert.deepEqual(cacheChecks, [[session, scope.id, task.id]])
+  assert.equal(target.requests.some(({ child }) => child === 'comments'), false)
+  assert.equal(recorded.length, 1)
+
   target.requests.length = 0
   await assert.rejects(show({ includeComments: true, taskId: 'foreign' }), { code: 'not-found' })
   assert.equal(target.requests.some(({ child }) => child === 'comments'), false)
   await assert.rejects(show({ includeComments: true, roomId: 'other-room' }), { code: 'bot/refused' })
   assert.equal(target.requests.some(({ child }) => child === 'comments'), false)
 
+  target.requests.length = 0
+  tool.planePatrolCachedEvidence = () => {
+    tokenName = 'REBOUND_KEY_VAULT_REFERENCE'
+    return result
+  }
+  await assert.rejects(show({ includeComments: true }), { code: 'bot/refused' })
+  assert.deepEqual(target.requests, [])
+
+  delete tool.planePatrolCachedEvidence
   target.limitReads('comments')
   await assert.rejects(show({ includeComments: true }), { code: 'rate-limited', retryAfter: 12 })
   target.limitReads(undefined)
