@@ -91,6 +91,54 @@ test('a busy group without a goal checks its board once when the room quiets', a
   assert.match(f.delivered[0].text,/Review the board/)
 })
 
+test('a board-only patrol survives the short retry window and delivers once after the user work ends', async t => {
+  const f = fixture()
+  t.after(() => f.dispose())
+  f.state.busy = true
+  f.state.result = 'busy'
+  const agent = await f.target('root')
+  const settle = () => new Promise(resolve => setImmediate(resolve))
+  const timers = await captureTimers(async () => {
+    agent.followup(single(entry()))
+  })
+  let [retry] = timers
+  for (const expected of [15_000, 30_000, 45_000, 60_000, 75_000, 90_000, 90_000]) {
+    assert.equal(retry.delay, expected)
+    const following = await captureTimers(async () => { retry.callback(); await settle() })
+    assert.equal(following.length, 1)
+    retry = following[0]
+  }
+  assert.equal(f.delivered.length, 0)
+  f.state.busy = false
+  f.state.result = 'no-goal'
+  const remaining = await captureTimers(async () => { retry.callback(); await settle() })
+  assert.equal(f.delivered.length, 1)
+  assert.equal(f.calls.at(-1)[1], JSON.stringify(['managed', at]))
+  assert.deepEqual(remaining, [])
+})
+
+test('a newer verified occurrence supersedes a deferred one without replaying both', async t => {
+  const f = fixture()
+  t.after(() => f.dispose())
+  f.state.busy = true
+  const agent = await f.target('root')
+  const newer = '2026-11-19T09:30:00.000Z'
+  const timers = await captureTimers(async () => {
+    agent.followup(single(entry()))
+    agent.followup(single({ ...entry(), occurrence_at: newer }))
+    agent.followup(single(entry()))
+  })
+  assert.equal(timers.length, 2)
+  f.state.busy = false
+  f.state.result = 'no-goal'
+  timers[0].callback()
+  timers[1].callback()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(f.calls.length, 1)
+  assert.equal(f.calls[0][1], JSON.stringify(['managed', newer]))
+  assert.equal(f.delivered.length, 1)
+})
+
 test('a deferred board check waits out room work that starts while resolving the administrator', async t => {
   const f=fixture();t.after(()=>f.dispose())
   f.state.busy=true

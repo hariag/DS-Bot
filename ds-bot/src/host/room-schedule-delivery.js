@@ -71,6 +71,7 @@ export function installRoomScheduleDelivery(rt) {
           const binding = bindingFor(entry, sessionId)
           if (!binding) return false
           const room = rt.roomOf(binding.roomId)
+          if (room) supersedeRetry(room.id, Date.parse(entry.occurrence_at))
           const occupied = ordinary || busy(room, message.id)
           if (occupied) retryScheduledReview(room, binding, JSON.stringify([entry.schedule_id, entry.occurrence_at]))
           return !occupied
@@ -161,8 +162,8 @@ export function installRoomScheduleDelivery(rt) {
   // A managed reminder that lands together with ordinary room traffic is stripped
   // from that turn. Silently dropping it loses the whole cycle (the room is busy
   // nearly all day), so ask for the review again as a normal nudge once the room is
-  // quiet. The occurrence key keeps retries idempotent; the next scheduled tick is
-  // still the fallback if every retry finds the room busy.
+  // quiet. Keep only the latest retry for the room; a newer verified tick
+  // replaces it even when the room has been busy across several periods.
   const retriggers = new Map()
   let disposed = false
   rt.ctx.effect?.(() => () => {
@@ -170,16 +171,29 @@ export function installRoomScheduleDelivery(rt) {
     for (const retry of retriggers.values()) clearTimeout(retry.timer)
     retriggers.clear()
   }, 'ds-bot: managed room schedule retries')
+  function supersedeRetry(roomId, at) {
+    const pending = retriggers.get(roomId)
+    if (pending && pending.at < at) {
+      clearTimeout(pending.timer)
+      retriggers.delete(roomId)
+    }
+  }
   function retryScheduledReview(room, binding, key, tries = 0, boardOnly = false) {
-    if (disposed || rt.readOnly?.() !== undefined || !room || tries >= 6) return
-    const pending = retriggers.get(key)
+    if (disposed || rt.readOnly?.() !== undefined || !room) return
+    const [scheduleId, occurredAt] = JSON.parse(key)
+    const at = Date.parse(occurredAt)
+    supersedeRetry(room.id, at)
+    const pending = retriggers.get(room.id)
     if (pending) {
-      if (boardOnly) pending.boardOnly = true
+      if (pending.key === key && boardOnly) pending.boardOnly = true
       return
     }
-    const retry = { boardOnly }
+    if (tries === 6) rt.warn?.('ds-bot: scheduled room review still deferred in %s; rechecking every 90 seconds', room.id)
+    const retry = { at, key, boardOnly }
+    const current = () => !disposed && retriggers.get(room.id) === retry
+    const finish = () => current() && retriggers.delete(room.id)
     retry.timer = setTimeout(() => {
-      if (disposed) return
+      if (!current()) return
       void (async () => {
         // `load()` may adopt a newer state object between the schedule and this timer.
         // Reusing the captured room or agent would fail the review's object/session
@@ -187,32 +201,29 @@ export function installRoomScheduleDelivery(rt) {
         await rt.load()
         await rt.refreshRoomScheduleBindings?.()
         const currentRoom = rt.roomOf(room.id)
-        if (disposed || rt.readOnly?.() !== undefined || !currentRoom) return 'invalid'
+        if (!current() || rt.readOnly?.() !== undefined || !currentRoom) return 'invalid'
         const sessionId = rt.sessionOfRoom(currentRoom)
         if (!sessionId) return 'invalid'
-        const identity = JSON.parse(key)
-        const currentBinding = rt.managedRoomSchedule?.(identity[0], sessionId)
+        const currentBinding = rt.managedRoomSchedule?.(scheduleId, sessionId)
         if (!currentBinding || currentBinding.roomId !== currentRoom.id
           || currentBinding.adminId !== binding.adminId || currentBinding.prompt !== binding.prompt) return 'invalid'
         const currentAgent = await rt.resolveAgent(sessionId)
-        if (disposed || currentAgent?.session?.id !== sessionId) return 'invalid'
+        if (!current() || currentAgent?.session?.id !== sessionId) return 'invalid'
         // A no-goal occurrence already owns the durable claim. If the room turns
         // busy before delivery, retry only its board check, never the claim.
         const outcome = retry.boardOnly ? 'no-goal' : await rt.runScheduledRoomReview(currentRoom, key, currentAgent, undefined, currentBinding.instructions ?? currentBinding.prompt, undefined)
         if (outcome === 'no-goal') retry.boardOnly = true
-        return retry.boardOnly ? checkBoardWithoutGoal(currentRoom, currentBinding, key, undefined, currentAgent) : outcome
+        return retry.boardOnly && current() ? checkBoardWithoutGoal(currentRoom, currentBinding, key, undefined, currentAgent) : outcome
       })()
         .then(outcome => {
-          retriggers.delete(key)
-          if (!disposed && (outcome === 'busy' || outcome === 'pending')) retryScheduledReview(room, binding, key, tries + 1, retry.boardOnly)
+          if (finish() && (outcome === 'busy' || outcome === 'pending')) retryScheduledReview(room, binding, key, tries + 1, retry.boardOnly)
         })
         .catch(error => {
-          retriggers.delete(key)
-          rt.warn?.('ds-bot: deferred group check in %s failed: %s', room.id, error)
+          if (finish()) rt.warn?.('ds-bot: deferred group check in %s failed: %s', room.id, error)
         })
-    }, 15000 + tries * 15000)
+    }, Math.min(90_000, 15_000 + tries * 15_000))
     retry.timer.unref?.()
-    retriggers.set(key, retry)
+    retriggers.set(room.id, retry)
   }
 
   rt.ctx.on('agent/pre-step', async ({ agent, messages, step, turn }, next) => {
@@ -257,6 +268,7 @@ export function installRoomScheduleDelivery(rt) {
       const { message, entry, binding } = latest
       const room = rt.roomOf(binding.roomId)
       const key = JSON.stringify([entry.schedule_id,entry.occurrence_at])
+      if (room) supersedeRetry(room.id, Date.parse(entry.occurrence_at))
       if (!busy(room, message.id, agent.id)) {
         const result = await rt.runScheduledRoomReview(room, key, agent, message.id, binding.instructions ?? binding.prompt, message)
         // Use this claimed native step for the verified root relay. DSH can

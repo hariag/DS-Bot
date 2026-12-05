@@ -840,6 +840,21 @@ test('group shells that could background and local CLI sessions receive no vault
   assert.equal(rt.hiddenTeamToolsFor('g-b2').has('vault_shell'), false)
 })
 
+test('program group vault commands report missing scoped binding support without redirecting or injecting secret values', async t => {
+  const bench = start()
+  t.after(bench.stop)
+  const value = fresh()
+  assert.equal((await bench.call('secret-set', { name: 'GROUP_TEST_KEY', value, scope: ['b2'] })).ok, true)
+  const args = { command: 'echo $DSH_SECRET_GROUP_TEST_KEY', description: 'Read from the test environment' }
+  const parent = {}
+  const resolve = bench.contributors.filter(entry => entry.live).at(-1).resolve
+  const exec = { name: 'pwsh', agent: { id: 'g-b2', session: { header: { id: 'g-b2' } } }, arguments: args, parent }
+  const refusal = /cannot verify foreground shell access inside a tool program/
+  assert.throws(() => resolve(exec), refusal)
+  assert.deepEqual(resolve({ ...exec, arguments: { command: 'echo normal' } }), {})
+  await assert.rejects(bench.tool('vault_shell', args, 'g-b2', { parent }), refusal)
+})
+
 test('Codex replaces a group CLI process that previously received vault values', async (t) => {
   const bench = start()
   t.after(bench.stop)
