@@ -4,6 +4,7 @@ import { dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
+import { lazy, Suspense } from 'react'
 import { watchBotCompletions } from '../src/client/bot-completions.js'
 import { createSource } from '../src/client/sources.js'
 import { teamActions } from '../src/client/team-actions.js'
@@ -17,6 +18,8 @@ const { outputFiles } = await build({
 })
 
 const react = {
+  lazy,
+  Suspense,
   Component: class {},
   createContext: (initial) => { const ctx = { value: initial }; ctx.Provider = ({ value, children }) => { ctx.value = value; return children }; return ctx },
   useContext: ctx => ctx.value,

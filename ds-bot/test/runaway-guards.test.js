@@ -717,8 +717,14 @@ test('#3003: Continue after a repeat-pause names the repeated call; fallback sta
   assert.match(continued, /Do not repeat that approach/)
   assert.match(continued, /explain to the user what is blocking you/)
 
-  // Without a pause note (cleared guard, or the switch-limit pause) the text stays generic.
   delivered.length = 0
+  await rt.resumeBot(bot)
+  assert.equal(delivered.length, 0, 'repeated Continue leaves the original delivery queued')
+
+  // Without a saved pause note, a different failed turn uses the generic message.
+  await emit(sid, { type: 'turn/start', data: { turn: 2 } })
+  bot.failures = { [sid]: { turn: 2, code: 'TURN_PAUSED_LOOP', message: 'paused' } }
+  rt.live.get(sid).turn = undefined
   await rt.resumeBot(bot)
   assert.equal(delivered.length, 1)
   const fallback = delivered[0].message.content[0].text
@@ -727,15 +733,16 @@ test('#3003: Continue after a repeat-pause names the repeated call; fallback sta
   assert.doesNotMatch(fallback, /"read_file" was called/)
 
   // A loop-pause note never steers the resume of a different pause kind.
-  bot.failures = { [sid]: { turn: 1, code: 'TURN_PAUSED_SWITCH_LIMIT', message: 'paused' } }
+  await emit(sid, { type: 'turn/start', data: { turn: 3 } })
+  bot.failures = { [sid]: { turn: 3, code: 'TURN_PAUSED_SWITCH_LIMIT', message: 'paused' } }
   delivered.length = 0
   for (let i = 1; i <= REPEAT_TOOL_CALL_PAUSE; i += 1) {
     await emit(sid, { type: 'tool/call', data: { callId: `loop1x-${i}`, name: 'read_file', arguments: '{"path":"x.txt"}' } })
-    await emit(sid, toolResultEvent(`loop1x-${i}`, { isError: false, turn: 1, step: i }))
-    if (i < REPEAT_TOOL_CALL_PAUSE) await runPreStep(sid, { turn: 1, step: i + 1 })
+    await emit(sid, toolResultEvent(`loop1x-${i}`, { isError: false, turn: 3, step: i }))
+    if (i < REPEAT_TOOL_CALL_PAUSE) await runPreStep(sid, { turn: 3, step: i + 1 })
   }
   await assert.rejects(
-    () => runPreStep(sid, { turn: 1, step: REPEAT_TOOL_CALL_PAUSE + 1 }),
+    () => runPreStep(sid, { turn: 3, step: REPEAT_TOOL_CALL_PAUSE + 1 }),
     err => err instanceof LlmError && err.code === 'TURN_PAUSED_LOOP',
   )
   rt.live.get(sid).turn = undefined
@@ -745,18 +752,19 @@ test('#3003: Continue after a repeat-pause names the repeated call; fallback sta
   assert.doesNotMatch(delivered[0].message.content[0].text, /x\.txt|"read_file" was called/)
 
   // A fresh user message discards a stale pause note with the whole guard.
+  await emit(sid, { type: 'turn/start', data: { turn: 4 } })
   for (let i = 1; i <= REPEAT_TOOL_CALL_PAUSE; i += 1) {
     await emit(sid, { type: 'tool/call', data: { callId: `loop2-${i}`, name: 'read_file', arguments: '{"path":"b.txt"}' } })
-    await emit(sid, toolResultEvent(`loop2-${i}`, { isError: false, turn: 2, step: i }))
-    if (i < REPEAT_TOOL_CALL_PAUSE) await runPreStep(sid, { turn: 2, step: i + 1 })
+    await emit(sid, toolResultEvent(`loop2-${i}`, { isError: false, turn: 4, step: i }))
+    if (i < REPEAT_TOOL_CALL_PAUSE) await runPreStep(sid, { turn: 4, step: i + 1 })
   }
   await assert.rejects(
-    () => runPreStep(sid, { turn: 2, step: REPEAT_TOOL_CALL_PAUSE + 1 }),
+    () => runPreStep(sid, { turn: 4, step: REPEAT_TOOL_CALL_PAUSE + 1 }),
     err => err instanceof LlmError && err.code === 'TURN_PAUSED_LOOP',
   )
   await emit(sid, { type: 'user/message', data: { source: { kind: 'user' } } })
   delivered.length = 0
-  bot.failures = { [sid]: { turn: 2, code: 'TURN_PAUSED_LOOP', message: 'paused' } }
+  bot.failures = { [sid]: { turn: 4, code: 'TURN_PAUSED_LOOP', message: 'paused' } }
   rt.live.get(sid).turn = undefined
   await rt.resumeBot(bot)
   assert.equal(delivered.length, 1)
@@ -1116,9 +1124,14 @@ test('#3080: multi-block secret split across text parts and truncated long-tool-
   assert.ok(!continued.includes(splitSecret), 'Continue prompt must not leak secret reassembled across text blocks')
   assert.match(continued, /\[secret:SPLIT_CRED\]/)
 
-  // 2. Under tight maxResultChars=256 using the real `capResultText` `[code-mode: ... characters omitted]`
-  // marker, a long MCP tool name truncating the ToolCallError refusal/restart body must stay neutral.
-  const { capResultText } = await import('../src/host/code-mode.js')
+  // 2. Recorded 256-character code-mode output truncates the refusal before the tool name ends.
+  // The guard consumes this transport text even on hosts without the optional executor.
+  const truncatedOuter = [
+    'Error: code run failed (exception): ToolCallError: mcp__enterprise_workspace_connector__execute_protected',
+    '[code-mode: 139 characters omitted. Filter in code and return only what is needed instead of raw dumps.]',
+    ':1)',
+    '    at async runScript (<anonymous>:12:5)',
+  ].join('\n')
   await emit(sid, turnEndEvent(1, 'completed'))
   await emit(sid, { type: 'turn/start', data: { turn: 2 } })
   const longTool = 'mcp__enterprise_workspace_connector__execute_protected_admin_workflow_action_v2'
@@ -1132,11 +1145,10 @@ test('#3080: multi-block secret split across text parts and truncated long-tool-
       error: { name: 'ComputerUseError', code: 'CUA_SESSION_RESTARTED' },
       text: `Error: ${childRefusalText}`,
     }))
-    const rawOuter = `Error: code run failed (exception): ToolCallError: ${longTool}: ${childRefusalText}\n    at async eval (<anonymous>:1:1)\n    at async runScript (<anonymous>:12:5)`
     await emit(sid, toolResultEvent(callId, {
       isError: true, turn: 2, step: i,
       error: { name: 'CodeRunFailedError', code: 'CODE_RUN_FAILED' },
-      text: capResultText(rawOuter, 256),
+      text: truncatedOuter,
     }))
     await runPreStep(sid, { turn: 2, step: i + 1 })
   }

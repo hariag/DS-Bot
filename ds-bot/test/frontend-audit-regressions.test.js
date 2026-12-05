@@ -926,7 +926,7 @@ test('room-chat adapter renders distinct group members and round events in ChatR
     const inlineReason = findAll(failRows[0], n => n.props?.['data-provider-reason'] !== undefined)
     assert.equal(inlineReason.length, 1)
     assert.equal(textOf(inlineReason[0]), 'messages.3: invalid parameter temperature')
-    assert.match(textOf(failRows[1]), /The API key was rejected \(401\)\. Check its model API key in Settings\./)
+    assert.match(textOf(failRows[1]), /The model service denied access to this request \(401\)\. Check its model API key in Settings\./)
     assert.doesNotMatch(textOf(failRows[1]), /sk-should-never-appear/)
     assert.match(textOf(failRows[2]), /The local agent closed unexpectedly\. Ask it to go on, or switch its model\./)
     const exitReason = findAll(failRows[2], n => n.props?.['data-provider-reason'] !== undefined)

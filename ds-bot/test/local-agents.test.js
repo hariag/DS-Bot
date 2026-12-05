@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { once } from 'node:events'
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { rm } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -2948,7 +2949,7 @@ test('Antigravity retires per-session and ephemeral workers and reconnects its o
   const adapter = makeAdapter({ records, cwdFor: async () => cwd, acpArgs: ['--agy-modes', '--keep-loaded-mcp'] })
   t.after(async () => {
     await adapter.dispose()
-    rmSync(cwd, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    await rm(cwd, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   })
   const send = (id, messages) => collect(adapter.stream(options(id, messages, { provider: 'local-antigravity' })))
   const first = [user('m1', 'call-tool')]
@@ -5044,7 +5045,7 @@ test('acp: warm Antigravity worker exit(1) before turn confirmation or after bri
   })
   t.after(async () => {
     await adapter.dispose()
-    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   })
 
   // 1) Warm worker dies immediately on receiving the second prompt before any confirming event.
