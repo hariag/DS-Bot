@@ -3,7 +3,7 @@ import { call } from './api.js'
 import { noteClientError } from './diagnostics.js'
 import { hostText, t } from './i18n.js'
 import { GlobeIcon, RefreshIcon, SpinnerIcon } from './icons.js'
-import { PlaneWorkItems } from './plane-board-layouts.js'
+import { PlaneWorkItems, workItemStatus } from './plane-board-layouts.js'
 import { subscribePlaneProjects } from './plane-session.js'
 import { Choice, EmptyState, SearchInput, SelectMenu, SettingRow, SettingSection, StatusAlert } from './ui/controls.js'
 import { Dialog } from './ui/dialog.js'
@@ -141,16 +141,20 @@ function TaskEditor({ item, states, tasks, busy, canWrite, save }) {
       h(TextField, { label: t('Target date'), type: 'date', value: targetDate, onChange: setTargetDate, disabled, min: startDate || undefined,
         error: dateInvalid ? t('End date must be on or after the start date.') : undefined })),
     h(SettingSection, { title: t('Dependencies') },
-      h(WorkItemChecks, { tasks: tasks.filter(task => task.id !== initial?.id && (canWrite || dependencies.includes(task.id))), selected: dependencies, setSelected: setDependencies, disabled }),
+      h(WorkItemChecks, { tasks: tasks.filter(task => task.id !== initial?.id && (canWrite || dependencies.includes(task.id))), states, selected: dependencies, setSelected: setDependencies, disabled }),
       canWrite ? h(SettingRow, { label: null }, h('button', { type: 'submit', className: 'bt-send bt-soft-sm', disabled: disabled || dateInvalid || title.trim() === '' }, t('Save'))) : null))
 }
 
-function WorkItemChecks({ tasks, selected, setSelected, disabled }) {
-  return tasks.map(task => h(SettingRow, { key: task.id, label: task.title, hint: task.identifier, asLabel: true },
-    h('input', {
-      type: 'checkbox', className: 'bt-plane-board-check', disabled, checked: selected.includes(task.id),
-      onChange: event => setSelected(event.target.checked ? [...selected, task.id] : selected.filter(id => id !== task.id)),
-    })))
+function WorkItemChecks({ tasks, states, selected, setSelected, disabled }) {
+  const byId = states ? new Map(states.map(state => [state.id, state])) : null
+  return tasks.map(task => {
+    const hint = [task.identifier, byId && workItemStatus(task, byId)].filter(Boolean).join(' · ')
+    return h(SettingRow, { key: task.id, label: task.title, hint, asLabel: true },
+      h('input', {
+        type: 'checkbox', className: 'bt-plane-board-check', disabled, checked: selected.includes(task.id),
+        onChange: event => setSelected(event.target.checked ? [...selected, task.id] : selected.filter(id => id !== task.id)),
+      }))
+  })
 }
 
 function ReleaseEditor({ item, tasks, busy, canWrite, save }) {
