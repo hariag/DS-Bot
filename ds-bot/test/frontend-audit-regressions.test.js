@@ -116,7 +116,7 @@ test('every --bt-* CSS variable referenced in client styles is defined or an all
   const used = new Map()
   for (const file of files) {
     const src = readFileSync(join(clientDir, file), 'utf8')
-    for (const m of src.matchAll(/(--bt-[a-z0-9-]+)\s*:/gi)) defined.add(m[1])
+    for (const m of src.matchAll(/(['"]?)(--bt-[a-z0-9-]+)\1\s*:/gi)) defined.add(m[2])
     for (const m of src.matchAll(/var\(\s*(--bt-[a-z0-9-]+)/gi)) {
       if (!used.has(m[1])) used.set(m[1], file)
     }
