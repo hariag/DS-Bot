@@ -1985,7 +1985,8 @@ export function install(rt) {
     if (names.length > 0 || results.length > 0) {
       return { names: [...names], results: [...results], worked: state.worked === true }
     }
-    // A failed child closes its wait without writing a successful transcript result.
+    // Nested calls propagate a failed generation upstream without another model turn.
+    if (!isCallerWork(work)) return undefined
     const failures = unreadChildResultsOf(parentWorkId).filter(row => row.payload?.outcome === 'failed').map(row => {
       const name = rt.botOf(row.senderBotId)?.name ?? 'Bot'
       const code = row.payload.error?.code
