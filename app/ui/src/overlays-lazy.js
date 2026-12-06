@@ -5,7 +5,6 @@ import { createElement as h, Fragment, Suspense, useEffect, useRef, useState } f
 import { createPortal } from 'react-dom'
 import { NotificationWatcher } from '../../../ds-bot/src/client/notification-watcher.js'
 import { frameLayout, FALLBACK_SIDEBAR_WIDTH } from '../../../ds-bot/src/client/frame-layout.js'
-import { t } from '../../../ds-bot/src/client/i18n.js'
 import { reducedMotion, useLinger } from '../../../ds-bot/src/client/motion.js'
 import { openingModel } from '../../../ds-bot/src/client/opening-model.js'
 import { OverlayBoundary } from '../../../ds-bot/src/client/overlay-boundary.js'
@@ -91,10 +90,10 @@ const LazyOpeningCover = lazyOverlay(
   'OpeningCover',
   /\/opening(?:-[^/?#]+)?\.js(?:$|[?#])/i,
 )
-const LazyTaskBoard = lazyOverlay(
-  () => import('../../../ds-bot/src/client/task-board.js'),
-  'TaskBoard',
-  /\/task-board(?:-[^/?#]+)?\.js(?:$|[?#])/i,
+const LazyPlaneBoard = lazyOverlay(
+  () => import('../../../ds-bot/src/client/plane-board-entry.js'),
+  'PlaneBoardEntry',
+  /\/plane-board-entry(?:-[^/?#]+)?\.js(?:$|[?#])/i,
 )
 
 export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useActivity, useWork, useComputer, useRegistry, useBrowserPages, useBrowserTabs, useBrowserHolds, useBotCompletions, useUpdate, useFrame, useSidebarPref, useSettingsShellHeld, dsh, actions, workspace }) {
@@ -120,9 +119,9 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
   const boardSession = useRef(current)
   useEffect(() => {
     if (!current || boardSession.current === current) return
-    if (boardSession.current && ui.personalBoard === true) actions.closePersonalBoard?.()
+    if (boardSession.current) actions.closePlaneBoard?.()
     boardSession.current = current
-  }, [current])
+  }, [actions, current])
 
   // Keep cold start minimal, then warm high-frequency overlays both on pointer/focus intent
   // (80-200ms ahead of click) and in staggered idle slices after the first chat is ready so
@@ -357,9 +356,7 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
 
   const paletteToken = ui.palette?.token
   const groupSearchToken = ui.groupSearch?.token
-  const boardScope = ui.personalBoard === true ? { kind: 'personal', id: 'user' } : ui.personalBoard
-  const boardRoom = boardScope?.kind === 'room' ? roster.roomsById?.[boardScope.id] : undefined
-  const boardTitle = boardRoom?.name ?? roster.byId[boardScope?.id]?.name ?? t('My task board')
+  const board = ui.planeBoard
   const wrap = node => h(Suspense, { fallback: null }, node)
 
   return h(Fragment, null,
@@ -367,14 +364,11 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
       h(NotificationWatcher, { useSessions, useSessionStatus, useRoster, useWork, useBotCompletions, useRegistry, actions })),
     opening ? h(OverlayBoundary, { name: 'opening', reset: opening.id, notify: false },
       createPortal(wrap(h(LazyOpeningCover, { model: opening, column: layout.column, onNewSession: actions?.recoverOpening, onRetry: actions?.retryOpening })), document.body)) : null,
-    boardScope ? h(OverlayBoundary, {
-      name: 'task-board', reset: `${boardScope.kind}:${boardScope.id}`,
-      onDismiss: actions.closePersonalBoard, actions,
-    }, wrap(h(LazyTaskBoard, {
-      scope: boardScope, title: boardTitle, goal: boardRoom?.goal, refreshGoal: actions.refreshTeam,
-      currentRoomGoal: actions.currentRoomGoal,
-      resolveReview: boardRoom ? (goalId, reviewId, evidence) => actions.goalReviewResolve(boardRoom.id, goalId, reviewId, evidence) : undefined,
-      readOnly: Boolean(roster.readOnly), close: actions.closePersonalBoard,
+    board ? h(OverlayBoundary, {
+      name: 'plane-board', reset: board.roomId, onDismiss: actions.closePlaneBoard, actions,
+    }, wrap(h(LazyPlaneBoard, {
+      roomId: board.roomId, rooms: roster.rooms, readOnly: Boolean(roster.readOnly),
+      close: actions.closePlaneBoard, pick: actions.openPlaneBoard, configure: actions.configurePlaneBoard,
     }))) : null,
     pane ? h(OverlayBoundary, {
       name: 'panel', active: shown !== null, notify: shown !== null,

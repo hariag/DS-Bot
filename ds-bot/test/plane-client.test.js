@@ -5,7 +5,11 @@ import { test } from 'node:test'
 import { act, createElement as h, useState } from 'react'
 import { planeAddress, PlaneSettingsPage } from '../src/client/plane-settings.js'
 import { PlaneSessionPicker } from '../src/client/plane-session.js'
-import { pruneDetachedTaskBoardPortals, TaskBoard } from '../src/client/task-board.js'
+import { PlaneBoardEntry } from '../src/client/plane-board-entry.js'
+
+function GroupBoardFixture({ scope, title, ...props }) {
+  return h(PlaneBoardEntry, { roomId: scope.id, rooms: [{ id: scope.id, name: title }], ...props })
+}
 
 const require = createRequire(new URL('../dev/harness/package.json', import.meta.url))
 const { JSDOM } = require('jsdom')
@@ -176,9 +180,9 @@ test('linked groups open only the authoritative Plane board and fence stale writ
     assert.equal(endpoint, 'plane-board-command')
     return Response.json({ ok: false, error: { code: 'bot/refused', message: payload.expectedRevision === task.revision ? 'Unexpected revision' : 'Plane work item changed.' } })
   })
-  await view.render(h(TaskBoard, { scope, title: 'Group', close() {} }))
+  await view.render(h(GroupBoardFixture, { scope, title: 'Group', close() {} }))
   assert.deepEqual(view.requests.map(request => request.endpoint), ['plane-board-source', 'plane-board-view'])
-  assert.match(document.body.textContent, /Team board · Plane.*From Plane/u)
+  assert.match(document.body.textContent, /Plane board · Team board.*From Plane/u)
   assert.equal(window.localStorage.length, 0)
   await view.clickText('Details')
   task = { ...task, title: 'Edited remotely', revision: 'second' }
@@ -199,20 +203,25 @@ test('linked groups open only the authoritative Plane board and fence stale writ
 
 test('a linked Plane board keeps its frame and controls through loading and refresh', async (t) => {
   const linked = project('board', 'Team board')
+  let finishSource
   let finishRead
   const view = await fixture(t, ({ endpoint }) => {
-    if (endpoint === 'plane-board-source') return reply({ kind: 'plane', project: linked })
+    if (endpoint === 'plane-board-source') return new Promise(resolve => { finishSource = resolve })
     assert.equal(endpoint, 'plane-board-view')
     return new Promise(resolve => { finishRead = resolve })
   })
   const summary = (...titles) => reply({
     project: linked, tasks: titles.map((title, i) => ({ id: String(i), title })), releases: [], states: [],
   })
-  await view.render(h(TaskBoard, { scope: { kind: 'room', id: 'refresh-test' }, title: 'Group', close() {} }))
+  await view.render(h(GroupBoardFixture, { scope: { kind: 'room', id: 'refresh-test' }, title: 'Group', close() {} }))
   const dialog = document.querySelector('[role=dialog]')
   assert.ok(dialog.classList.contains('bt-plane-board-dialog'))
-  assert.equal(dialog.hasAttribute('aria-modal'), false)
+  assert.equal(dialog.getAttribute('aria-modal'), 'true')
   assert.match(dialog.textContent, /Loading/u)
+
+  await act(async () => finishSource(reply({ kind: 'plane', project: linked })))
+  assert.equal(document.querySelector('[role=dialog]'), dialog)
+  assert.match(dialog.textContent, /Plane board · Team board.*Loading/u)
 
   await act(async () => finishRead(summary('First work item', 'Second work item')))
   assert.equal(document.querySelector('[role=dialog]'), dialog)
@@ -257,12 +266,15 @@ test('Plane work item layouts reuse the same data and date edits write to the op
     assert.equal(endpoint, 'plane-board-command')
     return reply({})
   })
-  await view.render(h(TaskBoard, { scope, title: 'Login', close() {} }))
+  await view.render(h(GroupBoardFixture, { scope, title: 'Login', close() {} }))
   const options = { List: '.bt-plane-work-list-item button', Board: '.bt-plane-work-card', Calendar: '.bt-plane-work-calendar-event', Table: 'table tbody button', Timeline: '.bt-plane-work-timeline-event' }
   for (const [name, selector] of Object.entries(options)) {
     const content = document.querySelector('.bt-plane-board-content')
-    if (name !== 'List') content.scrollTop = 260
-    await view.clickText(name)
+    if (name !== 'List') {
+      content.scrollTop = 260
+      await view.click('button[aria-label="Layout"]')
+      await view.clickText(name)
+    }
     assert.equal(content.scrollTop, 0, 'a new layout starts at the top')
     assert.ok(document.querySelector(selector), name)
     await view.click(selector)
@@ -319,7 +331,7 @@ test('Plane cycle list loads on demand and updates dates and membership using th
     }
     return reply(cycle)
   })
-  await view.render(h(TaskBoard, { scope, title: 'Login', close() {} }))
+  await view.render(h(GroupBoardFixture, { scope, title: 'Login', close() {} }))
   assert.deepEqual(view.requests.map(({ endpoint }) => endpoint), ['plane-board-source', 'plane-board-view'])
   await view.clickText('Cycles')
   assert.match(document.body.textContent, /Week one.*0 of 1 completed/u)
@@ -351,7 +363,7 @@ test('a failed Plane cycle request leaves work item views available', async (t) 
     }
     return reply({ project: linked, tasks: [{ id: 'api', title: 'Login API' }], releases: [], states: [] })
   })
-  await view.render(h(TaskBoard, { scope: { kind: 'room', id: 'login' }, title: 'Login', close() {} }))
+  await view.render(h(GroupBoardFixture, { scope: { kind: 'room', id: 'login' }, title: 'Login', close() {} }))
   await view.clickText('Cycles')
   assert.match(document.querySelector('[role=alert]').textContent, /Plane cycles unavailable/u)
   await view.clickText('Work items')
@@ -374,15 +386,48 @@ test('group settings can explicitly clear an unavailable association with no bou
 
 test('unresolved group board source never opens the local board', async (t) => {
   const view = await fixture(t, () => Response.json({ ok: false, error: { code: 'bot/refused', message: 'Plane source unavailable.' } }))
-  await view.render(h(TaskBoard, { scope: { kind: 'room', id: 'unknown' }, title: 'Unknown source', close() {} }))
+  await view.render(h(GroupBoardFixture, { scope: { kind: 'room', id: 'unknown' }, title: 'Unknown source', close() {} }))
   assert.deepEqual(view.requests.map(request => request.endpoint), ['plane-board-source'])
   assert.match(document.body.textContent, /Plane source unavailable/u)
   assert.equal(window.localStorage.length, 0)
 })
 
-test('a pending group board leaves the rest of the app available and cancels on close', async (t) => {
+test('the global Plane entry chooses a group before reading its project binding', async (t) => {
+  const linked = project('board', 'Team board')
+  const rooms = [{ id: 'first', name: 'First group' }, { id: 'second', name: 'Second group' }]
+  const view = await fixture(t, ({ endpoint }) => reply(endpoint === 'plane-board-source'
+    ? { kind: 'plane', project: linked }
+    : { project: linked, tasks: [], releases: [], states: [] }))
+  function Workspace() {
+    const [roomId, pick] = useState(null)
+    return h(PlaneBoardEntry, { roomId, rooms, pick, close() {} })
+  }
+  await view.render(h(Workspace))
+  assert.deepEqual(view.requests, [])
+  await view.click('button[aria-label="Choose a group"]')
+  await view.clickText('Second group')
+  assert.deepEqual(view.requests.map(({ endpoint, payload }) => [endpoint, payload.scope]), [
+    ['plane-board-source', { kind: 'room', id: 'second' }],
+    ['plane-board-view', { kind: 'room', id: 'second' }],
+  ])
+  assert.match(document.querySelector('[role=dialog]').textContent, /Plane board · Team board/u)
+})
+
+test('an unbound group offers its settings without opening the retired local board', async (t) => {
+  const scope = { kind: 'room', id: 'without-project' }
+  const configured = []
+  const view = await fixture(t, () => reply({ kind: 'local' }))
+  await view.render(h(GroupBoardFixture, { scope, title: 'Group', close() {}, configure: id => configured.push(id) }))
+  assert.deepEqual(view.requests.map(request => request.endpoint), ['plane-board-source'])
+  assert.match(document.querySelector('[role=dialog]').textContent, /Associate a Plane project/u)
+  await view.clickText('Group settings')
+  assert.deepEqual(configured, ['without-project'])
+  await view.render(h(GroupBoardFixture, { scope, title: 'Group', close() {}, readOnly: true, configure: id => configured.push(id) }))
+  assert.equal([...document.querySelectorAll('button')].some(node => node.textContent === 'Group settings'), false)
+})
+
+test('a pending group board stays dismissible and cancels its source request on close', async (t) => {
   let pendingSignal
-  let backgroundClicks = 0
   const view = await fixture(t, (request, signal) => {
     assert.equal(request.endpoint, 'plane-board-source')
     pendingSignal = signal
@@ -391,16 +436,13 @@ test('a pending group board leaves the rest of the app available and cancels on 
   function Workspace() {
     const [open, setOpen] = useState(true)
     return h('div', null,
-      h('button', { type: 'button', onClick: () => backgroundClicks++ }, 'Open another conversation'),
-      open ? h(TaskBoard, { scope: { kind: 'room', id: 'slow-group' }, title: 'Group', close: () => setOpen(false) }) : null)
+      h('button', { type: 'button' }, 'Open another conversation'),
+      open ? h(GroupBoardFixture, { scope: { kind: 'room', id: 'slow-group' }, title: 'Group', close: () => setOpen(false) }) : null)
   }
   await view.render(h(Workspace))
   const dialog = document.querySelector('[role=dialog]')
   assert.match(dialog.textContent, /Loading/u)
-  assert.equal(dialog.hasAttribute('aria-modal'), false)
-  assert.notEqual(document.getElementById('root').inert, true)
-  await view.clickText('Open another conversation')
-  assert.equal(backgroundClicks, 1)
+  assert.equal(dialog.getAttribute('aria-modal'), 'true')
   await view.click('[role=dialog] button[aria-label="Close"]')
   assert.equal(document.querySelector('[role=dialog]'), null)
   assert.equal(pendingSignal.aborted, true)
@@ -412,17 +454,13 @@ test('a conversation change leaves no detached board portal behind', async (t) =
     pendingSignal = signal
     return new Promise(() => {})
   })
-  await view.render(h(TaskBoard, { scope: { kind: 'room', id: 'previous-group' }, title: 'Group', close() {} }))
-  const live = document.querySelector('[data-bt-board-portal]')
-  const orphan = live.cloneNode(true)
-  document.body.append(orphan)
-  pruneDetachedTaskBoardPortals()
-  assert.equal(live.isConnected, true)
-  assert.equal(orphan.isConnected, false)
+  await view.render(h(GroupBoardFixture, { scope: { kind: 'room', id: 'previous-group' }, title: 'Group', close() {} }))
+  const live = document.querySelector('[data-bt-dialog-mask]')
+  assert.equal(live?.parentNode, document.body)
 
   await view.render(h('main', null, 'Another conversation'))
   assert.equal(pendingSignal.aborted, true)
-  assert.equal(document.querySelector('[data-bt-board-portal]'), null)
+  assert.equal(document.querySelector('[data-bt-dialog-mask]'), null)
 })
 
 test('closing a populated Plane board dismisses it even while its parent stays mounted', async (t) => {
@@ -431,11 +469,15 @@ test('closing a populated Plane board dismisses it even while its parent stays m
   const view = await fixture(t, ({ endpoint }) => reply(endpoint === 'plane-board-source'
     ? { kind: 'plane', project: linked }
     : { project: linked, tasks: [], releases: [], states: [] }))
-  await view.render(h(TaskBoard, { scope: { kind: 'room', id: 'linked-group' }, title: 'Group', close: () => closed++ }))
-  assert.match(document.querySelector('[role=dialog]').textContent, /Team board · Plane/u)
+  function Workspace() {
+    const [open, setOpen] = useState(true)
+    return open ? h(GroupBoardFixture, { scope: { kind: 'room', id: 'linked-group' }, title: 'Group', close() { closed++; setOpen(false) } }) : h('main', null, 'Group')
+  }
+  await view.render(h(Workspace))
+  assert.match(document.querySelector('[role=dialog]').textContent, /Plane board · Team board/u)
   await view.click('[role=dialog] button[aria-label="Close"]')
   assert.equal(closed, 1)
-  assert.equal(document.querySelector('[data-bt-board-portal]'), null)
+  assert.equal(document.querySelector('[data-bt-dialog-mask]'), null)
   assert.equal(document.querySelector('[role=dialog]'), null)
 })
 
@@ -458,7 +500,7 @@ test('Plane board restores the same cancelled work item and assigns it to a late
     if (payload.type === 'release-members') release = { ...release, taskIds: payload.add, revision: 'release-2' }
     return reply({})
   })
-  await view.render(h(TaskBoard, { scope: { kind: 'room', id: 'login' }, title: 'Login', close() {} }))
+  await view.render(h(GroupBoardFixture, { scope: { kind: 'room', id: 'login' }, title: 'Login', close() {} }))
   await view.clickText('Details')
   await view.click('button[aria-label="Status"]')
   await view.clickText('To do')

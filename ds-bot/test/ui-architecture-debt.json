@@ -128,10 +128,6 @@
       "role:'alertdialog'": 1,
       "role:'dialog'": 1
     },
-    "ds-bot/src/client/task-board.js": {
-      "role:'alertdialog'": 2,
-      "role:'dialog'": 6
-    },
     "ds-bot/src/client/usage-page.js": {
       "role:'dialog'": 1
     },
@@ -145,12 +141,6 @@
   "selects": {
     "app/ui/src/classic-session-ui.js": {
       "h('select')": 2
-    },
-    "ds-bot/src/client/project-coordination-panel.js": {
-      "h('select')": 1
-    },
-    "ds-bot/src/client/task-board.js": {
-      "h('select')": 45
     }
   },
   "sliders": {},

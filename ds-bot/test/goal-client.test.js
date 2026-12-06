@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict'
+import { createRequire } from 'node:module'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
-import { lazy, Suspense } from 'react'
+import { act, createElement, lazy, Suspense } from 'react'
+import { teamActions } from '../src/client/team-core/actions.js'
 
 const react = {
   lazy,
@@ -84,6 +86,62 @@ const stages = (second = {}) => [
 const running = (over = {}) => ({
   id: 'g1', revision: 1, status: 'active', title: 'Ship it', objective: 'obj', acceptance: 'acc',
   constraints: ['rule one'], stages: stages(), current: 1, ...over,
+})
+
+test('Group Goal reopens only the exact uncertain inspection after a fresh status check', async (t) => {
+  const { JSDOM } = createRequire(new URL('../dev/harness/package.json', import.meta.url))('jsdom')
+  const dom = new JSDOM('<div id="root"></div>', { pretendToBeVisual: true })
+  const previous = { window: globalThis.window, document: globalThis.document, IS_REACT_ACT_ENVIRONMENT: globalThis.IS_REACT_ACT_ENVIRONMENT,
+    requestAnimationFrame: globalThis.requestAnimationFrame, cancelAnimationFrame: globalThis.cancelAnimationFrame }
+  Object.assign(globalThis, { window: dom.window, document: dom.window.document, IS_REACT_ACT_ENVIRONMENT: true,
+    requestAnimationFrame: dom.window.requestAnimationFrame.bind(dom.window), cancelAnimationFrame: dom.window.cancelAnimationFrame.bind(dom.window) })
+  const { createRoot } = await import('react-dom/client')
+  const { GoalIslandPod } = await import('../src/client/goal.js')
+  const root = createRoot(document.getElementById('root'))
+  t.after(() => {
+    act(() => root.unmount())
+    dom.window.close()
+    Object.assign(globalThis, previous)
+  })
+  const issue = running({ reviewAttempt: { id: 'review-a', state: 'uncertain', at: 1 } })
+  let snapshot = team(issue)
+  let freshGoal = issue
+  let pulls = 0
+  const commands = []
+  const actions = teamActions({
+    after: promise => promise,
+    pull: async () => { pulls += 1; snapshot = team(freshGoal) },
+    roster: { getSnapshot: () => snapshot },
+    call: async (endpoint, payload) => { commands.push({ endpoint, payload }) },
+  })
+  const button = label => [...document.querySelectorAll('button')].find(node => node.textContent === label)
+  const refresh = () => act(async () => button('Refresh status').click())
+  const render = async (value, readOnly = false) => {
+    const roster = { ...team(value), readOnly }
+    await act(async () => root.render(createElement(GoalIslandPod, {
+      room: roster.roomsById.r1, goal: value, view: goalView(value, { roster }), roster, actions, open: true,
+    })))
+  }
+  await render(issue)
+  assert.equal(button('Allow future inspections').disabled, true)
+  await refresh()
+  assert.equal(pulls, 1)
+  assert.equal(button('Allow future inspections').disabled, false)
+
+  freshGoal = running({ revision: 2, reviewAttempt: { id: 'review-b', state: 'uncertain', at: 2 } })
+  snapshot = team(freshGoal)
+  await act(async () => button('Allow future inspections').click())
+  assert.equal(commands.length, 0)
+  assert.match(document.querySelector('[role=alert]').textContent, /Group status changed/u)
+
+  await render(freshGoal)
+  await refresh()
+  await act(async () => button('Allow future inspections').click())
+  assert.deepEqual(commands, [{ endpoint: 'goal-control', payload: {
+    roomId: 'r1', goalId: 'g1', action: 'review-resolve', reviewId: 'review-b', decision: 'allow-future', confirmed: true,
+  } }])
+  await render(freshGoal, true)
+  assert.equal(button('Allow future inspections'), undefined)
 })
 
 test('goalView reads an active goal into bar label, segments, faces and stage rows', () => {

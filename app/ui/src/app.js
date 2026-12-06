@@ -17,7 +17,6 @@ import { ReloadConfirmHost } from '../../../ds-bot/src/client/reload-recovery.js
 import { closeTopCloseLayer, ESCAPE_PRIORITY, useCloseLayer, useEscape, useInert } from '../../../ds-bot/src/client/overlay-hooks.js'
 import { BotReturn, TeamSidebar, YouAvatar } from '../../../ds-bot/src/client/sidebar.js'
 import { installStyles } from '../../../ds-bot/src/client/style-install.js'
-import { pruneDetachedTaskBoardPortals } from '../../../ds-bot/src/client/task-board-portal.js'
 import { MENTION_ORIGIN } from '../../../ds-bot/src/client/text.js'
 import { allThemes, effectsOf, flatWidthOf, layoutOf, themeCss, themesOf, widthOf } from '../../../ds-bot/src/client/themes.js'
 import { appearanceCss, backgroundShown, effectiveBackground, onSafeAppearance, pictureUrl, safeAppearance, setPinnedPicture, watchSafeAppearance } from '../../../ds-bot/src/client/appearance.js'
@@ -992,7 +991,6 @@ export function App({ initialTeam } = {}) {
   useLayoutEffect(() => {
     chatKeyRef.current = nextChatKeyState
   }, [nextChatKeyState.shown, nextChatKeyState.chatId, nextChatKeyState.key])
-  useLayoutEffect(() => { pruneDetachedTaskBoardPortals() }, [chatKey])
   return h('div', {
     className: 'dsb-frame',
     style: { '--dsb-side-w': sideWidthCss },

@@ -100,7 +100,6 @@ function ItemBody({ item, bot, summary, roster, actions, hooks }) {
     return pending
   }
   const open = () => openItem(item, actions)
-  const openPersonalBoard = actions.openPersonalBoard
   const compact = (label, onClick, disabled = false) => h('div', { className: 'bt-ib-compact' },
     h('span', { className: 'bt-ib-compact-text' }, summary),
     onClick ? h('button', { type: 'button', className: 'bt-send bt-ib-btn', disabled, onClick }, t(label)) : null)
@@ -127,15 +126,11 @@ function ItemBody({ item, bot, summary, roster, actions, hooks }) {
   switch (item.kind) {
     case 'connector-health':
     case 'linear-watch':
+    case 'linear-sync':
       return compact('Connectors', () => { actions.closeInbox(); actions.openConnectors() })
     case 'board-delivery':
-      return compact('Task board', () => actions.openInboxTaskBoard(item.roomId ?? item.botId))
-    case 'linear-sync':
-      return item.roomId
-        ? compact('Task board', () => actions.openInboxTaskBoard(item.roomId))
-        : compact('My task board', openPersonalBoard)
     case 'remote-watch':
-      return compact('Remote code changes', openPersonalBoard)
+      return compact('Open in chat', item.roomId || item.botId ? open : undefined)
     case 'approval': {
       const approval = hooks.approvals.find(entry => entry.id === item.ref)
       return approval && bot

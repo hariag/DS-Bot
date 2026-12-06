@@ -4,6 +4,7 @@ import { MENTION_ORIGIN } from './text.js'
 import { SPRING_SHAPE, SPRING_SLIDE, SPRING_TAP, SPRING_STRETCH, SPRING_POP, spring } from './motion.js'
 import { DSH_NARROW } from './frame-layout.js'
 import { PLANE_BOARD_LAYOUTS_CSS } from './plane-board-layouts-css.js'
+import { PLANE_BOARD_CSS } from './plane-board-css.js'
 import { CONTROLS_CSS } from './ui/controls.js'
 import { DIALOG_CSS } from './ui/dialog.js'
 export { installStyles, installLastStyles, installCompiledStyles } from './style-install.js'
@@ -1301,40 +1302,7 @@ body[data-ds-dark-theme] .bt-palette{background:color-mix(in srgb,var(--bt-card)
 .bt-plane-session{pointer-events:auto;-webkit-app-region:no-drag;min-width:0}
 .bt-head>.bt-plane-session{margin-inline-start:4px}
 .bt-plane-session>.bt-sel{min-width:0;max-width:110px}
-.bt-ui-dialog-mask.bt-plane-board-status-mask{background:transparent;pointer-events:none}
-.bt-plane-board-status-mask>.bt-ui-dialog{pointer-events:auto}
-.bt-plane-board-dialog{--bt-plane-board-gutter:clamp(12px,1.5vw,24px);box-sizing:border-box;width:min(1560px,100%);height:min(900px,calc(100% - 16px));max-height:100%;font-family:var(--bt-font);animation:bt-veil-in .16s ease-out backwards}
-.bt-plane-board-dialog>.bt-ui-dialog-head{flex:none;padding:14px var(--bt-plane-board-gutter) 12px;border-bottom:1px solid var(--bt-line)}
-.bt-plane-board-dialog .bt-ui-dialog-title{font-size:18px;line-height:24px}
-.bt-plane-board-status-mask>.bt-plane-board-dialog{pointer-events:none;background:transparent;box-shadow:none}
-.bt-plane-board-status-mask>.bt-plane-board-dialog>.bt-ui-dialog-head{border-bottom-color:transparent}
-.bt-plane-board-status-mask .bt-plane-board-dialog .bt-ui-dialog-title{padding:3px 9px;border-radius:8px;background:var(--bt-main)}
-.bt-plane-board-status-mask .bt-plane-board-dialog .bt-ui-dialog-close{pointer-events:auto;background:var(--bt-main)}
-.bt-plane-board-status-mask .bt-plane-board-dialog .bt-plane-board-load{pointer-events:auto;box-sizing:border-box;min-height:0;max-width:min(480px,100%);padding:14px 16px;border:1px solid var(--bt-line-2);border-radius:12px;background:var(--bt-main);box-shadow:var(--bt-card-shadow)}
-.bt-plane-board-content{min-height:0;overflow:auto;padding:12px 16px 16px}
-.bt-plane-board-dialog>.bt-plane-board-content{flex:1;overflow-anchor:none;scrollbar-gutter:stable;padding:0 var(--bt-plane-board-gutter) 18px;font-size:14px;line-height:1.45}
-.bt-plane-board-dialog>.bt-plane-board-initial{display:grid;place-items:center;padding-block:16px}
-.bt-plane-board-detail{max-width:860px;margin:12px auto 0}
-.bt-plane-board-load{display:grid;align-content:center;justify-items:center;gap:12px;text-align:center;overflow-wrap:anywhere}
-.bt-plane-board-dialog .bt-plane-board-load{min-height:144px}
-.bt-plane-board-loading{display:flex;align-items:center;gap:8px;color:var(--bt-ink-2)}
-.bt-plane-board-feedback{flex:none;max-height:120px;overflow:auto;overflow-wrap:anywhere;margin:0 var(--bt-plane-board-gutter) 12px}
-.bt-plane-board-controls{position:sticky;top:0;z-index:3;display:grid;gap:8px;padding:12px 0;margin-bottom:12px;border-bottom:1px solid var(--bt-line);background:var(--bt-main)}
-.bt-plane-board-toolbar,.bt-plane-board-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-width:0}
-.bt-plane-board-toolbar{justify-content:space-between}
-.bt-plane-board-actions{margin-inline-start:auto}
-.bt-plane-board-actions .bt-ui-search{flex:1 1 105px;width:clamp(140px,18vw,240px)}
-.bt-plane-board-actions :is(.bt-soft,.bt-send){min-height:32px}
-.bt-plane-board-refresh{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
-.bt-plane-board-refresh[aria-disabled=true]{cursor:progress;color:var(--bt-ink-2)}
-.bt-plane-board-refresh[aria-busy=true] svg,.bt-plane-board-loading svg{animation:bt-plane-board-spin 1s linear infinite}
-@keyframes bt-plane-board-spin{to{transform:rotate(1turn)}}
-@media(prefers-reduced-motion:reduce){.bt-plane-board-dialog,.bt-plane-board-refresh[aria-busy=true] svg,.bt-plane-board-loading svg{animation:none}}
-.bt-plane-board-toolbar>.bt-seg{max-width:100%;overflow-x:auto;scrollbar-width:thin}
-.bt-plane-board-toolbar>.bt-seg button{font-weight:500}
-.bt-plane-board-content .bt-plane-board-field{flex-direction:column;align-items:stretch;gap:6px}
-.bt-plane-board-field>.bt-set-copy{flex:none}
-.bt-plane-board-area{min-height:76px;height:auto;padding:8px 11px;resize:vertical}
+${PLANE_BOARD_CSS}
 .bt-head-search svg{width:16px;height:16px}
 .bt-gs-body{position:relative;flex:1;min-height:220px;max-height:min(420px,54vh);overflow-y:auto;padding:6px 8px;box-sizing:border-box}
 .bt-gs-row{display:flex;flex-direction:column;gap:3px;width:100%;padding:9px 10px;border:0;border-radius:10px;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer;box-sizing:border-box}

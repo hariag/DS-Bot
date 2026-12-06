@@ -7,7 +7,7 @@ import { isMainOf, sectionCollapsed } from './sources.js'
 import { currentPart, previewOf, relativeShort } from './text.js'
 import { activityTime } from '../shared/conversation-order.js'
 import { orderedTeamEntries } from './sidebar-order.js'
-import { PlusIcon, SearchIcon, SidebarIcon, GaugeIcon, ClockIcon, GearIcon, PinMarkIcon, ConnectorIcon, PlugIcon, SwitchIcon, CloudDownloadIcon, SignInIcon, SignOutIcon, SlidersIcon, ChevronRightIcon, DotsIcon, FolderIcon } from './icons.js'
+import { PlusIcon, SearchIcon, SidebarIcon, GaugeIcon, ClockIcon, ListCheckIcon, GearIcon, PinMarkIcon, ConnectorIcon, PlugIcon, SwitchIcon, CloudDownloadIcon, SignInIcon, SignOutIcon, SlidersIcon, ChevronRightIcon, DotsIcon, FolderIcon } from './icons.js'
 import { lookOf, MAIN_LOOK } from './characters.js'
 import { botState, lastTurnFailed, latestTurnOf, BotMark, BotAvatar, RoomAvatar } from './mark.js'
 export { botPendingOf } from './mark.js'
@@ -1104,7 +1104,7 @@ export function TeamSidebar(props) {
   useEffect(() => {
     if (mode !== 'drawer') return undefined
     const onDown = (event) => {
-      if (event.target instanceof Element && event.target.closest('.bt-leftcol')) return
+      if (event.target instanceof Element && event.target.closest('.bt-leftcol,.bt-account-menu,.bt-plane-board-mask,.bt-plane-board-menu')) return
       actions.setLeftDrawer?.(false)
     }
     window.addEventListener('mousedown', onDown)
@@ -1427,7 +1427,10 @@ export function AccountLauncher({ seat = true, settingsOpen, openSettings: seatO
   const openModels = actions.openModels
   const groups = [
     [
-      [t('My task board'), ClockIcon, () => actions.openPersonalBoard?.()],
+      [t('Open Plane task board'), ListCheckIcon, () => {
+        button.current?.focus({ preventScroll: true })
+        actions.openPlaneBoard?.()
+      }],
       [t('Usage'), GaugeIcon, () => actions.openSettings('usage')],
       openModels ? [t('Models and API keys'), SlidersIcon, () => openModels()] : null,
       [t('Connectors'), ConnectorIcon, () => actions.openConnectors()],

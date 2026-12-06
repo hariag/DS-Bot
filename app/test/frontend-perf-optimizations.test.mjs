@@ -96,7 +96,7 @@ test('built ui/dist stays within eager JS budget, extracts ds-bot CSS into stati
   assert.match(cssText, /\.bt-bubble/, 'build-time extracted ds-bot conversation CSS must live in static index.css')
 
   const allAssets = readdirSync(join(distDir, 'assets'))
-  for (const prefix of ['settings-', 'right-panel-', 'browser-pane-', 'live-', 'model-menu-', 'secret-card-', 'connectors-', 'goal-', 'member-status-', 'widget-cell-', 'computer-', 'learning-card-', 'questions-', 'approval-dock-', 'agent-badge-', 'image-lightbox-', 'queue-dock-', 'task-board-']) {
+  for (const prefix of ['settings-', 'right-panel-', 'browser-pane-', 'live-', 'model-menu-', 'secret-card-', 'connectors-', 'goal-', 'member-status-', 'widget-cell-', 'computer-', 'learning-card-', 'questions-', 'approval-dock-', 'agent-badge-', 'image-lightbox-', 'queue-dock-', 'plane-board-entry-']) {
     assert.ok(
       allAssets.some(f => f.startsWith(prefix) && f.endsWith('.js')),
       `expected lazy chunk starting with "${prefix}" in ui/dist/assets/`,
@@ -106,6 +106,7 @@ test('built ui/dist stays within eager JS budget, extracts ds-bot CSS into stati
       `lazy chunk "${prefix}" leaked into eager index.html preloads`,
     )
   }
+  assert.ok(!allAssets.some(f => f.startsWith('task-board-')), 'the legacy task board has no desktop chunk')
 })
 
 test('indexRoster preserves object identity of unchanged bots, rooms, and prefs via structural sharing', () => {

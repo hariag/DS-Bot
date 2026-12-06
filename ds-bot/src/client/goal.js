@@ -3,6 +3,7 @@ import { BotAvatar, BotMark, colorOf } from './mark.js'
 import { inkText } from './inks.js'
 import { CheckIcon, ChevronDownIcon } from './icons.js'
 import { SPRING_SHAPE, SPRING_TAP, spring } from './motion.js'
+import { SettingRow, SettingSection, StatusAlert } from './ui/controls.js'
 import { DynamicIsland } from './ui/island.js'
 import { t } from './i18n.js'
 
@@ -132,6 +133,70 @@ function TaskRow({ task, working }) {
 
 const STOP_ARM_MS = 3000
 
+function reviewIdentity(goal) {
+  const attempt = goal?.reviewAttempt
+  return JSON.stringify([goal?.id, goal?.revision, goal?.status, goal?.idle, goal?.idleReason, goal?.idleRevision,
+    attempt?.id, attempt?.state, attempt?.at, attempt?.terminalFailure?.at])
+}
+
+function GoalReviewRecovery({ roomId, goal, actions, readOnly }) {
+  const [checked, setChecked] = useState('')
+  const [busy, setBusy] = useState(false)
+  const inFlight = useRef(false)
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+  const attempt = goal.reviewAttempt
+  if (attempt?.terminalFailure) return h(SettingSection, { className: 'bt-goal-review', title: t('Inspection failed before any administrator tool ran') },
+    h(SettingRow, { label: attempt.id, hint: t('The original inspection has been verified. Future inspections will wait until pending group work has cleared.') }))
+  const unsettled = ['uncertain', 'cancelled-uncertain'].includes(attempt?.state)
+    || (attempt?.state === 'admitting' && Number.isFinite(attempt.at) && Date.now() - attempt.at >= 30 * 60_000)
+  if (!unsettled && !notice && !error) return null
+
+  const identity = reviewIdentity(goal)
+  const idleAfterAutomaticReview = ['admin-pass', 'nudge-limit'].includes(goal.idleReason)
+    && Number.isSafeInteger(goal.idleRevision) && goal.idleRevision === goal.revision
+  const eligible = unsettled && Boolean(goal.id && attempt?.id) && goal.status === 'active'
+    && (goal.idle !== true || idleAfterAutomaticReview)
+  const changed = () => setError(t('Group status changed. Refresh and review the current attempt.'))
+  const run = async resolve => {
+    if (inFlight.current || (resolve && (readOnly || !eligible || checked !== identity))) return
+    inFlight.current = true
+    setBusy(true)
+    setChecked('')
+    setError('')
+    setNotice('')
+    try {
+      if (resolve) {
+        if (reviewIdentity(actions.currentRoomGoal(roomId)) !== identity) { changed(); return }
+        await actions.goalReviewResolve(roomId, goal.id, attempt.id)
+        setNotice(t('Request accepted. Refresh to verify the current review status.'))
+      } else {
+        const fresh = await actions.refreshTeam()
+        if (reviewIdentity(fresh.roomsById?.[roomId]?.goal) === identity) setChecked(identity)
+        else changed()
+      }
+    } catch (failure) {
+      setError(!resolve ? t('Could not refresh the group status.')
+        : ['bot/stale', 'bot/invalid', 'bot/refused', 'bot/read-only'].includes(failure?.code)
+          ? t('The goal changed or related work is still pending. Check it before recovery.')
+          : t('Action outcome is unknown; check it before making another change.'))
+    } finally {
+      inFlight.current = false
+      setBusy(false)
+    }
+  }
+  return h(SettingSection, { className: 'bt-goal-review', title: t('Periodic review issue') },
+    attempt ? h(SettingRow, { stack: true,
+      label: t('Review ID'), hint: t('The previous inspection outcome remains unknown. Allowing future inspections does not confirm its result.'),
+    }, h('code', null, attempt.id)) : null,
+    readOnly ? null : h(SettingRow, { stack: true, label: checked === identity ? t('Current status checked') : t('Group status') },
+      h('div', { className: 'bt-goal-review-actions' },
+        h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: () => void run(false) }, t('Refresh status')),
+        attempt ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy || !eligible || checked !== identity,
+          onClick: () => void run(true) }, t('Allow future inspections')) : null)),
+    error || notice ? h(SettingRow, { label: null, stack: true }, h(StatusAlert, { error, notice })) : null)
+}
+
 // The open pod focuses one stage: a stepper across the top, the selected
 // stage's checks and tasks under it, and a bottom row with the rest.
 function GoalPanel({ goal, view, room, roster, actions, working }) {
@@ -200,7 +265,8 @@ function GoalPanel({ goal, view, room, roster, actions, working }) {
       goal.objective ? sec('objective', t('Objective'), goal.objective) : null,
       goal.acceptance ? sec('acceptance', t('Done when'), goal.acceptance) : null,
       goal.constraints?.length > 0 ? sec('rules', t('Rules'), h('ul', { className: 'bt-goal-rules' },
-        goal.constraints.map((rule, i) => h('li', { key: i }, rule)))) : null) : null),
+        goal.constraints.map((rule, i) => h('li', { key: i }, rule)))) : null) : null,
+    h(GoalReviewRecovery, { key: JSON.stringify([room.id, goal.id]), roomId: room.id, goal, actions, readOnly: Boolean(roster.readOnly) })),
     h('div', { className: 'bt-goal-foot' },
       hasChecks ? h('button', {
         type: 'button', className: 'bt-goal-checks', 'aria-expanded': checks, onClick: () => setChecks(!checks),
@@ -429,6 +495,8 @@ body:is([data-bt-effects=reduced],[data-bt-effects=off]) .bt-island::before{disp
 .bt-goal-ttext{flex:0 1 auto;min-width:0;overflow-wrap:anywhere}
 .bt-goal-tname{font-weight:500}
 .bt-goal-ckbody{display:flex;flex-direction:column;gap:10px;padding:0 14px 10px;font-size:13px;line-height:18px;text-align:left}
+.bt-goal-review{margin:0 14px 10px}
+.bt-goal-review-actions{display:flex;flex-wrap:wrap;gap:8px}
 /* The bottom row: disclosure on the left, controls on the right. */
 .bt-goal-foot{display:flex;align-items:center;flex-wrap:wrap;gap:6px 8px;min-height:40px;flex:none;padding:6px 8px 6px 14px;box-sizing:border-box;border-top:.5px solid var(--bt-line)}
 .bt-goal-checks{display:inline-flex;align-items:center;gap:4px;border:0;background:none;padding:4px 6px;margin-left:-6px;border-radius:6px;font:inherit;font-size:12px;line-height:16px;color:var(--bt-ink-2);cursor:pointer}

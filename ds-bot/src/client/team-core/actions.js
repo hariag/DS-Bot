@@ -30,7 +30,7 @@ export function sectionFoldWrites() {
 // source), requests to the host, and the notes the transcript keeps. The shell around the
 // views adds navigation and its own panels. `after` reads the team again once a request
 // is done; `partFor` maps a Bot id, or any part of its chat, to its current part.
-export function teamActions({ call, after, partFor, roster, ui, live, cards, heldCards, turnClock, panelFolded, questionDrafts, foldWrites }) {
+export function teamActions({ call, after, pull, partFor, roster, ui, live, cards, heldCards, turnClock, panelFolded, questionDrafts, foldWrites }) {
   // A memory is a Bot's or a group chat's; both are opened by id.
   const memoryOf = id => (roster.getSnapshot().roomsById[id] ? { roomId: id } : { botId: id })
   const subjectOf = (snap, id) => snap.byId?.[id]?.id ?? snap.roomsById?.[id]?.id ?? id
@@ -49,6 +49,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
   const clearShortcutsPatch = state => (state.shortcuts ? { shortcuts: false } : {})
   // `id` opens one Bot (page 'bots') or one group chat (page 'groups').
   const openSettings = (page = 'general', id = null) => { ui.set(state => ({ ...state, ...clearShortcutsPatch(state), settings: { page, id }, menu: null, palette: null, newChat: null })) }
+  const closePlaneBoard = () => ui.set(state => state.planeBoard ? { ...state, planeBoard: null } : state)
   const MAX_TURN_CLOCK_SESSIONS = 40
   const turnClockOrder = new Set()
   const setTurnClock = (state, sessionId, turns) => {
@@ -106,17 +107,15 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     // The inbox page sits over the conversation column like New chat (inbox.js).
     openInbox: () => { ui.set(state => ({ ...state, ...clearShortcutsPatch(state), inbox: true, inboxTarget: null, newChat: null, newChatSection: null, exchange: null, menu: null, palette: null, groupSearch: null, leftDrawer: false })) },
     closeInbox: () => { ui.set(state => (state.inbox ? { ...state, inbox: false, inboxTarget: null } : state)) },
-    openPersonalBoard: () => ui.set(state => state.personalBoard === true && !state.inbox
-      ? state : { ...state, ...clearShortcutsPatch(state), personalBoard: true, inbox: false, inboxTarget: null }),
-    closePersonalBoard: () => ui.set(state => state.personalBoard ? { ...state, personalBoard: false } : state),
-    // A board belongs to a stable team identity even while its DSH Session opens or changes.
-    openInboxTaskBoard: (chatId) => {
-      const snapshot = roster.getSnapshot()
-      const room = snapshot.roomsById?.[chatId]
-      const bot = snapshot.byId?.[chatId]
-      const scope = room ? { kind: 'room', id: room.id } : bot ? { kind: 'personal', id: bot.id } : undefined
-      if (scope) ui.set(state => ({ ...state, ...clearShortcutsPatch(state), inbox: false, inboxTarget: null, personalBoard: scope }))
+    openPlaneBoard: (roomId = null) => {
+      if (roomId !== null && !roster.getSnapshot().roomsById?.[roomId]) return
+      ui.set(state => state.planeBoard?.roomId === roomId && !state.inbox ? state : {
+        ...state, ...clearShortcutsPatch(state), planeBoard: { roomId }, inbox: false, inboxTarget: null,
+        menu: null, palette: null,
+      })
     },
+    closePlaneBoard,
+    configurePlaneBoard: (roomId) => { closePlaneBoard(); openSettings('groups', roomId) },
     setChatCovered: covered => ui.set(state => (Boolean(state.chatCovered) === Boolean(covered) ? state : { ...state, chatCovered: Boolean(covered) })),
     finishMessageJump: (jump) => { if (jump) ui.set(state => (state.messageJump === jump ? { ...state, messageJump: null } : state)) },
     openPalette: (query = '') => { ui.set(state => ({ ...state, ...clearShortcutsPatch(state), palette: { query, token: Date.now() }, newChat: null, menu: null })) },
@@ -302,6 +301,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
           newChatSection: null,
           exchange: null,
           inbox: false,
+          planeBoard: null,
           details: keepPanel ? state.details : null,
           ...(keepPanel || state.rightPanel === undefined ? {} : { rightPanel: null }),
         }
@@ -408,7 +408,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     stopRoomWork: roomId => after(call('stop-room-work', { roomId })),
     goalDraft: (roomId, text) => after(call('goal-draft', { roomId, text })),
     goalControl: (roomId, goalId, action, stopWork) => after(call('goal-control', { roomId, goalId, action, ...(stopWork ? { stopWork: true } : {}) })),
-    refreshTeam: () => after(Promise.resolve()),
+    refreshTeam: async () => { await pull(); return roster.getSnapshot() },
     currentRoomGoal: roomId => roster.getSnapshot().roomsById?.[roomId]?.goal,
     goalReviewResolve: (roomId, goalId, reviewId, evidence) => after(call('goal-control', {
       roomId,

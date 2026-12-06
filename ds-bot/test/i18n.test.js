@@ -190,10 +190,10 @@ test('every DICTIONARY.zh key exists in all other supported locales', () => {
   assert.deepEqual(missing, [])
 })
 
-test('the group task board heading has its own key, apart from the drawer Tasks tab', async () => {
+test('the group drawer separates the Plane board entry from its live Tasks tab', async () => {
   await loadAllLocales()
   const client = new URL('../src/client/', import.meta.url)
-  assert.match(readFileSync(new URL('group-task-board.js', client), 'utf8'), /bt-section-title' \}, t\('Task board'\)/)
+  assert.match(readFileSync(new URL('details-drawer.js', client), 'utf8'), /t\('Open Plane task board'\)/)
   assert.match(readFileSync(new URL('details-drawer.js', client), 'utf8'), /tasks: 'Tasks'/)
   assert.equal(DICTIONARY.zh['Task board'], '任务看板')
   assert.equal(DICTIONARY.zh.Tasks, '任务')
