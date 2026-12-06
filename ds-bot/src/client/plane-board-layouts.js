@@ -50,14 +50,14 @@ function schedulesOf(items) {
 
 const priorityOf = item => Object.hasOwn(PRIORITIES, item.priority) ? item.priority : 'none'
 const groupLabel = group => t(Object.hasOwn(STATUS_GROUPS, group) ? STATUS_GROUPS[group] : 'Unknown')
-const statusOf = (item, byId) => byId.get(item.stateId)?.name || groupLabel(item.statusGroup)
+export const workItemStatus = (item, byId) => byId.get(item.stateId)?.name || groupLabel(item.statusGroup)
 
 function ItemTitle({ item, onOpen }) {
   return planeElement('button', { type: 'button', className: 'bt-plane-work-link', onClick: () => onOpen(item) }, titleOf(item))
 }
 
 function itemMetadata(item, byId, includeStatus = true) {
-  return [item.identifier, includeStatus && statusOf(item, byId), t(PRIORITIES[priorityOf(item)])].filter(Boolean).join(' · ')
+  return [item.identifier, includeStatus && workItemStatus(item, byId), t(PRIORITIES[priorityOf(item)])].filter(Boolean).join(' · ')
 }
 
 function WorkList({ items, byId, onOpen }) {
@@ -104,7 +104,7 @@ function WorkTable({ items, byId, onOpen }) {
           planeElement('th', { key: label, scope: 'col' }, t(label))))),
         planeElement('tbody', null, items.map(item => planeElement('tr', { key: item.id },
           planeElement('td', null, planeElement(ItemTitle, { item, onOpen }), item.identifier ? planeElement('small', null, item.identifier) : null),
-          planeElement('td', null, statusOf(item, byId)),
+          planeElement('td', null, workItemStatus(item, byId)),
           planeElement('td', null, t(PRIORITIES[priorityOf(item)])),
           planeElement('td', null, tableDate(item.startDate)),
           planeElement('td', null, tableDate(item.targetDate))))))))

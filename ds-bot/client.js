@@ -95047,12 +95047,12 @@ function schedulesOf(items) {
 }
 var priorityOf = (item) => Object.hasOwn(PRIORITIES, item.priority) ? item.priority : "none";
 var groupLabel = (group) => t(Object.hasOwn(STATUS_GROUPS, group) ? STATUS_GROUPS[group] : "Unknown");
-var statusOf = (item, byId) => byId.get(item.stateId)?.name || groupLabel(item.statusGroup);
+var workItemStatus = (item, byId) => byId.get(item.stateId)?.name || groupLabel(item.statusGroup);
 function ItemTitle({ item, onOpen }) {
   return (0, import_react115.createElement)("button", { type: "button", className: "bt-plane-work-link", onClick: () => onOpen(item) }, titleOf3(item));
 }
 function itemMetadata(item, byId, includeStatus = true) {
-  return [item.identifier, includeStatus && statusOf(item, byId), t(PRIORITIES[priorityOf(item)])].filter(Boolean).join(" · ");
+  return [item.identifier, includeStatus && workItemStatus(item, byId), t(PRIORITIES[priorityOf(item)])].filter(Boolean).join(" · ");
 }
 function WorkList({ items, byId, onOpen }) {
   return (0, import_react115.createElement)(
@@ -95122,7 +95122,7 @@ function WorkTable({ items, byId, onOpen }) {
           "tr",
           { key: item.id },
           (0, import_react115.createElement)("td", null, (0, import_react115.createElement)(ItemTitle, { item, onOpen }), item.identifier ? (0, import_react115.createElement)("small", null, item.identifier) : null),
-          (0, import_react115.createElement)("td", null, statusOf(item, byId)),
+          (0, import_react115.createElement)("td", null, workItemStatus(item, byId)),
           (0, import_react115.createElement)("td", null, t(PRIORITIES[priorityOf(item)])),
           (0, import_react115.createElement)("td", null, tableDate(item.startDate)),
           (0, import_react115.createElement)("td", null, tableDate(item.targetDate))
@@ -95548,23 +95548,27 @@ function TaskEditor({ item, states, tasks, busy, canWrite, save }) {
     (0, import_react116.createElement)(
       SettingSection,
       { title: t("Dependencies") },
-      (0, import_react116.createElement)(WorkItemChecks, { tasks: tasks.filter((task) => task.id !== initial?.id && (canWrite || dependencies.includes(task.id))), selected: dependencies, setSelected: setDependencies, disabled }),
+      (0, import_react116.createElement)(WorkItemChecks, { tasks: tasks.filter((task) => task.id !== initial?.id && (canWrite || dependencies.includes(task.id))), states, selected: dependencies, setSelected: setDependencies, disabled }),
       canWrite ? (0, import_react116.createElement)(SettingRow, { label: null }, (0, import_react116.createElement)("button", { type: "submit", className: "bt-send bt-soft-sm", disabled: disabled || dateInvalid || title.trim() === "" }, t("Save"))) : null
     )
   );
 }
-function WorkItemChecks({ tasks, selected, setSelected, disabled }) {
-  return tasks.map((task) => (0, import_react116.createElement)(
-    SettingRow,
-    { key: task.id, label: task.title, hint: task.identifier, asLabel: true },
-    (0, import_react116.createElement)("input", {
-      type: "checkbox",
-      className: "bt-plane-board-check",
-      disabled,
-      checked: selected.includes(task.id),
-      onChange: (event) => setSelected(event.target.checked ? [...selected, task.id] : selected.filter((id) => id !== task.id))
-    })
-  ));
+function WorkItemChecks({ tasks, states, selected, setSelected, disabled }) {
+  const byId = states ? new Map(states.map((state) => [state.id, state])) : null;
+  return tasks.map((task) => {
+    const hint = [task.identifier, byId && workItemStatus(task, byId)].filter(Boolean).join(" · ");
+    return (0, import_react116.createElement)(
+      SettingRow,
+      { key: task.id, label: task.title, hint, asLabel: true },
+      (0, import_react116.createElement)("input", {
+        type: "checkbox",
+        className: "bt-plane-board-check",
+        disabled,
+        checked: selected.includes(task.id),
+        onChange: (event) => setSelected(event.target.checked ? [...selected, task.id] : selected.filter((id) => id !== task.id))
+      })
+    );
+  });
 }
 function ReleaseEditor({ item, tasks, busy, canWrite, save }) {
   const [initial] = (0, import_react116.useState)(() => item);
