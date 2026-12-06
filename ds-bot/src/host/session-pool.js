@@ -12,7 +12,7 @@ import { SESSION_IDLE_SWEEP_MS, SESSION_IDLE_UNLOAD_MS } from './constants.js'
 import { rootOf, serviceOf, unwrapService } from './services.js'
 
 const DSH_AGENT_PKG = '@deepseek-ai/dsh-agent'
-const DSH_FORK_PKG = '@deepseek-ai/dsh-session/fork'
+const DSH_SESSION_PKG = '@deepseek-ai/dsh-session'
 const ARCHIVED_IDLE_WAIT_MS = 10_000
 const OWNED_HANDLES = Symbol.for('ds-bot:session-pool-handles')
 const ACTIVE_FOLLOWERS = Symbol.for('ds-bot:session-pool-followers')
@@ -278,7 +278,7 @@ export function install(rt) {
 
   function loadBuildForkSeed() {
     if (buildForkSeedPromise === undefined) {
-      buildForkSeedPromise = importOptional(DSH_FORK_PKG).then(mod => (
+      buildForkSeedPromise = importOptional(DSH_SESSION_PKG).then(mod => (
         typeof mod?.buildForkSeed === 'function' ? mod.buildForkSeed : undefined
       ))
     }

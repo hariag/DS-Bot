@@ -24,7 +24,7 @@ macOS 的系统权限（辅助功能、屏幕录制）认的是应用的签名�
 
 - 设置里新增「电脑操控」页，顶上一个总开关，默认关。
 - 打开后，DS Bot 自己加载 DSH 的提供方，所有 Bot 共用这一个：
-  - macOS：`@deepseek-ai/dsh-experimental-cua-macos`。
+  - macOS：`@deepseek-ai/dsh-cua-macos`。
   - Windows、Linux：`@deepseek-ai/dsh-experimental-computer-use-cua-driver-native`。
 - 关掉后卸载提供方，所有 Bot 的电脑工具一起撤下；档位和应用授权保留。
 - 开关和提供方状态都在这一页：

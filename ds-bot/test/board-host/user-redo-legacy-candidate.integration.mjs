@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
-import { mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { createLiveSession, mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
 import * as Jsonl from '@deepseek-ai/dsh-session-persistence-jsonl'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { SessionId } from '@deepseek-ai/dsh-session'
@@ -21,8 +21,7 @@ test('legacy time-only candidate reads a real durable writer without becoming a 
   t.after(async () => { await ctx.fiber.dispose(); await rm(home, { recursive:true, force:true }) })
   await mountAgentLoopTestDependencies(ctx)
   await ctx.plugin(Jsonl, { root:join(home, 'sessions'), compression:'none' })
-  const session = ctx.sessions.create(SessionId('bot'))
-  await ctx.sessionPersistence.create(session.header, { inheritedEventCount:session.inheritedEventCount })
+  const session = await createLiveSession(ctx, { id:SessionId('bot') })
   const input = createUserMessage({ content:[{ type:'text', text:'synthetic candidate' }],
     source:{ kind:'bot', role:'request', exchangeId:'exchange', senderSessionId:'sender' } })
   session.append('agent/inbox/spliced', { target:'next-turn', start:0, inserted:[input] })

@@ -37,7 +37,7 @@ test('unloaded original session supports only a read-only unverified snapshot', 
   await writeFile(join(home, 'inflight.json'), JSON.stringify({ turns:{}, queued:{}, heldTurns:{
     [recoveryId]:{ sessionId:'bot', record, reason:'interrupted outcome unknown' },
   } }), { mode:0o600 })
-  await ctx.sessionPersistence.flushLiveSession('bot')
+  await ctx.sessions.flush(session)
   await handle.dispose()
   assert.equal(ctx.sessions.get('bot'), undefined)
   const rt = { ctx, home, statePath, autoRoomName:() => 'Room', retitleRoom:async () => {}, warn() {} }

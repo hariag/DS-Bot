@@ -6,7 +6,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import { createToolResultMessage, LlmError, ToolCallId } from '@deepseek-ai/dsh-llm'
-import { Session } from '@deepseek-ai/dsh-session'
+import { createSessionFixture } from './session-fixture.js'
 import SystemPrompt, { renderPrompt } from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime, { defineTool } from '@deepseek-ai/dsh-tools'
 import { mountBrowserPlugin } from '../src/host/browser/mount.js'
@@ -802,7 +802,7 @@ test('P2-1: browser/mount.js skips already-checked surface nodes in O(1) AND sti
   await ctx.plugin(plugin)
 
   // Construct a real DSH Session with an already-clean browser_screenshot result + a later user message.
-  const session = Session.create('s-browser')
+  const session = createSessionFixture('s-browser')
   const callEvent = session.append('tool/call', {
     turn: 1,
     step: 1,

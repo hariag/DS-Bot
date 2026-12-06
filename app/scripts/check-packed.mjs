@@ -81,13 +81,13 @@ if (!existsSync(executable)) {
   // macOS carries the signed "DSH Computer Use" helper outside the asar, in a
   // hash-named folder; find it by its name rather than the changing hash.
   if (process.platform === 'darwin') {
-    const rootDir = join(resources, unpacked, 'node_modules', '@deepseek-ai', 'dsh-experimental-cua-macos', 'native', 'bin')
+    const rootDir = join(resources, unpacked, 'node_modules', '@deepseek-ai', 'dsh-cua-macos', 'native', 'bin')
     const dirs = existsSync(rootDir) ? readdirSync(rootDir) : []
     const helper = dirs.flatMap(dir => {
       const here = join(rootDir, dir)
       return existsSync(here) ? readdirSync(here).map(hash => join(here, hash, 'DSH Computer Use.app')) : []
     }).find(entry => existsSync(entry))
-    if (helper === undefined) missing.push(join(unpacked, 'node_modules', '@deepseek-ai', 'dsh-experimental-cua-macos', 'native', 'bin', '<arch>', '<hash>', 'DSH Computer Use.app'))
+    if (helper === undefined) missing.push(join(unpacked, 'node_modules', '@deepseek-ai', 'dsh-cua-macos', 'native', 'bin', '<arch>', '<hash>', 'DSH Computer Use.app'))
   }
   if (missing.length > 0) {
     console.error(`check-packed: FAILED: missing from ${resources}:\n  ${missing.join('\n  ')}`)
@@ -192,6 +192,17 @@ function runInHost(app, what, script, timeout) {
   })
   if (result.error || result.status !== 0) throw new Error(`packaged ${what} failed (exit ${String(result.status)}, signal ${String(result.signal)}): ${result.error?.message ?? ''}\n${result.stderr ?? ''}`)
   console.log(result.stdout.trim())
+}
+
+function checkHostNode(app) {
+  runInHost(app, 'Harness Node compatibility', `
+    const { satisfies } = createRequire(appRequire.resolve('ds-bot/package.json'))('semver')
+    const harness = appRequire('@deepseek-ai/dsh/package.json')
+    const node = process.versions.node
+    const required = harness.engines.node
+    assert.ok(satisfies(node, required), 'Harness ' + harness.version + ' requires Node ' + required + ', packaged Host is ' + node)
+    console.log('check-packed: Harness ' + harness.version + ' runs on supported Host Node ' + node)
+  `, 30_000)
 }
 
 function checkSharp(app) {
@@ -679,6 +690,7 @@ const problems = []
 try {
   const packedApp = outsideCheckout(resolve(executable))
   checkAsarCopy(packedApp)
+  checkHostNode(packedApp)
   checkSharp(packedApp)
   checkOffice(packedApp)
   checkPlaywright(packedApp)
