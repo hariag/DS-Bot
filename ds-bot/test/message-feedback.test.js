@@ -4,72 +4,69 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
+import { createLiveSession } from '@deepseek-ai/dsh-agent-loop-testkit'
 import MessageFeedbackService from '@deepseek-ai/dsh-message-feedback'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
+import * as JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
 import { install as installFeedback } from '../src/host/message-feedback.js'
 import { install as installStore } from '../src/host/store.js'
 import { remoteAccessError } from '../src/host/phone.js'
 
 /**
  * Runs the real `@deepseek-ai/dsh-message-feedback` MessageFeedbackService against a
- * lightweight in-memory session log implementing DSH's `sessionPersistence` + `sessions` contract.
+ * live Session, its real projection registry and an isolated JSONL writer.
  */
 async function createRealMessageFeedbackHost({ maxNoteBytes = 32 } = {}) {
-  const logs = new Map()
-  const seedSession = (sessionId, assistantMessageIds = ['msg-1']) => {
-    const events = assistantMessageIds.map((id, idx) => ({
-      type: 'assistant/message',
-      surfaceOp: 'append',
-      seq: idx,
-      time: 1_700_000_000_000 + idx,
-      data: {
-        message: {
-          id,
-          role: 'assistant',
-          content: [{ type: 'text', text: `Reply ${idx + 1}` }],
-        },
-      },
-    }))
-    logs.set(sessionId, {
-      header: { id: sessionId, createdAt: 1_700_000_000_000, cwd: '/workspace' },
-      inheritedEventCount: 0,
-      events,
-    })
-  }
-
+  const home = fs.mkdtempSync(join(tmpdir(), 'ds-bot-feedback-harness-'))
   const ctx = new Context()
-  ctx.provide('sessions', { get: () => undefined, flush: async () => false })
-  ctx.provide('sessionPersistence', {
-    async stat(sessionId) {
-      const entry = logs.get(sessionId)
-      return entry ? { ...entry.header } : undefined
-    },
-    async open(sessionId) {
-      const entry = logs.get(sessionId)
-      if (!entry) throw new Error(`Missing session ${sessionId}`)
-      return {
-        header: entry.header,
-        inheritedEventCount: entry.inheritedEventCount,
-        async read(offset = 0, limit = entry.events.length) {
-          return { events: entry.events.slice(offset, offset + limit) }
-        },
-        async append(more) {
-          entry.events.push(...more)
-        },
-        async flush() {},
-        async close() {},
-      }
-    },
-  })
-  const fiber = ctx.plugin(MessageFeedbackService, { maxNoteBytes })
-  await fiber
-  await new Promise(resolve => setImmediate(resolve))
-  return { ctx, fiber, seedSession }
+  const dispose = async () => {
+    try {
+      await ctx.fiber.dispose()
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+    }
+  }
+  try {
+    await ctx.plugin(SessionStore)
+    await ctx.plugin(PersistedSessionDataService)
+    await ctx.plugin(SessionProjectionRegistry)
+    await ctx.plugin(JsonlSessionPersistence, { root: join(home, 'sessions'), compression: 'none' })
+    await ctx.plugin(MessageFeedbackService, { maxNoteBytes })
+    ctx.provide('sessionController', {
+      async resolveAgent(sessionId) {
+        const code = sessionId === 'busy-classic' ? 'session/agent-busy' : 'session/not-found'
+        return { error: new RemoteError(code, 'Fixture Session is unavailable', { sessionId }) }
+      },
+    })
+  } catch (error) {
+    await dispose()
+    throw error
+  }
+  const seedSession = async (sessionId) => {
+    const session = await createLiveSession(ctx, { id: sessionId })
+    session.append('assistant/message', {
+      turn: 1,
+      step: 1,
+      message: {
+        id: 'msg-1',
+        role: 'assistant',
+        content: [{ type: 'text', text: 'Fixture reply' }],
+        source: { kind: 'model', provider: 'mock', model: 'mock' },
+      },
+      stream: [],
+    }, { surfaceOp: 'append' })
+    assert.equal(await ctx.sessions.flush(session), true)
+  }
+  return { ctx, dispose, seedSession }
 }
 
 test('message-feedback bridge matches the real @deepseek-ai/dsh-message-feedback service contract', async () => {
-  const { ctx, fiber, seedSession } = await createRealMessageFeedbackHost({ maxNoteBytes: 32 })
+  const { ctx, dispose, seedSession } = await createRealMessageFeedbackHost({ maxNoteBytes: 32 })
   try {
-    seedSession('classic-1', ['msg-1'])
+    await seedSession('classic-1')
     let readOnlyReason = null
     const rt = {
       ctx,
@@ -180,6 +177,8 @@ test('message-feedback bridge matches the real @deepseek-ai/dsh-message-feedback
     assert.equal(missingSessionDel.ok, false)
     assert.equal(missingSessionDel.error.code, 'session-not-found')
 
+    await assert.rejects(() => rt.feedbackEndpoint('list', { sessionId: 'busy-classic' }), { code: 'session/agent-busy' })
+
     // Real `version-conflict` on delete with stale version returns authoritative `current`.
     const delConflict = await rt.feedbackEndpoint('delete', {
       sessionId: 'classic-1',
@@ -223,7 +222,7 @@ test('message-feedback bridge matches the real @deepseek-ai/dsh-message-feedback
     readOnlyReason = 'Team is open in another window'
     await assert.rejects(() => rt.feedbackEndpoint('put', { sessionId: 'classic-1', messageId: 'msg-1', rating: 'positive' }), { code: 'bot/read-only' })
   } finally {
-    await fiber.dispose()
+    await dispose()
   }
 })
 
@@ -242,7 +241,7 @@ test('message-feedback bridge degrades cleanly when engine service is unavailabl
 })
 
 test('message-feedback refuses every current and archived team Session indexed by store.js while allowing Classic sessions', async (t) => {
-  const { ctx, fiber, seedSession } = await createRealMessageFeedbackHost({ maxNoteBytes: 64 })
+  const { ctx, dispose, seedSession } = await createRealMessageFeedbackHost({ maxNoteBytes: 64 })
   const home = fs.mkdtempSync(join(tmpdir(), 'ds-bot-feedback-store-'))
   const statePath = join(home, 'state.json')
   fs.writeFileSync(statePath, JSON.stringify({
@@ -312,7 +311,7 @@ test('message-feedback refuses every current and archived team Session indexed b
 
   t.after(async () => {
     await Promise.allSettled(disposers.splice(0).map(fn => fn()))
-    await fiber.dispose()
+    await dispose()
     fs.rmSync(home, { recursive: true, force: true, maxRetries: 5 })
   })
 
@@ -333,7 +332,7 @@ test('message-feedback refuses every current and archived team Session indexed b
   const classicSessionIds = ['classic-owned', 'classic-unowned']
 
   // Seed every session into the real DSH feedback service so acceptance/refusal comes solely from the host guard.
-  for (const sid of [...teamSessionIds, ...classicSessionIds]) seedSession(sid, ['msg-1'])
+  for (const sid of [...teamSessionIds, ...classicSessionIds]) await seedSession(sid)
 
   // Trigger cold-start load automatically via the first feedback call (no pre-call to rt.load()).
   for (const sid of teamSessionIds) {

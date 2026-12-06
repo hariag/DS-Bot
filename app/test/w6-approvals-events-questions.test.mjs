@@ -144,6 +144,7 @@ const sandbox = {
     removeEventListener() {},
   },
   MutationObserver: class { observe() {} disconnect() {} },
+  AbortController,
   requestAnimationFrame: () => 0,
   cancelAnimationFrame() {},
   window: {

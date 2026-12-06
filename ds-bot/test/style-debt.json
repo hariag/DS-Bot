@@ -41,13 +41,6 @@
       "rgba(255,255,255,.12)": 1,
       "rgba(255,255,255,.16)": 1
     },
-    "task-board.js": {
-      "#1d4ed8": 1,
-      "#3b82f6": 3,
-      "#94a3b8": 1,
-      "#b45309": 1,
-      "#f59e0b": 3
-    },
     "usage-page.js": {
       "#fff": 2
     }
@@ -58,16 +51,8 @@
       "3px": 2,
       "5px": 1
     },
-    "plane-board-layouts-css.js": {
-      "5px": 1,
-      "9px": 1
-    },
     "styles.js": {
       "1px": 1
-    },
-    "task-board.js": {
-      "5px": 2,
-      "7px": 1
     },
     "usage-page.js": {
       "14px": 5,

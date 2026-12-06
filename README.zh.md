@@ -37,8 +37,8 @@ DS Bot 是一个基于 [DeepSeek Harness](https://github.com/deepseek-ai/deepsee
 - **DSH Web**（需要 Node.js `24.22.3` 以上（24.x）或 `26.13.1` 以上，以及 pnpm）：
 
 ```sh
-npx @deepseek-ai/dsh@0.2.3-alpha.3 plugin --profile web add ds-bot
-npx @deepseek-ai/dsh@0.2.3-alpha.3 web
+npx @deepseek-ai/dsh@0.2.3-alpha.4 plugin --profile web add ds-bot
+npx @deepseek-ai/dsh@0.2.3-alpha.4 web
 ```
 
 **Docker（NAS、Linux 服务器）**
@@ -104,7 +104,7 @@ Main Bot 是你的团队总管，拥有创建和修改其他 Bot、管理群聊�
 
 在**设置 → 团队 → 群聊**中选择群聊，可以设置或移除群头像。没有照片时，群聊会显示成员头像拼图。
 
-你在同一条消息中点名多位成员时，他们会并行开工并回报进度。成员共享群记忆、群工作文件夹、群任务面板（`group_task`）和群待办（`group_todo`）。做大任务时，群聊可以运行 **Goal**（`/goal`）：管理员先和你对齐完成标准，拆分成阶段派给成员，每段带证据验收后再推进。
+你在同一条消息中点名多位成员时，他们会并行开工并回报进度。成员共享群记忆、群工作文件夹、群任务（`group_task`）和群待办（`group_todo`）。在群设置关联 Plane 项目后，从群聊头部打开 **Plane 看板**，即可管理工作项、周期和发布。做大任务时，群聊可以运行 **Goal**（`/goal`）。管理员先和你对齐完成标准，拆分成阶段派给成员，每段带证据验收后再推进。
 
 ![群聊：管理员 Chief 把活派给写手和程序员](docs/images/group.zh.png)
 

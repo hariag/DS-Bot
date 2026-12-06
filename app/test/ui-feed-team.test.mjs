@@ -530,19 +530,28 @@ test('createTeam pauses catch-up polling while hidden, caches sessionHook, prune
     team.actions.closeSettings()
   })
 
-  await t.test('the personal task board and inbox boards open from Inbox and close on desktop', () => {
+  await t.test('the desktop Plane board picks a group and closes from the shared overlay state', async () => {
     team.actions.openInbox()
-    team.actions.openPersonalBoard()
+    team.actions.openPlaneBoard()
     assert.equal(team.hooks.useUi(s => s.inbox), false)
-    assert.equal(team.hooks.useUi(s => s.personalBoard), true)
-    team.actions.closePersonalBoard()
-    assert.equal(team.hooks.useUi(s => s.personalBoard), false)
+    assert.equal(team.hooks.useUi(s => s.planeBoard.roomId), null)
+    team.actions.closePlaneBoard()
+    assert.equal(team.hooks.useUi(s => s.planeBoard), null)
     team.actions.openInbox()
-    team.actions.openInboxTaskBoard('b1')
+    team.actions.openPlaneBoard('b1')
+    assert.equal(team.hooks.useUi(s => s.inbox), true)
+    assert.equal(team.hooks.useUi(s => s.planeBoard), null)
+
+    rosterValue = { ...rosterValue, revision: rosterValue.revision + 1, rooms: [{ id: 'r1', sessionId: 'r1', name: 'Ops', members: ['b1'] }] }
+    sandbox.__feedCb('revision', {})
+    await tick()
+    team.actions.openPlaneBoard('r1')
     assert.equal(team.hooks.useUi(s => s.inbox), false)
-    assert.deepEqual(JSON.parse(JSON.stringify(team.hooks.useUi(s => s.personalBoard))), { kind: 'personal', id: 'b1' })
-    team.actions.closePersonalBoard()
-    assert.equal(team.hooks.useUi(s => s.personalBoard), false)
+    assert.equal(team.hooks.useUi(s => s.planeBoard.roomId), 'r1')
+    team.actions.configurePlaneBoard('r1')
+    assert.equal(team.hooks.useUi(s => s.planeBoard), null)
+    assert.deepEqual(JSON.parse(JSON.stringify(team.hooks.useUi(s => s.settings))), { page: 'groups', id: 'r1' })
+    team.actions.closeSettings()
   })
 
   // 6. Clean resumed hello does not trigger state pull; unresumed hello does; hidden window defers live pull until visible; lost > 2s surfaces reconnecting state.

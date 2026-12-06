@@ -1,6 +1,6 @@
 {
   "name": "ds-bot",
-  "version": "0.4.7+aios.20261205.10",
+  "version": "0.4.7+aios.20261206.14",
   "description": "DS Bot: a team of long-lived Bots for DeepSeek Harness, with Main Bots, Bot-to-Bot messages and group chats",
   "keywords": [
     "dsh-plugin",
@@ -76,8 +76,9 @@
     "@deepseek-ai/dsh-sandbox": "*",
     "@deepseek-ai/dsh-sandbox-policy": "*",
     "@deepseek-ai/dsh-scope": "*",
-    "@deepseek-ai/dsh-tool-executor-native": "*",
-    "@deepseek-ai/dsh-tool-executor-ptc": "*",
+    "@deepseek-ai/dsh-session": "*",
+    "@deepseek-ai/dsh-session-data": "^0.2.3-alpha.4",
+    "@deepseek-ai/dsh-session-store": "^0.2.3-alpha.4",
     "@deepseek-ai/dsh-tools": "*",
     "@deepseek-ai/dsh-typert-protocol": "*",
     "@deepseek-ai/dsh-web": "*",
@@ -88,12 +89,6 @@
       "optional": true
     },
     "@deepseek-ai/dsh-ptc-runtime": {
-      "optional": true
-    },
-    "@deepseek-ai/dsh-tool-executor-native": {
-      "optional": true
-    },
-    "@deepseek-ai/dsh-tool-executor-ptc": {
       "optional": true
     },
     "@deepseek-ai/schemastery": {
@@ -127,7 +122,7 @@
     "saxes": "6.0.0",
     "semver": "^7.8.6",
     "undici": "8.11.2",
-    "ws": "8.18.3"
+    "ws": "8.23.1"
   },
   "bin": {
     "ds-bot": "./bin/ds-bot-cli.mjs",
@@ -178,7 +173,7 @@
       "managed-room-schedule-installer-export",
       "managed-room-schedule-busy-retry",
       "managed-room-schedule-refresh-retry-target",
-      "dsh-0.2.3-alpha.3",
+      "dsh-0.2.3-alpha.4",
       "dsh-alpha3-tool-registry-compat",
       "task-dispatch-prompts-simplified-chinese",
       "draft-release-dispatch-hold-copy",

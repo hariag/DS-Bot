@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
-import { Session } from '@deepseek-ai/dsh-session'
+import { createSessionFixture } from './session-fixture.js'
 import TokenMeter from '@deepseek-ai/dsh-token-meter'
 import { createRuntime } from '../index.js'
 import { fakeAttachments, fakeContext, partsPreStep } from './fake-ctx.js'
@@ -60,6 +60,10 @@ async function start(seed) {
         inbox: {
           nextStep: [],
           nextTurn: [],
+          prepend(target, message) {
+            const list = target === 'next-turn' ? this.nextTurn : this.nextStep
+            list.unshift(message)
+          },
           remove(id) {
             for (const list of [this.nextStep, this.nextTurn]) {
               const at = list.findIndex(message => message.id === id)
@@ -1391,7 +1395,7 @@ for (const [id, failure] of [
   ['gb', { code: 'INVALID_REQUEST', message: 'failed to buffer the request body: length limit exceeded' }],
 ]) {
   test(`a request turned down as too large moves the part on without a model call (${id}, ${failure.status ?? failure.message})`, async (t) => {
-    const { ctx, agentOf, emit, fire, stop } = await start(team({ group: true }))
+    const { rt, ctx, agentOf, emit, fire, stop } = await start(team({ group: true }))
     t.after(stop)
     let made = 0
     ctx.sessionController.create = async () => ({ sessionId: `s${++made}` })
@@ -1415,14 +1419,17 @@ for (const [id, failure] of [
     assert.equal(made, 0)
 
     await refuse(failure)
-    for (let at = 0; at < 200 && made === 0; at += 1) await delay(5)
+    const currentPart = () => id === 'gb' ? rt.roomOf('r1').sessions.b : rt.chatOf('b')
+    await settled(() => currentPart() === 's1' && !rt.isSwitchingPart(id))
+    assert.equal(currentPart(), 's1')
+    assert.equal(rt.isSwitchingPart(id), false)
     assert.equal(made, 1)
     assert.equal(streamed, 0)
   })
 }
 
 test('a generic refusal of a part past its hard line moves it on; one below does not', async (t) => {
-  const { ctx, agentOf, emit, fire, stop } = await start(team())
+  const { rt, ctx, agentOf, emit, fire, stop } = await start(team())
   t.after(stop)
   let made = 0
   ctx.sessionController.create = async () => ({ sessionId: `s${++made}` })
@@ -1439,7 +1446,9 @@ test('a generic refusal of a part past its hard line moves it on; one below does
   assert.equal(made, 0)
   tokens = 120_000
   await fire('agent/request-error', { agent, failure, signal: AbortSignal.timeout(60_000) })
-  for (let at = 0; at < 200 && made === 0; at += 1) await delay(5)
+  await settled(() => rt.chatOf('b') === 's1' && !rt.isSwitchingPart('b'))
+  assert.equal(rt.chatOf('b'), 's1')
+  assert.equal(rt.isSwitchingPart('b'), false)
   assert.equal(made, 1)
 })
 
@@ -1465,7 +1474,7 @@ for (const id of ['b', 'gb']) {
     let made = 0
     ctx.sessionController.create = async () => ({ sessionId: `s${++made}` })
     const agent = agentOf(id)
-    const session = Session.create(id)
+    const session = createSessionFixture(id)
     agent.session = session
     const events = []
     const record = (type, data, surface) => {
@@ -1503,7 +1512,7 @@ for (const id of ['b', 'gb']) {
     const handoff = agentOf('s1').calls.find(([, message]) => message.source?.handoff)?.[1]
     assert.ok(handoff, 'the shorter part can replace the model-priced images')
     assert.equal(made, 1)
-    const replacement = Session.create('replacement')
+    const replacement = createSessionFixture('replacement')
     replacement.append('request/header', { header })
     replacement.append('system/message', { turn: 1, step: 1, message: system }, { surfaceOp: 'append' })
     replacement.append('user/message', handoff, { surfaceOp: 'append' })

@@ -277,6 +277,10 @@
     }
   },
   "schemaFields": {
+    "dsh-cua::blockSystemInput": {
+      "status": "excluded",
+      "reason": "The upstream ui-cua profile entry owns this global preference. DS Bot mounts its platform providers directly. The macOS provider keeps its default block on explicit requests for the system mouse and keyboard."
+    },
     "dsh-web::searchProvider": {
       "status": "implemented",
       "anchor": {

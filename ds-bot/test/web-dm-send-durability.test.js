@@ -169,7 +169,7 @@ async function createRealDshWebHost(t, {
     processPath: p => p,
     resolve: async p => p,
   })
-  await root.plugin(SessionController, { nativeOpen: false })
+  await root.plugin(SessionController)
 
   await (root.workspaceRegistry.resolveByPath(teamDir) ?? root.workspaceRegistry.create(teamDir, 'DS Bot'))
 

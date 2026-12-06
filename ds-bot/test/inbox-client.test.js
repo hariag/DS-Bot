@@ -128,7 +128,7 @@ test('the page shows the host\'s list in its three groups, directly actionable w
   assert.deepEqual(all(tree, node => hasClass(node, 'bt-ib-pill')).map(textOf), ['All', 'Chief', 'Writer', 'Desk', 'Coder'])
 })
 
-test('integration alerts lead to settings or the appropriate board without acting on the alert', async (t) => {
+test('integration alerts lead to settings or the originating chat without acting on the alert', async (t) => {
   const { rt, ui, actions, opened, draw, refresh } = await openPage(t)
   t.after(rt.addInboxSource(() => [
     { kind: 'connector-health', ref: 'notion', group: 'fix', botId: 'chief' },
@@ -144,7 +144,7 @@ test('integration alerts lead to settings or the appropriate board without actin
     actions.openInbox()
     const row = rowOf(draw(), id)
     assert.ok(row, id)
-    assert.equal(button(row, 'Open in chat'), undefined)
+    if (label === 'Connectors') assert.equal(button(row, 'Open in chat'), undefined)
     button(row, label).props.onClick()
     assert.ok(rt.inboxView().items.some(item => item.id === id))
     assert.equal(ui.getSnapshot().inbox, false)
@@ -155,20 +155,20 @@ test('integration alerts lead to settings or the appropriate board without actin
   action('linear-watch:project:watch-error', 'Connectors')
   assert.equal(ui.getSnapshot().settings.page, 'connectors')
   actions.closeSettings()
-  action('linear-sync:project:outbound-conflict', 'Task board')
-  assert.deepEqual(ui.getSnapshot().personalBoard, { kind:'room', id:'desk' })
+  action('linear-sync:project:outbound-conflict', 'Connectors')
+  assert.equal(ui.getSnapshot().settings.page, 'connectors')
+  actions.closeSettings()
   assert.match(textOf(rowOf(draw(), 'board-delivery:original-action')), /Delivery for T-TEST needs review/)
-  action('board-delivery:original-action', 'Task board')
-  assert.deepEqual(ui.getSnapshot().personalBoard, { kind:'room', id:'desk' })
-  action('board-delivery:personal-action', 'Task board')
-  assert.deepEqual(ui.getSnapshot().personalBoard, { kind:'personal', id:'chief' })
-  assert.deepEqual(opened, [], 'opening a board does not wait for a Session header')
+  action('board-delivery:original-action', 'Open in chat')
+  action('board-delivery:personal-action', 'Open in chat')
+  assert.deepEqual(opened, ['desk', 'chief'])
   actions.openInbox()
   button(rowOf(draw(), 'linear-pending:project:unhandled-events'), 'Open in chat').props.onClick()
-  assert.deepEqual(opened, ['chief'])
+  assert.deepEqual(opened, ['desk', 'chief', 'chief'])
   assert.equal(ui.getSnapshot().inbox, false)
-  action('remote-watch:owner/repo:main', 'Remote code changes')
-  assert.equal(ui.getSnapshot().personalBoard, true)
+  action('remote-watch:owner/repo:main', 'Open in chat')
+  assert.deepEqual(opened, ['desk', 'chief', 'chief', 'chief'])
+  assert.ok(!ui.getSnapshot().planeBoard)
 })
 
 test('the private Inbox renders and counts a secret from a group', async (t) => {

@@ -202,7 +202,11 @@ test('a native Plane occurrence in a busy room survives restart and waits for th
   await settle()
   assert.equal(restored.delivered.length, 1)
   assert.equal(restored.delivered[0].sessionId, 'pm-in-room')
-  assert.equal(restored.state.savedRoom.scheduledPlaneReview.phase, 'admitting')
+  assert.equal(restored.state.savedRoom.scheduledPlaneReview.phase, 'admitted')
+  const settled = fixture(restored.state.savedRoom)
+  t.after(() => settled.dispose())
+  bindPlane(settled)
+  assert.deepEqual(await captureTimers(() => settled.recover()), [])
   beforeRestart[0].callback()
   await settle()
   assert.deepEqual(first.delivered, [])
@@ -422,6 +426,71 @@ test('restart resumes only the board check after a durable no-goal claim and nev
   assert.deepEqual((await uncertain.step([single(entry())])).messages, [])
   assert.deepEqual(uncertain.calls, [])
   assert.deepEqual(uncertain.delivered, [])
+})
+
+test('a resolved deliver without enqueue evidence leaves the Plane occurrence fenced', async t => {
+  const f = fixture()
+  t.after(() => f.dispose())
+  bindPlane(f)
+  f.state.result = 'no-goal'
+  f.rt.deliver = async (args, guards) => {
+    guards.beforeAdmission()
+    return args.exchangeId
+  }
+  await f.step([single(entry())])
+  assert.deepEqual(f.delivered, [])
+  assert.equal(f.state.savedRoom.scheduledPlaneReview.phase, 'admitting')
+  assert.deepEqual(f.warnings.at(-1).slice(1), [Date.parse(at), 'admitting', 'delivery-outcome-unknown'])
+  assert.deepEqual(await captureTimers(() => f.recover()), [])
+})
+
+test('losing the admitted checkpoint write does not reopen an enqueued Plane review', async t => {
+  const f = fixture()
+  t.after(() => f.dispose())
+  bindPlane(f)
+  f.state.result = 'no-goal'
+  const save = f.rt.save
+  f.rt.save = async options => {
+    if (f.room.scheduledPlaneReview?.phase === 'admitted') throw new Error('fixture state write failed')
+    return save(options)
+  }
+  await f.step([single(entry())])
+  assert.equal(f.delivered.length, 1)
+  assert.equal(f.state.savedRoom.scheduledPlaneReview.phase, 'admitting')
+  assert.deepEqual(f.warnings.at(-1).slice(1), [Date.parse(at), 'admitting', 'admitted-phase-save-failed'])
+  assert.deepEqual(await captureTimers(() => f.recover()), [])
+  await f.step([single(entry())])
+  assert.equal(f.delivered.length, 1)
+})
+
+test('a completed Plane delivery cannot overwrite the newer durable occurrence', async t => {
+  const f = fixture()
+  t.after(() => f.dispose())
+  bindPlane(f)
+  f.state.result = 'no-goal'
+  const enqueued = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  const deliver = f.rt.deliver
+  f.rt.deliver = async (...args) => {
+    await deliver(...args)
+    enqueued.resolve()
+    await release.promise
+  }
+  const earlier = f.step([single(entry())])
+  const newer = '2026-11-19T09:30:00.000Z'
+  try {
+    await enqueued.promise
+    const root = await f.target('root')
+    const timers = await captureTimers(async () => {
+      root.followup(single({ ...entry(), occurrence_at:newer }))
+      await f.flush()
+    })
+    assert.equal(timers.length, 1)
+  } finally { release.resolve() }
+  await earlier
+  assert.equal(f.delivered.length, 1)
+  assert.equal(f.state.savedRoom.scheduledPlaneReview.key, JSON.stringify(['managed', newer]))
+  assert.equal(f.state.savedRoom.scheduledPlaneReview.phase, 'pending')
 })
 
 test('a stored Plane occurrence cannot replay after the project or prompt changes or authentication scope is unavailable', async t => {

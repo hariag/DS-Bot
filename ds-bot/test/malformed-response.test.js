@@ -65,7 +65,7 @@ async function boot(t, recover, provider = openAI, { retryPolicy } = {}) {
   const api = provider.api()
   const model = { id: 'mock', name: 'Mock', api: provider.name, provider: 'mock', baseUrl: `http://127.0.0.1:${server.address().port}${provider.path}`, input: ['text'], reasoning: false, contextWindow: 100000, maxTokens: 1000, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }
   const piProvider = { id: 'mock', name: 'Mock', auth: { apiKey: { resolve: async () => ({ auth: { apiKey: 'mock-key' } }) } }, baseUrl: model.baseUrl, getModels: () => [model], stream: (...args) => api.stream(...args), streamSimple: (...args) => api.streamSimple(...args) }
-  const profiles = new Map([['mock', { provider: 'mock', displayName: 'Mock', piProvider, modelErrors: new Map(), configuredMaxTokens: new Map(), streamIdleTimeoutMs: 5000, ...retryPolicy && { retryPolicy: resolveRetryPolicy(retryPolicy, 'mock') } }]])
+  const profiles = new Map([['mock', { provider: 'mock', displayName: 'Mock', piProvider, modelErrors: new Map(), configuredMaxTokens: new Map(), streamIdleTimeoutMs: 15000, ...retryPolicy && { retryPolicy: resolveRetryPolicy(retryPolicy, 'mock') } }]])
   ctx.llm.registerAdapter(['mock'], new PiAiAdapter({ profiles: () => profiles, resolveApiKey: async () => 'mock-key', auth: { credentials: { read: async () => undefined }, authContext: { getEnv: () => undefined } } }))
   const failures = []
   if (recover) install({ ctx, state: { bots: {} }, isBotSession: () => true, warn() {} })
@@ -172,11 +172,12 @@ test('a malformed response keeps one retry budget when the policy already retrie
 
 for (const finishReason of ['MALFORMED_FUNCTION_CALL', 'UNEXPECTED_TOOL_CALL', 'MALFORMED_RESPONSE']) {
   test(`a Bot retries a Gemini ${finishReason} stop and completes on the next response`, async t => {
-    const unrecovered = await boot(t, false, gemini(finishReason))
+    const retryPolicy = { mode: 'normal', retryableCodes: ['RATE_LIMIT'], backoff: fastBackoff }
+    const unrecovered = await boot(t, false, gemini(finishReason), { retryPolicy })
     assert.equal(unrecovered.failures.length, 1)
-    assert.equal(unrecovered.failures[0].code, 'PI_AI_ERROR')
+    assert.equal(unrecovered.failures[0].code, finishReason === 'MALFORMED_RESPONSE' ? 'SERVER' : 'PI_AI_ERROR')
     assert.ok(unrecovered.failures[0].message.includes(finishReason), unrecovered.failures[0].message)
-    const result = await boot(t, true, gemini(finishReason))
+    const result = await boot(t, true, gemini(finishReason), { retryPolicy })
     assert.equal(result.attempts, 2)
     assert.equal(result.events.findLast(event => event.type === 'turn/end').data.reason.kind, 'completed')
   })
@@ -191,15 +192,17 @@ test('an OpenAI PI_AI_ERROR that quotes a Gemini stop reason is not retried as m
   assert.equal(result.events.findLast(event => event.type === 'turn/end').data.reason.kind, 'error')
 })
 
-test('a Gemini malformed stop keeps one retry budget when the policy already retries PI_AI_ERROR', async t => {
-  const retryPolicy = { mode: 'normal', maxRetries: 1, retryableCodes: ['PI_AI_ERROR'], backoff: { initialDelayMs: 1, maxDelayMs: 1, jitterRatio: 0 } }
-  const result = await boot(t, true, gemini('MALFORMED_FUNCTION_CALL', 5), { retryPolicy })
-  assert.equal(result.attempts, 2)
-  assert.equal(result.events.findLast(event => event.type === 'turn/end').data.reason.kind, 'error')
-  const recovered = await boot(t, true, gemini('MALFORMED_FUNCTION_CALL'), { retryPolicy })
-  assert.equal(recovered.attempts, 2)
-  assert.equal(recovered.events.findLast(event => event.type === 'turn/end').data.reason.kind, 'completed')
-})
+for (const [code, finishReason] of [['PI_AI_ERROR', 'MALFORMED_FUNCTION_CALL'], ['SERVER', 'MALFORMED_RESPONSE']]) {
+  test(`a Gemini malformed stop keeps one retry budget when the policy already retries ${code}`, async t => {
+    const retryPolicy = { mode: 'normal', maxRetries: 1, retryableCodes: [code], backoff: fastBackoff }
+    const result = await boot(t, true, gemini(finishReason, 5), { retryPolicy })
+    assert.equal(result.attempts, 2)
+    assert.equal(result.events.findLast(event => event.type === 'turn/end').data.reason.kind, 'error')
+    const recovered = await boot(t, true, gemini(finishReason), { retryPolicy })
+    assert.equal(recovered.attempts, 2)
+    assert.equal(recovered.events.findLast(event => event.type === 'turn/end').data.reason.kind, 'completed')
+  })
+}
 
 function handler(providerPolicy) {
   const listeners = new Map()
@@ -252,6 +255,18 @@ test('only Gemini malformed stops among PI_AI_ERROR failures consume malformed r
   assert.equal(warnings.length, 0)
   assert.deepEqual(await run({ ...p, failure: { code: 'PI_AI_ERROR', message: 'Unhandled stop reason: MALFORMED_RESPONSE' } }, next), { kind: 'retry' })
   assert.deepEqual(await run({ ...p, failure: { code: 'PI_AI_ERROR', message: 'Provider stopped with: MALFORMED_RESPONSE' } }, next), { kind: 'retry' })
+})
+
+test('only the exact Gemini malformed response stream stop uses malformed retries for SERVER', async () => {
+  const { run, warnings } = handler({ mode: 'normal', maxRetries: 1, retryableCodes: ['RATE_LIMIT'] })
+  const p = payload()
+  const message = 'Provider stopped with: MALFORMED_RESPONSE'
+  for (const failure of [{ code: 'SERVER', message, status: 503 }, { code: 'SERVER', message: `${message}.` }]) {
+    assert.equal(await run({ ...p, failure }, next), undefined)
+  }
+  assert.equal(warnings.length, 0)
+  assert.deepEqual(await run({ ...p, failure: { code: 'SERVER', message } }, next), { kind: 'retry' })
+  assert.equal(await run({ ...p, failure: { code: 'SERVER', message } }, next), undefined)
 })
 
 test('a retry decided downstream asks for one tool call only after malformed tool-call arguments', async () => {

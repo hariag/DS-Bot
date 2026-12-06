@@ -17,8 +17,7 @@ import { MemoryDialog } from './memory-panel.js'
 import { reducedMotion, useLinger } from './motion.js'
 import { OpeningCover, openingModel } from './opening.js'
 import { OverlayBoundary } from './overlay-boundary.js'
-import { TaskBoard } from './task-board.js'
-import { t } from './i18n.js'
+import { PlaneBoardEntry } from './plane-board-entry.js'
 import { settingsOwnsKeyboard } from './overlay-hooks.js'
 
 // How long a closing dialog or menu stays for its exit (see their [data-leaving] CSS).
@@ -57,9 +56,9 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
   const boardSession = useRef(current)
   useEffect(() => {
     if (!current || boardSession.current === current) return
-    if (boardSession.current && ui.personalBoard === true) actions.closePersonalBoard?.()
+    if (boardSession.current) actions.closePlaneBoard?.()
     boardSession.current = current
-  }, [current])
+  }, [actions, current])
   const open = ui.details ? { id: ui.details, view: ui.view ?? 'details', renaming: ui.renaming, tab: ui.tab, side: ui.side, task: ui.task } : null
   // A panel that no longer fits folds away: its state stays open, it just is not
   // mounted — the usual exit plays and the webview goes with it — until the room
@@ -220,20 +219,18 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
   }, [canAutoRelease, rnCurrent, actions])
   const paletteToken = ui.palette?.token
   const groupSearchToken = ui.groupSearch?.token
-  const boardScope = ui.personalBoard === true ? { kind:'personal', id:'user' } : ui.personalBoard
-  const boardRoom = boardScope?.kind === 'room' ? roster.roomsById?.[boardScope.id] : undefined
-  const boardTitle = boardRoom?.name ?? roster.byId?.[boardScope?.id]?.name ?? t('My task board')
+  const board = ui.planeBoard
   return h(Fragment, null,
     h(OverlayBoundary, { key: 'ds-bot:notifications', name: 'notifications', notify: false },
       h(NotificationWatcher, { useSessions, useSessionStatus, useRoster, useWork, useBotCompletions, useRegistry, actions })),
     opening ? h(OverlayBoundary, { name: 'opening', reset: opening.id, notify: false },
       createPortal(h(OpeningCover, { model: opening, column: layout.column, onNewSession: actions?.recoverOpening, onRetry: actions?.retryOpening }), document.body)) : null,
-    boardScope ? h(OverlayBoundary, {
-      name: 'task-board', reset: `${boardScope.kind}:${boardScope.id}`,
-      onDismiss: () => actions.closePersonalBoard?.(), actions,
-    }, h(TaskBoard, { scope:boardScope, title:boardTitle, goal:boardRoom?.goal, refreshGoal:actions.refreshTeam,
-      currentRoomGoal:actions.currentRoomGoal, resolveReview:boardRoom ? (goalId, reviewId, evidence) => actions.goalReviewResolve(boardRoom.id, goalId, reviewId, evidence) : undefined,
-      readOnly:Boolean(roster.readOnly), close:actions.closePersonalBoard })) : null,
+    board ? h(OverlayBoundary, {
+      name: 'plane-board', reset: board.roomId, onDismiss: actions.closePlaneBoard, actions,
+    }, h(PlaneBoardEntry, {
+      roomId: board.roomId, rooms: roster.rooms, readOnly: Boolean(roster.readOnly),
+      close: actions.closePlaneBoard, pick: actions.openPlaneBoard, configure: actions.configurePlaneBoard,
+    })) : null,
     pane ? h(OverlayBoundary, {
       name: 'panel', active: shown !== null, notify: shown !== null,
       reset: `${roster.byId[pane.id]?.id ?? roster.roomsById[pane.id]?.id ?? pane.id}:${pane.view}:${pane.tab ?? ''}:${pane.side ?? ''}:${pane.task?.botId ?? ''}:${pane.task?.taskId ?? ''}:${workspace?.active ?? ''}`,

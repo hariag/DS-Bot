@@ -21,7 +21,7 @@ const missingExecutors = ['@deepseek-ai/dsh-tool-executor-native', '@deepseek-ai
 })
 const skip = missingExecutors.length > 0 && `code-mode requires DSH >= 0.2.2-rc.1; host lacks ${missingExecutors.join(', ')}`
 const test = (name, fn) => nodeTest(name, { skip }, fn)
-const { mountAgentLoopTestDependencies, provideWorkingDirectoryFixture } = skip ? {} : await import('@deepseek-ai/dsh-agent-loop-testkit')
+const { createLiveSession, mountAgentLoopTestDependencies, provideWorkingDirectoryFixture } = skip ? {} : await import('@deepseek-ai/dsh-agent-loop-testkit')
 const [{ PtcRuntime }, { NativeToolExecutor }, { renderToolsSdk }, { CodeModeExecutor, Config, capResultText, renderCompactSdk }, codeMode] = skip
   ? [{}, {}, {}, {}, {}]
   : await Promise.all([
@@ -715,7 +715,7 @@ test('real @deepseek-ai/dsh-ptc-runtime-node executes programs and honors privac
     execute: async args => `content:${args.file_path}`,
   }))
   const executor = new CodeModeExecutor(ctx, { mode: 'hybrid' })
-  const session = ctx.sessions.create('a', { meta: { cwd: teamDir } })
+  const session = await createLiveSession(ctx, { id: 'a', meta: { cwd: teamDir } })
   const agent = { id: 'a', ctx, session }
   // 1. Real NodePtcRuntime runs TypeScript program and calls nested tool cleanly.
   const ok = await executor.execute({

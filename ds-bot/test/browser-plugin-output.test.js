@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import { createToolResultMessage, ToolCallId } from '@deepseek-ai/dsh-llm'
-import { Session } from '@deepseek-ai/dsh-session'
+import { createSessionFixture } from './session-fixture.js'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import * as nativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
@@ -136,7 +136,7 @@ test('a stored browser screenshot is repaired before the next step and survives 
   const ctx = new Context()
   await mountTools(ctx)
   t.after(async () => ctx.fiber.dispose())
-  const session = Session.create('old-browser-chat')
+  const session = createSessionFixture('old-browser-chat')
   const call = session.append('tool/call', { turn: 1, step: 1, callId: 'shot', name: 'browser_screenshot', arguments: '{}' })
   session.append('tool/result', {
     turn: 1, step: 1,
@@ -159,7 +159,7 @@ test('a stored browser screenshot is repaired before the next step and survives 
   const step = () => ctx.waterfall('agent/pre-step', { agent: { id: 'bot-1', session } }, async () => 'next')
   await step()
   assert.ok(flushed, 'the repair is durable before the model sees it')
-  const restored = Session.create('old-browser-chat', flushed)
+  const restored = createSessionFixture('old-browser-chat', flushed)
   assert.deepEqual(restored.deriveMessages()[0].content, [
     { type: 'text', text: 'Old screenshot' }, { type: 'image', attachment: ref, offloaded: true },
   ])

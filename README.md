@@ -37,8 +37,8 @@ First install DSH and configure at least one model in it. DS Bot uses the models
 - **DSH Web** (needs Node.js `24.22.3` or later in the 24.x series, or `26.13.1` or later, and pnpm):
 
 ```sh
-npx @deepseek-ai/dsh@0.2.3-alpha.3 plugin --profile web add ds-bot
-npx @deepseek-ai/dsh@0.2.3-alpha.3 web
+npx @deepseek-ai/dsh@0.2.3-alpha.4 plugin --profile web add ds-bot
+npx @deepseek-ai/dsh@0.2.3-alpha.4 web
 ```
 
 **Docker (NAS, Linux server)**
@@ -104,7 +104,7 @@ Since v0.4.3, `@Name` in a Bot's group reply is display-only. Bots use `delegate
 
 Select a group in **Settings → Team → Group chats** to set or remove its avatar. Without a photo, the group shows its members’ avatars.
 
-When you mention several members in one message, they run in parallel and report progress. Members share a group memory, working folder, task board (`group_task`), and to-do list (`group_todo`). For larger projects, a group can run a **Goal** (`/goal`): the admin aligns with you on completion criteria, splits the work into stages, and verifies evidence before moving on.
+When you mention several members in one message, they run in parallel and report progress. Members share a group memory, working folder, group tasks (`group_task`), and to-do list (`group_todo`). Link a Plane project in the group settings, then open **Plane board** from the group header to manage its work items, cycles, and releases. For larger projects, a group can run a **Goal** (`/goal`). The admin agrees on completion criteria with you, splits the work into stages, and verifies evidence before moving on.
 
 ![Group chat: the admin, Chief, hands the work to Writer and Coder](docs/images/group.png)
 

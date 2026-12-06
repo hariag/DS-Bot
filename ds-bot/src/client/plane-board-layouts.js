@@ -1,6 +1,7 @@
-import { createElement as planeElement, useEffect, useId, useRef, useState } from 'react'
+import { createElement as planeElement, useId, useRef, useState } from 'react'
 import { dateLocale, t } from './i18n.js'
-import { EmptyState } from './ui/controls.js'
+import { ChevronLeftIcon, ChevronRightIcon } from './icons.js'
+import { Choice, EmptyState } from './ui/controls.js'
 
 const DAY_MS = 86_400_000
 const PRIORITIES = { urgent: 'Urgent', high: 'High', medium: 'Medium', low: 'Low', none: 'None' }
@@ -60,14 +61,17 @@ function itemMetadata(item, byId, includeStatus = true) {
 }
 
 function WorkList({ items, byId, onOpen }) {
-  const titlePrefix = useId()
   return planeElement('ul', { className: 'bt-plane-work-list', 'aria-label': t('Work items') },
-    items.map((item, index) => {
-      const titleId = `${titlePrefix}-${index}`
-      return planeElement('li', { key: item.id, className: 'bt-plane-work-list-item' },
-        planeElement('div', null, planeElement('strong', { id: titleId }, titleOf(item)), planeElement('small', null, itemMetadata(item, byId))),
-        planeElement('button', { type: 'button', className: 'bt-soft bt-soft-sm', 'aria-describedby': titleId, onClick: () => onOpen(item) }, t('Details')))
-    }))
+    items.map(item => planeElement(WorkListRow, { key: item.id, item, byId, onOpen })))
+}
+
+function WorkListRow({ item, byId, onOpen }) {
+  const titleId = useId()
+  return planeElement('li', { className: 'bt-plane-work-list-item' },
+    planeElement('div', { className: 'bt-plane-work-list-copy' },
+      planeElement('strong', { id: titleId }, titleOf(item)),
+      planeElement('small', null, itemMetadata(item, byId))),
+    planeElement('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-plane-work-action', 'aria-describedby': titleId, onClick: () => onOpen(item) }, t('Details')))
 }
 
 function WorkBoard({ items, states, byId, onOpen }) {
@@ -79,7 +83,9 @@ function WorkBoard({ items, states, byId, onOpen }) {
   }
   return planeElement('section', { className: 'bt-plane-work-kanban', 'aria-label': t('Board'), tabIndex: 0 },
     [...columns].map(([id, column]) => planeElement('section', { key: id, className: 'bt-plane-work-column', 'aria-label': column.label },
-      planeElement('h4', null, column.label, planeElement('span', { className: 'bt-plane-work-count' }, column.items.length)),
+      planeElement('h4', { className: 'bt-plane-work-heading' },
+        planeElement('span', null, column.label),
+        planeElement('span', { className: 'bt-plane-work-count' }, column.items.length)),
       column.items.length === 0 ? planeElement('p', { className: 'bt-plane-work-muted' }, t('No work items.')) :
         column.items.map(item => planeElement('button', { key: item.id, type: 'button', className: 'bt-plane-work-card', onClick: () => onOpen(item) },
           planeElement('strong', null, titleOf(item)),
@@ -91,37 +97,43 @@ function WorkTable({ items, byId, onOpen }) {
     const day = dayOfIso(value)
     return day === null ? '—' : planeElement('time', { dateTime: value }, fullDate(day))
   }
-  return planeElement('div', { className: 'bt-plane-work-scroll', role: 'region', 'aria-label': t('Table'), tabIndex: 0 },
-    planeElement('table', { className: 'bt-plane-work-table', 'aria-label': t('Work items') },
-      planeElement('thead', null, planeElement('tr', null, ['Title', 'Status', 'Priority', 'Start', 'Due'].map(label =>
-        planeElement('th', { key: label, scope: 'col' }, t(label))))),
-      planeElement('tbody', null, items.map(item => planeElement('tr', { key: item.id },
-        planeElement('td', null, planeElement(ItemTitle, { item, onOpen }), item.identifier ? planeElement('small', null, item.identifier) : null),
-        planeElement('td', null, statusOf(item, byId)),
-        planeElement('td', null, t(PRIORITIES[priorityOf(item)])),
-        planeElement('td', null, tableDate(item.startDate)),
-        planeElement('td', null, tableDate(item.targetDate)))))))
+  return planeElement('div', { className: 'bt-plane-work-scroll bt-plane-work-table-scroll', role: 'region', 'aria-label': t('Table'), tabIndex: 0 },
+    planeElement('div', { className: 'bt-plane-work-table-surface' },
+      planeElement('table', { className: 'bt-plane-work-table', 'aria-label': t('Work items') },
+        planeElement('thead', null, planeElement('tr', null, ['Title', 'Status', 'Priority', 'Start', 'Due'].map(label =>
+          planeElement('th', { key: label, scope: 'col' }, t(label))))),
+        planeElement('tbody', null, items.map(item => planeElement('tr', { key: item.id },
+          planeElement('td', null, planeElement(ItemTitle, { item, onOpen }), item.identifier ? planeElement('small', null, item.identifier) : null),
+          planeElement('td', null, statusOf(item, byId)),
+          planeElement('td', null, t(PRIORITIES[priorityOf(item)])),
+          planeElement('td', null, tableDate(item.startDate)),
+          planeElement('td', null, tableDate(item.targetDate))))))))
 }
 
 function Unscheduled({ items, onOpen }) {
   return items.length === 0 ? null : planeElement('section', { className: 'bt-plane-work-unscheduled', 'aria-label': t('Unscheduled') },
-    planeElement('h4', null, t('Unscheduled'), planeElement('span', { className: 'bt-plane-work-count' }, items.length)),
-    planeElement('div', null, items.map(item => planeElement(ItemTitle, { key: item.id, item, onOpen }))))
+    planeElement('h4', { className: 'bt-plane-work-heading' },
+      planeElement('span', null, t('Unscheduled')),
+      planeElement('span', { className: 'bt-plane-work-count' }, items.length)),
+    planeElement('ul', { className: 'bt-plane-work-unscheduled-items' },
+      items.map(item => planeElement('li', { key: item.id }, planeElement(ItemTitle, { item, onOpen })))))
 }
 
 function DateNavigation({ previous, next, back, forward, today }) {
+  const className = 'bt-soft bt-soft-sm bt-plane-work-action'
   return planeElement('div', { className: 'bt-plane-work-actions' },
-    planeElement('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: back, 'aria-label': t(previous) }, '‹'),
-    planeElement('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: today }, t('Today')),
-    planeElement('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: forward, 'aria-label': t(next) }, '›'))
+    planeElement('button', { type: 'button', className, onClick: back }, planeElement(ChevronLeftIcon), t(previous)),
+    planeElement('button', { type: 'button', className, onClick: today }, t('Today')),
+    planeElement('button', { type: 'button', className, onClick: forward }, t(next), planeElement(ChevronRightIcon)))
 }
 
 function ScheduleButton({ item, start, end, onOpen, style, className }) {
   const dates = dateRange(start, end)
   return planeElement('button', {
     type: 'button', className: `bt-plane-work-event ${className}`, 'data-priority': priorityOf(item), style,
-    title: dates, 'aria-label': `${t('Open {title}', { title: titleOf(item) })} · ${dates}`, onClick: () => onOpen(item),
-  }, titleOf(item))
+    'aria-label': `${t('Open {title}', { title: titleOf(item) })} · ${dates}`, onClick: () => onOpen(item),
+  }, planeElement('span', { className: 'bt-plane-work-event-label' },
+    planeElement('span', { className: 'bt-plane-work-event-copy' }, titleOf(item))))
 }
 
 function CalendarWeek({ week, month, today, scheduled, onOpen }) {
@@ -137,15 +149,15 @@ function CalendarWeek({ week, month, today, scheduled, onOpen }) {
     return planeElement(ScheduleButton, {
       key: item.id, item, start, end, onOpen,
       className: `bt-plane-work-calendar-event${first > start ? ' is-cut-start' : ''}${last < end ? ' is-cut-end' : ''}`,
-      style: { gridColumn: `${first - week + 1} / span ${last - first + 1}`, gridRow: lane + 1 },
+      style: { '--bt-plane-day-column': first - week + 1, '--bt-plane-day-span': last - first + 1, '--bt-plane-event-lane': lane + 1 },
     })
   })
-  return planeElement('div', { className: 'bt-plane-work-week', style: { minHeight: Math.max(66, 34 + 22 * ends.length) } },
+  return planeElement('div', { className: 'bt-plane-work-week' },
     planeElement('div', { className: 'bt-plane-work-days' }, Array.from({ length: 7 }, (_, i) => {
       const day = week + i
       const iso = isoOfDay(day)
       return planeElement('div', { key: iso, className: `bt-plane-work-day${monthStart(day) !== month ? ' is-outside' : ''}` },
-        planeElement('time', { dateTime: iso, 'aria-current': day === today ? 'date' : undefined, title: fullDate(day) }, iso.slice(-2).replace(/^0/, '')))
+        planeElement('time', { dateTime: iso, 'aria-label': fullDate(day), 'aria-current': day === today ? 'date' : undefined }, dateLabel(day, { day: 'numeric' })))
     })),
     planeElement('div', { className: 'bt-plane-work-calendar-events' }, events))
 }
@@ -160,41 +172,45 @@ function WorkCalendar({ items, onOpen }) {
   return planeElement('section', { className: 'bt-plane-work-calendar', 'aria-label': t('Calendar') },
     planeElement('div', { className: 'bt-plane-work-toolbar' },
       planeElement('div', { className: 'bt-plane-work-period' },
-        planeElement('strong', { 'aria-live': 'polite' }, monthLabel(month)),
+        planeElement('strong', { className: 'bt-plane-work-period-title', 'aria-live': 'polite' }, monthLabel(month)),
         planeElement('small', null, t('{count} scheduled', { count: scheduledCount }))),
       planeElement(DateNavigation, {
         previous: 'Previous month', next: 'Next month', back: () => setMonth(current => monthStart(current, -1)),
         forward: () => setMonth(current => monthStart(current, 1)), today: () => setMonth(monthStart(today)),
       })),
-    planeElement('div', { className: 'bt-plane-work-scroll', role: 'group', 'aria-label': t('Calendar'), tabIndex: 0 },
-      planeElement('div', { className: 'bt-plane-work-calendar-grid' },
-        planeElement('div', { className: 'bt-plane-work-weekdays' }, Array.from({ length: 7 }, (_, i) =>
-          planeElement('span', { key: i }, dateLabel(firstWeek + i, { weekday: 'short' })))),
-        Array.from({ length: 6 }, (_, i) =>
-          planeElement(CalendarWeek, { key: i, week: firstWeek + i * 7, month, today, scheduled, onOpen })))),
+    planeElement('div', { className: 'bt-plane-work-calendar-grid' },
+      planeElement('div', { className: 'bt-plane-work-weekdays' }, Array.from({ length: 7 }, (_, i) => {
+        const day = firstWeek + i
+        return planeElement('span', { key: day, className: 'bt-plane-work-weekday' }, dateLabel(day, { weekday: 'short' }))
+      })),
+      Array.from({ length: 6 }, (_, i) => {
+        const week = firstWeek + i * 7
+        return planeElement(CalendarWeek, { key: week, week, month, today, scheduled, onOpen })
+      })),
     scheduledCount === 0 ? planeElement(EmptyState, null, t('No scheduled work items.')) : null,
     planeElement(Unscheduled, { items: unscheduled, onOpen }))
 }
 
 const SCALES = {
-  day: { label: 'Day', pages: 14, step: 1, width: 34 },
-  week: { label: 'Week', pages: 8, step: 7, width: 12 },
-  month: { label: 'Month', pages: 4, width: 5 },
+  day: { label: 'Day', pages: 14, step: 1 },
+  week: { label: 'Week', pages: 8, step: 7 },
+  month: { label: 'Month', pages: 4 },
 }
+const SCALE_OPTIONS = Object.entries(SCALES).map(([value, { label }]) => [value, label])
 
 function timelineWindow(anchor, zoom) {
   const scale = SCALES[zoom]
   if (zoom === 'month') {
     const start = monthStart(anchor)
     return {
-      start, end: monthStart(start, scale.pages), back: monthStart(start, -scale.pages), width: scale.width,
+      start, end: monthStart(start, scale.pages), back: monthStart(start, -scale.pages),
       ticks: Array.from({ length: scale.pages }, (_, i) => monthStart(start, i)),
     }
   }
   const start = zoom === 'week' ? weekStart(anchor) : anchor
   const length = scale.pages * scale.step
   return {
-    start, end: start + length, back: start - length, width: scale.width,
+    start, end: start + length, back: start - length,
     ticks: Array.from({ length: scale.pages }, (_, i) => start + i * scale.step),
   }
 }
@@ -205,43 +221,42 @@ function WorkTimeline({ items, onOpen }) {
   const [anchor, setAnchor] = useState(() => scheduled[0]?.start ?? today)
   const [zoom, setZoom] = useState('week')
   const scroll = useRef(null)
-  const { start, end, back, ticks, width } = timelineWindow(anchor, zoom)
+  const { start, end, back, ticks } = timelineWindow(anchor, zoom)
   const visible = scheduled.filter(row => row.start < end && row.end >= start)
-  const size = (end - start) * width
-  const trackStyle = { backgroundSize: `${width}px 100%` }
-  const leftOf = day => (day - start) * width
-  useEffect(() => { if (scroll.current) scroll.current.scrollLeft = 0 }, [start, zoom])
+  const moveTo = day => {
+    if (scroll.current) scroll.current.scrollLeft = 0
+    setAnchor(day)
+  }
   return planeElement('section', { className: 'bt-plane-work-timeline', 'aria-label': t('Timeline') },
     planeElement('div', { className: 'bt-plane-work-toolbar' },
-      planeElement('strong', { 'aria-live': 'polite' }, dateRange(start, end - 1)),
+      planeElement('strong', { className: 'bt-plane-work-period-title', 'aria-live': 'polite' }, dateRange(start, end - 1)),
       planeElement('div', { className: 'bt-plane-work-actions' },
-        planeElement('div', { className: 'bt-plane-work-actions', role: 'group', 'aria-label': t('Timeline scale') },
-          Object.entries(SCALES).map(([id, scale]) => planeElement('button', {
-            key: id, type: 'button', className: 'bt-soft bt-soft-sm bt-plane-work-scale', 'aria-pressed': zoom === id,
-            onClick: () => { setAnchor(start); setZoom(id) },
-          }, t(scale.label)))),
+        planeElement(Choice, { className: 'bt-plane-work-scale', label: t('Timeline scale'), value: zoom, options: SCALE_OPTIONS,
+          pick: value => { moveTo(anchor); setZoom(value) },
+        }),
         planeElement(DateNavigation, {
-          previous: 'Previous period', next: 'Next period', back: () => setAnchor(back),
-          forward: () => setAnchor(end), today: () => { if (scroll.current) scroll.current.scrollLeft = 0; setAnchor(today) },
+          previous: 'Previous period', next: 'Next period', back: () => moveTo(back),
+          forward: () => moveTo(end), today: () => moveTo(today),
         }))),
     visible.length === 0 ? planeElement(EmptyState, null, t('No scheduled work items.')) :
-      planeElement('div', { ref: scroll, className: 'bt-plane-work-scroll', role: 'group', 'aria-label': t('Timeline'), tabIndex: 0 },
-        planeElement('div', { className: 'bt-plane-work-timeline-chart', style: { gridTemplateColumns: `190px ${size}px` } },
+      planeElement('div', { ref: scroll, className: 'bt-plane-work-scroll', role: 'region', 'aria-label': t('Timeline'), tabIndex: 0 },
+        planeElement('div', { className: 'bt-plane-work-timeline-chart', 'data-scale': zoom, style: { '--bt-plane-track-days': end - start } },
           planeElement('div', { className: 'bt-plane-work-axis-title' }, t('Work item')),
           planeElement('div', { className: 'bt-plane-work-axis' },
-            ticks.map((day, i) => planeElement('span', {
-              key: day, style: { left: leftOf(day), width: leftOf(ticks[i + 1] ?? end) - leftOf(day) }, title: fullDate(day),
+            ticks.map((day, i) => planeElement('time', {
+              key: day, className: 'bt-plane-work-axis-tick', dateTime: isoOfDay(day), 'aria-label': fullDate(day),
+              style: { '--bt-plane-tick-start': day - start, '--bt-plane-tick-days': (ticks[i + 1] ?? end) - day },
             }, zoom === 'day' ? dateLabel(day, { day: 'numeric' }) : zoom === 'week' ? dateLabel(day, { month: 'short', day: 'numeric' }) : monthLabel(day)))),
           visible.map(row => {
             const first = Math.max(start, row.start)
             const last = Math.min(end - 1, row.end)
             return planeElement('div', { key: row.item.id, className: 'bt-plane-work-timeline-row' },
               planeElement('div', { className: 'bt-plane-work-timeline-title' }, planeElement(ItemTitle, { item: row.item, onOpen }), planeElement('small', null, dateRange(row.start, row.end))),
-              planeElement('div', { className: 'bt-plane-work-track', style: trackStyle },
-                today >= start && today < end ? planeElement('span', { className: 'bt-plane-work-today-line', style: { left: leftOf(today) + width / 2 }, 'aria-hidden': true }) : null,
+              planeElement('div', { className: 'bt-plane-work-track' },
+                today >= start && today < end ? planeElement('span', { className: 'bt-plane-work-today-line', style: { '--bt-plane-today-day': today - start + .5 }, 'aria-hidden': true }) : null,
                 planeElement(ScheduleButton, {
                   ...row, onOpen, className: 'bt-plane-work-timeline-event',
-                  style: { left: leftOf(first), width: Math.max(12, leftOf(last + 1) - leftOf(first) - 1) },
+                  style: { '--bt-plane-event-start': first - start, '--bt-plane-event-days': last - first + 1 },
                 })))
           }))),
     planeElement(Unscheduled, { items: unscheduled, onOpen }))

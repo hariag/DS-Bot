@@ -1,8 +1,8 @@
-import { createElement as h, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { createElement as h, Fragment, useCallback, useEffect, useId, useRef, useState } from 'react'
 import { call } from './api.js'
 import { noteClientError } from './diagnostics.js'
 import { hostText, t } from './i18n.js'
-import { RefreshIcon } from './icons.js'
+import { GlobeIcon, RefreshIcon, SpinnerIcon } from './icons.js'
 import { PlaneWorkItems } from './plane-board-layouts.js'
 import { subscribePlaneProjects } from './plane-session.js'
 import { Choice, EmptyState, SearchInput, SelectMenu, SettingRow, SettingSection, StatusAlert } from './ui/controls.js'
@@ -16,6 +16,7 @@ const RELEASE_STATES = [['backlog', 'Backlog'], ['planned', 'Planned'], ['in-pro
 const VIEWS = [['tasks', 'Work items'], ['cycles', 'Cycles'], ['releases', 'Releases']]
 const LAYOUTS = [['list', 'List'], ['board', 'Board'], ['calendar', 'Calendar'], ['table', 'Table'], ['timeline', 'Timeline']]
 const NEW_LABELS = { tasks: 'New work item', cycles: 'New cycle', releases: 'New release' }
+const EDITORS = { tasks: TaskEditor, cycles: CycleEditor, releases: ReleaseEditor }
 const option = (value, label) => ({ value, label })
 const choices = pairs => pairs.map(([key, label]) => option(key, t(label)))
 const releaseLabel = status => t(RELEASE_STATES.find(([key]) => key === status)?.[1] ?? 'Unknown')
@@ -50,9 +51,9 @@ export function usePlaneBoardSource(scope, request = call) {
     setGeneration(value => value + 1)
   }, [])
   const retry = useCallback(() => {
-    setSnapshot(previous => previous?.roomId === roomId && previous.planeFrame ? { roomId, planeFrame: true } : null)
+    setSnapshot(null)
     refresh()
-  }, [refresh, roomId])
+  }, [refresh])
   useEffect(() => roomId === undefined ? undefined : subscribePlaneProjects(refresh), [roomId, refresh])
   useEffect(() => {
     if (roomId === undefined) return undefined
@@ -63,13 +64,10 @@ export function usePlaneBoardSource(scope, request = call) {
       if (!current || controller.signal.aborted) return
       if (result?.kind !== 'local' && result?.kind !== 'plane') throw new Error(t('Invalid board response'))
       if (result.kind === 'plane' && typeof result.project?.id !== 'string') throw new Error(t('Invalid board response'))
-      setSnapshot({ roomId, source: result, planeFrame: result.kind === 'plane' })
+      setSnapshot({ roomId, source: result })
     }).catch(error => {
       if (current && (!controller.signal.aborted || error?.code === 'board/read-timeout')) {
-        setSnapshot(previous => ({
-          roomId, error: hostText(error?.message) || t('Unable to load board'),
-          planeFrame: previous?.roomId === roomId && previous.planeFrame,
-        }))
+        setSnapshot({ roomId, error: hostText(error?.message) || t('Unable to load board') })
       }
     })
     return () => { current = false; controller.abort() }
@@ -87,16 +85,22 @@ function planeLink(href) {
 
 function PlaneLink({ href }) {
   const url = planeLink(href)
-  return url ? h('a', { className: 'bt-soft bt-soft-sm', href: url, target: '_blank', rel: 'noopener noreferrer' }, t('Open in Plane')) : null
+  return url ? h('a', { className: 'bt-plane-board-link', href: url, target: '_blank', rel: 'noopener noreferrer' },
+    h(GlobeIcon), t('Open in Plane')) : null
 }
 
-function TextField({ label, value, onChange, disabled, multiline = false, required = false, type = 'text', min }) {
-  return h(SettingRow, { label, asLabel: true, stack: true, className: 'bt-plane-board-field' }, h(multiline ? 'textarea' : 'input', {
-    className: multiline ? 'bt-input bt-plane-board-area' : 'bt-input',
-    ...(!multiline ? { type, min } : {}),
-    value, disabled, required,
-    onChange: event => onChange(event.target.value),
-  }))
+function TextField({ label, value, onChange, disabled, multiline = false, required = false, type = 'text', min, error }) {
+  const id = useId()
+  return h(Fragment, null,
+    h(SettingRow, { label, asLabel: true, stack: true, className: 'bt-plane-board-field' }, h(multiline ? 'textarea' : 'input', {
+      className: multiline ? 'bt-input bt-plane-board-input bt-plane-board-area' : 'bt-input bt-plane-board-input',
+      ...(!multiline ? { type, min } : {}),
+      value, disabled, required,
+      'aria-invalid': error ? true : undefined,
+      'aria-describedby': error ? id : undefined,
+      onChange: event => onChange(event.target.value),
+    })),
+    error ? h('div', { id, className: 'bt-plane-board-field-error' }, h(StatusAlert, { error })) : null)
 }
 
 function TaskEditor({ item, states, tasks, busy, canWrite, save }) {
@@ -126,14 +130,16 @@ function TaskEditor({ item, states, tasks, busy, canWrite, save }) {
     else void save({ type: 'task-create', ...fields })
   }
   return h('form', { onSubmit: submit },
-    h(SettingSection, { title: initial ? t('Work item') : t('New work item'), action: initial ? h(PlaneLink, { href: initial.url }) : null },
+    h(SettingSection, { title: initial ? t('Work item') : t('New work item') },
       h(TextField, { label: t('Title'), value: title, onChange: setTitle, disabled, required: true }),
       h(TextField, { label: t('Description'), value: description, onChange: setDescription, disabled, multiline: true }),
-      h(SettingRow, { label: t('Status') }, h(SelectMenu, { 'aria-label': t('Status'), value: stateId, disabled, onChange: setState,
+      h(SettingRow, { label: t('Status') }, h(SelectMenu, { 'aria-label': t('Status'), value: stateId, disabled, onChange: setState, menuClassName: 'bt-plane-board-menu',
         options: [...(!stateId ? [option('', t('Default'))] : []), ...states.map(state => option(state.id, state.name))] })),
-      h(SettingRow, { label: t('Priority') }, h(SelectMenu, { 'aria-label': t('Priority'), value: priority, disabled, onChange: setPriority, options: choices(PRIORITIES) })),
+      h(SettingRow, { label: t('Priority') }, h(SelectMenu, { 'aria-label': t('Priority'), value: priority, disabled, onChange: setPriority,
+        options: choices(PRIORITIES), menuClassName: 'bt-plane-board-menu' })),
       h(TextField, { label: t('Start date'), type: 'date', value: startDate, onChange: setStartDate, disabled }),
-      h(TextField, { label: t('Target date'), type: 'date', value: targetDate, onChange: setTargetDate, disabled, min: startDate || undefined })),
+      h(TextField, { label: t('Target date'), type: 'date', value: targetDate, onChange: setTargetDate, disabled, min: startDate || undefined,
+        error: dateInvalid ? t('End date must be on or after the start date.') : undefined })),
     h(SettingSection, { title: t('Dependencies') },
       h(WorkItemChecks, { tasks: tasks.filter(task => task.id !== initial?.id && (canWrite || dependencies.includes(task.id))), selected: dependencies, setSelected: setDependencies, disabled }),
       canWrite ? h(SettingRow, { label: null }, h('button', { type: 'submit', className: 'bt-send bt-soft-sm', disabled: disabled || dateInvalid || title.trim() === '' }, t('Save'))) : null))
@@ -142,7 +148,7 @@ function TaskEditor({ item, states, tasks, busy, canWrite, save }) {
 function WorkItemChecks({ tasks, selected, setSelected, disabled }) {
   return tasks.map(task => h(SettingRow, { key: task.id, label: task.title, hint: task.identifier, asLabel: true },
     h('input', {
-      type: 'checkbox', disabled, checked: selected.includes(task.id),
+      type: 'checkbox', className: 'bt-plane-board-check', disabled, checked: selected.includes(task.id),
       onChange: event => setSelected(event.target.checked ? [...selected, task.id] : selected.filter(id => id !== task.id)),
     })))
 }
@@ -164,10 +170,11 @@ function ReleaseEditor({ item, tasks, busy, canWrite, save }) {
   const add = selected.filter(id => !existing.includes(id))
   const remove = existing.filter(id => !selected.includes(id))
   return h('form', { onSubmit: submit },
-    h(SettingSection, { title: initial ? t('Release') : t('New release'), action: initial ? h(PlaneLink, { href: initial.url }) : null },
+    h(SettingSection, { title: initial ? t('Release') : t('New release') },
       h(TextField, { label: t('Name'), value: name, onChange: setName, disabled, required: true }),
       h(TextField, { label: t('Description'), value: description, onChange: setDescription, disabled, multiline: true }),
-      initial ? h(SettingRow, { label: t('Status') }, h(SelectMenu, { 'aria-label': t('Status'), value: status, disabled, onChange: setStatus, options: choices(RELEASE_STATES) })) : null,
+      initial ? h(SettingRow, { label: t('Status') }, h(SelectMenu, { 'aria-label': t('Status'), value: status, disabled, onChange: setStatus,
+        options: choices(RELEASE_STATES), menuClassName: 'bt-plane-board-menu' })) : null,
       canWrite && initial ? h(SettingRow, { label: null }, h('button', { type: 'submit', className: 'bt-send bt-soft-sm', disabled: disabled || name.trim() === '' }, t('Save'))) : null),
     h(SettingSection, { title: t('Work items') },
       h(WorkItemChecks, { tasks, selected, setSelected, disabled }),
@@ -202,12 +209,13 @@ function CycleEditor({ item, tasks, busy, canWrite, save }) {
   }
   return h('div', null,
     h('form', { onSubmit: submit },
-      h(SettingSection, { title: item ? t('Cycle') : t('New cycle'), action: item ? h(PlaneLink, { href: item.url }) : null },
+      h(SettingSection, { title: item ? t('Cycle') : t('New cycle') },
         h(TextField, { label: t('Name'), value: name, onChange: setName, disabled, required: true }),
         h(TextField, { label: t('Description'), value: description, onChange: setDescription, disabled, multiline: true }),
         h(TextField, { label: t('Start date'), type: 'date', value: startDate, onChange: setStartDate, disabled }),
-        h(TextField, { label: t('End date'), type: 'date', value: endDate, onChange: setEndDate, disabled, min: startDate || undefined }),
-        canWrite ? h(SettingRow, { label: t('Set both dates or leave both empty.') }, h('button', {
+        h(TextField, { label: t('End date'), type: 'date', value: endDate, onChange: setEndDate, disabled, min: startDate || undefined,
+          error: !paired ? t('Set both dates or leave both empty.') : dateInvalid ? t('End date must be on or after the start date.') : undefined }),
+        canWrite ? h(SettingRow, { label: null }, h('button', {
           type: 'submit', className: 'bt-send bt-soft-sm', disabled: disabled || dateInvalid || name.trim() === '',
         }, t(item ? 'Save' : 'Create cycle'))) : null)),
     item ? h(SettingSection, { title: t('Work items') },
@@ -229,36 +237,42 @@ function BoardRows({ rows, view, open }) {
       ? [dates || t('Unscheduled'), progress]
       : [releaseLabel(item.status), Array.isArray(item.taskIds) ? t('{count} work items', { count: item.taskIds.length }) : '']
     return h(SettingRow, { key: item.id, label: item.name, hint: hint.filter(Boolean).join(' · ') },
-      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => open(item) }, t('Details')))
+      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', 'aria-label': `${t('Details')} · ${item.name}`, onClick: () => open(item) }, t('Details')))
   })
 }
 
-function BoardLoadState({ error, retry }) {
-  return h('div', { className: 'bt-plane-board-load' },
-    error ? h(StatusAlert, { error }) : h('div', { className: 'bt-plane-board-loading', role: 'status' },
-      h(RefreshIcon), t('Loading…')),
-    error && retry ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: retry }, t('Retry')) : null)
+function BoardLoadState({ error, retry, list = false }) {
+  if (error) return h('div', { className: 'bt-plane-board-load' },
+    h(StatusAlert, { error }),
+    retry ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: retry }, t('Retry')) : null)
+  return h('div', { className: list ? 'bt-plane-board-skeleton' : 'bt-plane-board-load', role: 'status' },
+    h('span', { className: 'bt-sr' }, t('Loading…')),
+    list ? h('div', { className: 'bt-plane-board-skeleton-rows', 'aria-hidden': true }, h('span'), h('span'), h('span'), h('span'))
+      : h('span', { className: 'bt-plane-board-loading', 'aria-hidden': true }, h(SpinnerIcon)))
 }
 
 function BoardRefresh({ pending, run }) {
   return h('button', {
     type: 'button', className: 'bt-soft bt-soft-sm bt-plane-board-refresh',
-    title: t(pending ? 'Refreshing…' : 'Refresh'), 'aria-disabled': pending || undefined, 'aria-busy': pending || undefined,
+    'aria-disabled': pending || undefined, 'aria-busy': pending || undefined,
     onClick: () => { if (!pending) void run() },
   }, h(RefreshIcon), t('Refresh'))
 }
 
-export function PlaneBoardStatus({ title, close, error, retry, planeFrame = false }) {
+export function PlaneBoardFrame({ title, close, compact = false, children }) {
   return h(Dialog, {
-    title, label: title, ariaModal: false, autoFocus: false,
-    className: planeFrame ? 'bt-plane-board-dialog' : '', closeOnBackdrop: false,
-    maskClassName: 'bt-plane-board-status-mask', onClose: close,
-  },
-    h('div', { className: 'bt-plane-board-content bt-plane-board-initial' },
-      h(BoardLoadState, { error, retry })))
+    title, label: title, portal: true, focusTrap: true, onClose: close,
+    className: compact ? 'bt-plane-board-dialog bt-plane-board-picker' : 'bt-plane-board-dialog', maskClassName: 'bt-plane-board-mask',
+  }, children)
 }
 
-export function PlaneBoard({ scope, project, close, request = call, initialCardId, readOnly, sourceChanged }) {
+export function PlaneBoardStatus({ error, retry, notice, onConfigure, configureLabel }) {
+  return h('div', { className: 'bt-plane-board-content bt-plane-board-initial' },
+    notice && !error ? h(EmptyState, null, notice) : h(BoardLoadState, { error, retry }),
+    onConfigure ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: onConfigure }, configureLabel) : null)
+}
+
+export function PlaneBoard({ scope, project, request = call, initialCardId, readOnly, sourceChanged }) {
   const [data, setData] = useState(null)
   const [view, setView] = useState('tasks')
   const [layout, setLayout] = useState('list')
@@ -270,6 +284,10 @@ export function PlaneBoard({ scope, project, close, request = call, initialCardI
   const [busy, setBusy] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
   const content = useRef(null)
+  const listing = useRef(null)
+  const backButton = useRef(null)
+  const previousList = useRef(null)
+  const wasDetailOpen = useRef(false)
   const reading = useRef(null)
   const readingDetail = useRef(null)
   const readingCycles = useRef(null)
@@ -278,12 +296,30 @@ export function PlaneBoard({ scope, project, close, request = call, initialCardI
   const active = useRef(false)
   const firstCard = useRef(initialCardId)
   const roomId = scope.id
-  useLayoutEffect(() => { if (content.current) content.current.scrollTop = 0 }, [view, layout])
+  const detailOpen = selected !== null
+  useEffect(() => {
+    if (detailOpen) {
+      if (content.current) content.current.scrollTop = 0
+      backButton.current?.focus({ preventScroll: true })
+    } else if (wasDetailOpen.current) {
+      const saved = previousList.current
+      if (saved && content.current) content.current.scrollTop = saved.scrollTop
+      const trigger = saved?.trigger?.isConnected ? saved.trigger : listing.current
+      trigger?.focus({ preventScroll: true })
+      previousList.current = null
+    }
+    wasDetailOpen.current = detailOpen
+  }, [detailOpen])
+
+  const rememberList = () => {
+    const focused = globalThis.document?.activeElement
+    previousList.current = { trigger: listing.current?.contains(focused) ? focused : null, scrollTop: content.current?.scrollTop ?? 0 }
+  }
   const openRecord = useCallback(async (type, id) => {
     readingDetail.current?.abort()
     const controller = new AbortController()
     readingDetail.current = controller
-    setSelected({ type, loading: true })
+    setSelected({ type, id, loading: true })
     setError('')
     try {
       const item = await readBoard(request, 'plane-board-detail', {
@@ -292,11 +328,10 @@ export function PlaneBoard({ scope, project, close, request = call, initialCardI
       if (!active.current || controller.signal.aborted) return
       const links = type === 'tasks' ? item?.dependencies : item?.taskIds
       if (item?.id !== id || typeof item.revision !== 'string' || !Array.isArray(links)) throw new Error(t('Invalid board response'))
-      setSelected({ type, item })
+      setSelected({ type, id, item })
     } catch (caught) {
       if (active.current && readingDetail.current === controller) {
-        setSelected(null)
-        setError(hostText(caught?.message) || t('Unable to load board'))
+        setSelected({ type, id, error: hostText(caught?.message) || t('Unable to load board') })
       }
     } finally {
       if (readingDetail.current === controller) readingDetail.current = null
@@ -404,7 +439,7 @@ export function PlaneBoard({ scope, project, close, request = call, initialCardI
       attempt.current = null
       if (active.current) {
         if (cycleChange && typeof result?.id === 'string' && typeof result.revision === 'string' && Array.isArray(result.taskIds)) {
-          setSelected({ type: 'cycles', item: result })
+          setSelected({ type: 'cycles', id: result.id, item: result })
         } else setSelected(null)
       }
     } catch (caught) {
@@ -418,42 +453,50 @@ export function PlaneBoard({ scope, project, close, request = call, initialCardI
     else await load()
   }
 
-  const title = `${t('Task board')} · ${project.name || project.identifier} · Plane`
   const loaded = data !== null
   const cycleList = view === 'cycles'
   const allRows = cycleList ? cycles.items ?? [] : data?.[view] ?? []
   const query = search.trim().toLowerCase()
   const rows = allRows.filter(item => [item.title, item.name, item.identifier].some(text => text?.toLowerCase().includes(query)))
-  const Editors = { tasks: TaskEditor, cycles: CycleEditor, releases: ReleaseEditor }
   const listError = cycleList ? cycles.items && cycles.error : readError
-  const message = loaded && (error || (!selected && listError))
-  return h(Dialog, {
-    title, label: title, className: 'bt-plane-board-dialog', focusTrap: loaded, ariaModal: loaded, autoFocus: loaded,
-    maskClassName: loaded ? '' : 'bt-plane-board-status-mask', closeOnBackdrop: loaded, onClose: close,
-  },
-    h('div', { className: loaded ? 'bt-plane-board-content' : 'bt-plane-board-content bt-plane-board-initial', ref: content },
-      !loaded ? h(BoardLoadState, { error: refreshing ? '' : readError, retry: load }) : null,
-      selected ? h('div', { className: 'bt-plane-board-detail' },
-        h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: closeRecord }, t('Back')),
-        selected.loading ? h(BoardLoadState)
-          : h(Editors[selected.type], { key: selected.item?.id ?? 'new', item: selected.item, tasks: data.tasks, states: data.states, busy, canWrite, save })) : null,
-      loaded ? h('div', { hidden: Boolean(selected) },
-        h('div', { className: 'bt-plane-board-controls' },
-          h('div', { className: 'bt-plane-board-toolbar' },
-            h(Choice, { value: view, label: t('View'), options: VIEWS, pick: id => { setView(id); setSearch('') } }),
-            h('div', { className: 'bt-plane-board-actions' },
-              h(BoardRefresh, { pending: cycleList ? cycles.pending : refreshing, run: cycleList ? loadCycles : load }),
-              h(PlaneLink, { href: data.project.url ?? project.url }))),
-          h('div', { className: 'bt-plane-board-toolbar' },
-            view === 'tasks' ? h(Choice, { value: layout, label: t('Layout'), options: LAYOUTS, pick: setLayout }) : null,
-            h('div', { className: 'bt-plane-board-actions' },
-              h(SearchInput, { value: search, onChange: setSearch }),
-              canWrite ? h('button', { type: 'button', className: 'bt-send bt-soft-sm', onClick: () => setSelected({ type: view }) }, t(NEW_LABELS[view])) : null))),
-        view === 'tasks'
-          ? h(PlaneWorkItems, { layout, items: rows, states: data.states, onOpen: item => void openRecord('tasks', item.id) })
-          : cycleList && !cycles.items ? h(BoardLoadState, { error: cycles.pending ? '' : cycles.error, retry: loadCycles })
-          : h(SettingSection, null, rows.length > 0
-            ? h(BoardRows, { rows, view, open: item => void openRecord(view, item.id) })
-            : h(EmptyState, null, t(cycleList && !query ? 'No cycles yet.' : 'No matching items.')))) : null),
-    message ? h(StatusAlert, { error: message, className: 'bt-plane-board-feedback' }) : null)
+  const Editor = selected ? EDITORS[selected.type] : null
+  const openFromList = item => { rememberList(); void openRecord(view, item.id) }
+  const switchView = id => {
+    setView(id)
+    setSearch('')
+    if (content.current) content.current.scrollTop = 0
+  }
+  const switchLayout = id => {
+    setLayout(id)
+    if (content.current) content.current.scrollTop = 0
+  }
+  const createRecord = () => { rememberList(); setSelected({ type: view }); setError('') }
+  return h('div', { className: 'bt-plane-board-content', ref: content, 'data-initial': !loaded ? '' : undefined },
+    !loaded ? h(BoardLoadState, { error: refreshing ? '' : readError, retry: load, list: true }) : null,
+    loaded ? h('div', { className: 'bt-plane-board-list', ref: listing, tabIndex: -1, hidden: detailOpen },
+      h('div', { className: 'bt-plane-board-controls' },
+        h('div', { className: 'bt-plane-board-toolbar' },
+          h(Choice, { value: view, label: t('View'), options: VIEWS, pick: switchView, className: 'bt-plane-board-views' }),
+          h('div', { className: 'bt-plane-board-actions' },
+            !cycleList || cycles.items ? h(BoardRefresh, { pending: cycleList ? cycles.pending : refreshing, run: cycleList ? loadCycles : load }) : null,
+            h(PlaneLink, { href: data.project.url ?? project.url }))),
+        h('div', { className: 'bt-plane-board-toolbar' },
+          view === 'tasks' ? h(SelectMenu, { value: layout, label: t('Layout'), options: choices(LAYOUTS), onChange: switchLayout,
+            className: 'bt-plane-board-layout-select', menuClassName: 'bt-plane-board-menu' }) : null,
+          h(SearchInput, { value: search, onChange: setSearch, className: 'bt-plane-board-search' }),
+          canWrite ? h('button', { type: 'button', className: 'bt-send bt-soft-sm', onClick: createRecord }, t(NEW_LABELS[view])) : null),
+        listError ? h(StatusAlert, { error: listError, className: 'bt-plane-board-feedback' }) : null),
+      view === 'tasks'
+        ? h(PlaneWorkItems, { layout, items: rows, states: data.states, onOpen: openFromList })
+        : cycleList && !cycles.items ? h(BoardLoadState, { error: cycles.pending ? '' : cycles.error, retry: loadCycles, list: true })
+        : h(SettingSection, null, rows.length > 0
+          ? h(BoardRows, { rows, view, open: openFromList })
+          : h(EmptyState, null, t(cycleList && !query ? 'No cycles yet.' : 'No matching items.')))) : null,
+    selected ? h('div', { className: 'bt-plane-board-detail', 'aria-busy': busy || undefined },
+      h('div', { className: 'bt-plane-board-detail-nav' },
+        h('button', { ref: backButton, type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: closeRecord }, t('Back')),
+        h(PlaneLink, { href: selected.item?.url })),
+      error ? h(StatusAlert, { error, className: 'bt-plane-board-feedback' }) : null,
+      selected.loading || selected.error ? h(BoardLoadState, { error: selected.error, retry: () => void openRecord(selected.type, selected.id) })
+        : h(Editor, { key: `${selected.type}:${selected.item?.id ?? 'new'}`, item: selected.item, tasks: data.tasks, states: data.states, busy, canWrite, save })) : null)
 }

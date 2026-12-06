@@ -3676,4 +3676,10 @@ const HOST_ZH = {
   'New folder': '新建文件夹',
   'New folder name': '新文件夹名称',
 }
-Object.assign(ZH, HOST_ZH, TASK_BOARD_ZH)
+Object.assign(ZH, HOST_ZH, TASK_BOARD_ZH, {
+  "End date must be on or after the start date.": "结束日期不得早于开始日期。",
+  "No matching items.": "没有匹配的工作项。",
+  "Plane board": "Plane 看板",
+  "The change could not be saved.": "无法保存更改。",
+  "Untitled": "未命名",
+})

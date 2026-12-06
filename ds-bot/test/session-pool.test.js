@@ -26,7 +26,7 @@ const SessionPersistence = typeof Jsonl.apply === 'function' ? Jsonl : Jsonl.def
 test('a missing fork seed reaches the original DSH fork instead of re-entering the pool', async (t) => {
   const hooks = registerHooks({
     resolve(specifier, context, next) {
-      if (specifier === '@deepseek-ai/dsh-session/fork' && context.parentURL?.endsWith('/session-pool.js')) {
+      if (specifier === '@deepseek-ai/dsh-session' && context.parentURL?.endsWith('/session-pool.js')) {
         throw new Error('Simulated missing seed module')
       }
       return next(specifier, context)
@@ -230,7 +230,7 @@ async function createRealDshHost(t, {
     processPath: p => p,
     resolve: async p => p,
   })
-  await root.plugin(SessionController, { nativeOpen: false })
+  await root.plugin(SessionController)
 
   // Spy on underlying DSH ApiSessionAgentController prototype methods before DS Bot
   // installs its own-property wrappers on the controller instance: team Sessions

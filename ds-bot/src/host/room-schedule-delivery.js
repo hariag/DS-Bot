@@ -249,11 +249,13 @@ export function installRoomScheduleDelivery(rt) {
       if (!await saveDeferred(room, deferred, admitting)) return 'invalid'
       deferred = admitting
     }
+    let admitted = false
     try {
       await rt.deliver({ roomId:room.id, toId:binding.adminId, sessionId:target, role:'room', fromName:'DS Bot', text,
         exchangeId, note:'scheduled group board check', shouldEnqueue() { checkAdmission(); return true } }, {
         beforeAdmission: checkAdmission,
         afterAdmission() {
+          admitted = true
           if (planeLinked) Promise.resolve(rt.beginPlanePatrolCoverage?.(target, room.id, exchangeId, planeSnapshot,
             { rateLimited:boardResult === 'plane-read-failed code=rate-limited' }))
             .catch(error => rt.warn?.('ds-bot: Plane patrol state could not be saved for %s: %s', room.id, error?.message || error))
@@ -261,6 +263,14 @@ export function installRoomScheduleDelivery(rt) {
             text:`scheduled Plane board check queued room=${room.id} occurrence=${occurrenceAt} ${boardResult}` })
         },
       })
+      if (planeLinked) {
+        if (!admitted) {
+          warnDeferred(Date.parse(occurrenceAt), 'admitting', 'delivery-outcome-unknown')
+          return 'uncertain'
+        }
+        try { await saveDeferred(room, deferred, { ...deferred, phase:'admitted' }) }
+        catch { warnDeferred(Date.parse(occurrenceAt), 'admitting', 'admitted-phase-save-failed') }
+      }
       return 'delivered'
     } catch (error) {
       if (error !== rejected) {

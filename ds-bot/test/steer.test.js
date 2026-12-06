@@ -801,6 +801,13 @@ async function startRealBash({ approveDelayMs = 0, maxConcurrentJobsPerOwner = 1
   })
   const notices = []
   const records = []
+  const sessionLog = Object.freeze({
+    header: { id: 'dm-a', cwd: '/team' },
+    inheritedEventCount: 0,
+    get seq() { return records.length },
+    eventAt: seq => records[seq],
+    snapshotEvents: (start, end) => records.slice(start, end),
+  })
   const inboxNextStep = []
   const inboxNextTurn = []
   const agent = {
@@ -826,9 +833,10 @@ async function startRealBash({ approveDelayMs = 0, maxConcurrentJobsPerOwner = 1
     cancel() {},
     session: {
       id: 'dm-a',
-      header: { id: 'dm-a', cwd: '/team' },
-      inheritedEventCount: 0,
-      snapshotEvents: (start, end) => records.slice(start, end),
+      header: sessionLog.header,
+      inheritedEventCount: sessionLog.inheritedEventCount,
+      readonlyView: () => sessionLog,
+      snapshotEvents: sessionLog.snapshotEvents,
       append(type, data) {
         const event = { type, data, seq: records.length, time: Date.now() }
         records.push(event)

@@ -1,7 +1,7 @@
-import { createElement as h, Fragment, lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
+import { createElement as h, Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { currentPart, latestMemoryChange } from './text.js'
-import { ArrowUpIcon, CloseIcon, ArrowDownIcon, GoalIcon, MemoryIcon, SearchIcon } from './icons.js'
+import { ArrowUpIcon, CloseIcon, ArrowDownIcon, GoalIcon, ListCheckIcon, MemoryIcon, SearchIcon } from './icons.js'
 import { botPendingOf, dmMarkState, lastTurnFailed, latestTurnOf, useBotApprovals, useBotHandoff, BotAvatar, RoomAvatar } from './mark.js'
 import { AgentBadge } from './agent-badge.js'
 import { ActivityIndicator } from './activity-row.js'
@@ -16,8 +16,6 @@ import { EarlierUserAttachments } from './user-message.js'
 import { IslandNotice, IslandPod } from './ui/island.js'
 import { viewBottom } from './motion.js'
 import { t } from './i18n.js'
-
-const TaskBoard = lazy(() => import('./task-board.js').then(module => ({ default: module.TaskBoard })))
 
 // -------------------------------------------------------------------------
 // Conversation header
@@ -104,8 +102,6 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
     return Array.isArray(outline) ? outline.slice(0, 8).map(entry => entry.turn).join(',') : ''
   })
   const hiddenTurns = roster.exchangeTurns?.[sessionId]
-  const [boardOpen, setBoardOpen] = useState(0)
-  const [boardReview, setBoardReview] = useState(false)
   const visit = useUi(state => state.visits?.[sessionId])
   // The opening separator has no turn before it, so the transcript column draws it,
   // unless the opening is unread: then the first trigger draws it under the divider.
@@ -322,20 +318,11 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
   return h('div', { ref: headRef, className: 'bt-head' },
     showIsland ? h(GoalIsland, { room, goal, view, open: goalOpen, composing: goalCompose, approvalPod, approvalOpen, approvalsCount: approvals.length, extraPods, extraOpen: learningOpen, onCloseExtra: () => setLearningOpen(false), roomWork, roster, actions, pill }) : pill,
     cleanHistory ? h(CleanPartHistory, { key: sessionId, sessionId, roster, actions, useUi }) : null,
-    !away && (room || bot) ? h('button', { type: 'button', className: 'bt-board-launch', onClick: () => { setBoardReview(false); setBoardOpen(value => value + 1) } }, t('Task board')) : null,
-    boardOpen > 0 && !away && (room || bot)
-      ? h(Suspense, { fallback: null }, h(TaskBoard, {
-        key: `${room?.id ?? bot.id}:${boardOpen}`,
-        scope: room ? { kind: 'room', id: room.id } : { kind: 'personal', id: bot.id },
-        title: name,
-        goal: room?.goal,
-        initialReview: boardReview,
-        refreshGoal: actions.refreshTeam,
-        currentRoomGoal: actions.currentRoomGoal,
-        resolveReview: room ? (goalId, reviewId, evidence) => actions.goalReviewResolve(room.id, goalId, reviewId, evidence) : undefined,
-        readOnly: Boolean(roster.readOnly),
-        close: () => setBoardOpen(0),
-      })) : null,
+    !away && (room || bot) ? h('button', {
+      type: 'button', className: 'bt-icon-btn bt-head-search', 'aria-haspopup': 'dialog',
+      'aria-label': t('Open Plane task board'), title: t('Open Plane task board'),
+      onClick: () => actions.openPlaneBoard?.(room?.id),
+    }, h(ListCheckIcon)) : null,
     !away && (room || bot) ? h(PlaneSessionPicker, { sessionId, readOnly: roster.readOnly }) : null,
     h('span', { className: 'bt-sr', role: 'status' }, memoryNotice ? t('Memory updated') : ''),
     room !== undefined && !away

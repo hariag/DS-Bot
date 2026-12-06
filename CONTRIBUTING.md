@@ -130,7 +130,7 @@ For the test bench, add the DeepSeek Harness checkout next to the plugin folder 
 ```sh
 cd ..
 git clone https://github.com/deepseek-ai/deepseek-harness.git
-git -C deepseek-harness checkout dsh-v0.2.3-alpha.3
+git -C deepseek-harness checkout dsh-v0.2.3-alpha.4
 (cd deepseek-harness && pnpm install)
 ```
 

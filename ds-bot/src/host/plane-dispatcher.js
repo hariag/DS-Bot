@@ -242,10 +242,23 @@ function busyDetails(work) {
   }
 }
 
-function admitPlaneWork(db, { card, bot, project, workId, revision, sessionId, executionKind, workspaceDir }) {
-  const item = card.item
+function dispatchIdentity(project, item) {
+  const revision = item.revision ?? 1
+  const workId = `plane-${project.legacy ? '' : `${project.projectKey}-`}${item.id}-r${revision}`
   const apiIdempotencyKey = project.legacy ? `plane:${item.id}:${revision}` : `plane:${project.projectKey}:${item.id}:${revision}`
-  const dedupKey = `${apiIdempotencyKey}:request`
+  return { workId, revision, apiIdempotencyKey, dedupKey: `${apiIdempotencyKey}:request` }
+}
+
+function matchesPlaneDispatch(work, bot, project, item, { workId, apiIdempotencyKey, revision }) {
+  const plane = work?.meta?.plane
+  return work?.workId === workId && work.apiIdempotencyKey === apiIdempotencyKey && work.kind === 'task'
+    && work.botId === bot.id && plane?.cardId === item.id && plane.revision === revision
+    && (plane.projectKey === undefined || plane.projectKey === project.projectKey)
+}
+
+function admitPlaneWork(db, { card, bot, project, identity, sessionId, executionKind, workspaceDir }) {
+  const item = card.item
+  const { workId, revision, apiIdempotencyKey, dedupKey } = identity
   const title = `${inlineUntrusted(card.id, 80)} ${inlineUntrusted(maskSecrets(String(item.name ?? '')), 120)}`.trim()
   const privacyScoped = bot.private === true
   const plane = { ...projectTrace(project), projectKey: project.projectKey, cardId: item.id, identifier: card.id, revision, role: card.role }
@@ -267,9 +280,7 @@ function admitPlaneWork(db, { card, bot, project, workId, revision, sessionId, e
       meta: { plane },
     })
     if (!created) {
-      if (work.workId !== workId || work.apiIdempotencyKey !== apiIdempotencyKey || work.kind !== 'task'
-        || work.botId !== bot.id || work.meta?.plane?.cardId !== item.id || work.meta.plane.revision !== revision
-        || (work.meta.plane.projectKey !== undefined && work.meta.plane.projectKey !== project.projectKey)) {
+      if (!matchesPlaneDispatch(work, bot, project, item, identity)) {
         return { outcome: 'work-conflict', workStatus: work.status }
       }
       const [firstMessage] = db.listInbox(workId, { limit: 1 })
@@ -664,15 +675,29 @@ export function install(rt) {
         if (reason) { attempt.outcome = reason; continue }
         if (!bot?.id) { attempt.outcome = 'missing-bot'; continue }
         attempt.botId = bot.id
+        const validCardId = typeof card.item.id === 'string' && card.item.id !== ''
+        const identity = validCardId ? dispatchIdentity(project, card.item) : undefined
         if (busyView[bot.id] !== undefined) {
           attempt.outcome = 'busy-bot'
           attempt.busy = busyDetails(busyView[bot.id])
+          if (identity) {
+            try {
+              const db = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
+              const work = db?.getWork(identity.workId)
+              if (matchesPlaneDispatch(work, bot, project, card.item, identity)) {
+                const [opening] = db.listInbox(identity.workId, { limit: 1 })
+                if (opening?.kind === 'request' && opening.dedupKey === identity.dedupKey) {
+                  Object.assign(attempt, { outcome: 'already-admitted', workId: identity.workId,
+                    inboxSeq: opening.seq, ...workProgress(work, opening.seq) })
+                }
+              }
+            } catch { attempt.readback = 'unavailable' }
+          }
           continue
         }
         if (!sessionId) { attempt.outcome = 'missing-session'; continue }
-        if (typeof card.item.id !== 'string' || card.item.id === '') { attempt.outcome = 'invalid-card-id'; continue }
-        const revision = card.item.revision ?? 1
-        const workId = `plane-${project.legacy ? '' : `${project.projectKey}-`}${card.item.id}-r${revision}`
+        if (!identity) { attempt.outcome = 'invalid-card-id'; continue }
+        const { workId } = identity
         attempt.workId = workId
         let db
         try {
@@ -680,7 +705,7 @@ export function install(rt) {
           if (!db || db.readonly || db.isClosed()) { attempt.outcome = 'coordination-unavailable'; continue }
           const executionKind = rt.localAgentCapability?.(bot.id)?.executionKind ?? 'dsh'
           const workspaceDir = bot.workDir ?? rt.teamFolder?.()
-          Object.assign(attempt, admitPlaneWork(db, { card, project, bot, workId, revision, sessionId, executionKind, workspaceDir }))
+          Object.assign(attempt, admitPlaneWork(db, { card, project, bot, identity, sessionId, executionKind, workspaceDir }))
         } catch (error) {
           attempt.outcome = 'admission-error'
           attempt.errorCode = dispatchErrorCode(error)
