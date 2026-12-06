@@ -103,9 +103,32 @@ test('Plane live delivers one durable request with card context to the Bot curre
   assert.equal(log().ready[0].inboxSeq, rows[0].seq)
   assert.equal(log().ready[0].lastConsumedSeq, rows[0].seq)
   assert.equal(log().ready[0].consumed, true)
+  rt.workView = () => ({ builder: { since: 100 } })
+  await rt.planeDispatcherTick()
+  const [busyAttempt] = log().ready
+  assert.equal(busyAttempt.outcome, 'already-admitted')
+  assert.equal(busyAttempt.workId, workId)
+  assert.equal(busyAttempt.workStatus, 'running')
+  assert.equal(busyAttempt.inboxSeq, rows[0].seq)
+  assert.equal(busyAttempt.consumed, true)
+  assert.equal(busyAttempt.readyEnqueued, undefined)
+  assert.equal(busyAttempt.scheduler, undefined)
   assert.equal(rt.planeDispatcherStatus().dispatched, 1)
   assert.equal(db.listInbox(workId).length, 1)
   assert.equal(received.length, 1)
+})
+
+test('a busy owner without a matching durable Plane request keeps the dispatch deferred', async t => {
+  const { rt, db, bot, log } = createDispatcher(t)
+  db.createWork({ workId, botId: bot.id, kind: 'task', status: 'idle',
+    apiIdempotencyKey: 'plane:card1:4', meta: { plane: { cardId: 'card1', revision: 4 } } })
+  rt.workView = () => ({ builder: { roomId: 'example-room' } })
+  installPlane(rt)
+  await rt.planeDispatcherTick()
+  assert.equal(log().ready[0].outcome, 'busy-bot')
+  assert.equal(log().ready[0].busy.kind, 'group-work')
+  assert.equal(rt.planeDispatcherStatus().dispatched, 0)
+  assert.deepEqual(db.listInbox(workId), [])
 })
 
 test('Plane live recovers only a matching old empty work without creating duplicate requests', async t => {

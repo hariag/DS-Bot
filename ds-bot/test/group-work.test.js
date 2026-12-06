@@ -4265,6 +4265,51 @@ test('a batch whose last member fails wakes the caller with the results of the o
   host.finish('ga', '[PASS]')
 })
 
+test('a failed-only late group handoff wakes its caller exactly once with the failure', async (t) => {
+  const host = await start(t)
+  const room = rt.roomOf('r1')
+  const { children, parentWork } = rt.openRoomCall(room, 'a', [rt.botOf('b')])
+  const info = { roomId: room.id, workId: children[0].work.workId, exchangeId: 'ex-only-failure' }
+  const failure = { code: 'INVALID_REQUEST', status: 400, message: 'mock provider detail' }
+  await rt.lateRoomFailure('gb', info, failure)
+  await rt.lateRoomFailure('gb', info, failure)
+
+  assert.equal(rt.coordDb.getWork(parentWork.workId).status, 'failed')
+  assert.equal(rt.coordDb.listInbox(parentWork.workId, { unreadOnly: true }).length, 0)
+  await settle(() => host.agentOf('r1').calls.length === 1)
+  const post = host.takePost()
+  assert.equal(post.source.askedBy, 'a')
+  assert.equal(post.source.done, undefined)
+  assert.equal(post.source.failed?.code, 'ROOM_DELEGATE_FAILED')
+  assert.doesNotMatch(JSON.stringify(post.source), /mock provider detail/)
+  const done = host.round('c-failed-only-late', post)
+  await settle(() => host.agentOf('ga').calls.length === 1)
+  assert.equal(wakeNote(host.begin('ga')), 'Delegated work failed: Writer (INVALID_REQUEST)')
+  host.finish('ga', '[PASS]')
+  await settle(() => done() !== undefined)
+  assert.equal(host.agentOf('ga').calls.length, 1)
+  assert.equal(host.agentOf('gb').calls.length, 0)
+  assert.deepEqual(host.agentOf('r1').calls, [])
+})
+
+test('a failed-only group handoff inside a round reports the failure without another child turn', async (t) => {
+  const host = await start(t)
+  const done = host.round('c-failed-only-live', host.say('@Chief arrange a check'))
+  await settle(() => host.agentOf('ga').calls.length === 1)
+  host.begin('ga')
+  await host.tool('delegate_work', { to: 'Writer', goal: 'Check the draft' }, 'ga')
+  host.finish('ga', '[PASS]')
+  await settle(() => host.agentOf('gb').calls.length === 1)
+  host.begin('gb')
+  host.emit('gb', 'turn/end', { turn: 1, reason: { kind: 'error', error: { code: 'INVALID_REQUEST', status: 400, message: 'mock provider detail' } } })
+  await settle(() => host.agentOf('ga').calls.length === 2)
+  assert.equal(wakeNote(host.begin('ga')), 'Delegated work failed: Writer (INVALID_REQUEST)')
+  host.finish('ga', '[PASS]')
+  await settle(() => done() !== undefined)
+  assert.equal(host.agentOf('gb').calls.length, 1)
+  assert.deepEqual(activeRoomWorks('r1'), [])
+})
+
 test('an early member result in a parallel batch is logged directly and carried in the single final wake', async (t) => {
   const { host } = await batchInBackground(t)
   host.emit('gb', 'tool/result', { callId: 'k1' })

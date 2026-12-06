@@ -33,6 +33,7 @@ This split caused four reproducible cross-process recovery failures:
 
 - `dsh-adapter.js` probes DSH capabilities and runs natively on official unmodified DSH `0.2.2-rc.5` using public plugin APIs only (never patches `@deepseek-ai/*` or wraps `sessionController.prompt`).
 - Multi-child fan-out settles via atomic SQLite `calls` + `waits` barriers (`waiting -> queued`), waking the parent once when all required children finish; cold crash recovery inspects real DSH Session logs (`agent/inbox/spliced`, `tool/call`, `tool/result`, `turn/end`) and fails closed (`needs_verification`) on interrupted tools or corrupt/unreadable logs.
+- A group call with only failed child results wakes the original caller with the failed Bot and safe error code. A stopped or silent batch with no result does not open a synthesis turn.
 - Group chats enforce a strict 3-way message protocol (`visible` / `invite` / `call`): Bot body `@Name` text is display-only and never spawns wakes or calls; delegations enter explicitly via `delegate_work` / `post_to_group` with per-generation synthesis (`throughSeq`).
 - External `/v1` API Runs persist their `works` row, `Idempotency-Key`, and request payload in SQLite before any side effects.
 

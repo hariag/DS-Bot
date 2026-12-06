@@ -1982,8 +1982,17 @@ export function install(rt) {
     const state = work.apiMeta ?? {}
     const names = Array.isArray(state.done) ? state.done : []
     const results = Array.isArray(state.results) ? state.results : []
-    if (names.length === 0 && results.length === 0) return undefined
-    return { names: [...names], results: [...results], worked: state.worked === true }
+    if (names.length > 0 || results.length > 0) {
+      return { names: [...names], results: [...results], worked: state.worked === true }
+    }
+    // A failed child closes its wait without writing a successful transcript result.
+    const failures = unreadChildResultsOf(parentWorkId).filter(row => row.payload?.outcome === 'failed').map(row => {
+      const name = rt.botOf(row.senderBotId)?.name ?? 'Bot'
+      const code = row.payload.error?.code
+      return typeof code === 'string' && /^[a-z][a-z0-9_/-]{0,49}$/i.test(code) ? `${name} (${code})` : name
+    })
+    if (failures.length === 0) return undefined
+    return { names: [], results: [], failures, worked: false }
   }
 
   const checkProgressStagnation = (room, workId, { callerId, calleeId, text = '', changes, failure } = {}) => {
@@ -2215,6 +2224,7 @@ export function install(rt) {
         slot.finished = {
           names: [...(wake.names ?? [])],
           results: [...(wake.results ?? [])],
+          failures: [...(wake.failures ?? [])],
           worked: wake.worked === true,
         }
       } else {
@@ -2224,10 +2234,11 @@ export function install(rt) {
         slot.finished = {
           names: [...new Set([...(slot.finished.names ?? []), ...(wake.names ?? [])])],
           results: mergedResults,
+          failures: [...new Set([...(slot.finished.failures ?? []), ...(wake.failures ?? [])])],
           worked: slot.finished.worked === true || wake.worked === true,
         }
       }
-      if (slot.finished.names.length > 0) slot.note = finishedNote(slot.finished.names)
+      slot.note = finishedNote(slot.finished)
     }
     if (Number.isInteger(throughSeq) && throughSeq > (slot.throughSeq ?? 0)) {
       slot.throughSeq = throughSeq
@@ -2345,7 +2356,7 @@ export function install(rt) {
       name: carrier.name,
       text: '',
       late: true,
-      done: true,
+      ...resultRelayStatus(wake),
       logged: wake.results.at(-1)?.seq ?? room.seq,
       askedBy: member.id,
       batch: latest.workId,
@@ -2357,7 +2368,7 @@ export function install(rt) {
       resumeBy: latest.meta?.callerBotId,
     }
     if (activeRound !== undefined && !activeRound.closed && !activeRound.abort?.signal.aborted) {
-      callIn(activeRound, [member], finishedNote(wake.names), undefined, {
+      callIn(activeRound, [member], finishedNote(wake), undefined, {
         resumeWorkId: latest.workId,
         resumeBy: latest.meta?.callerBotId,
       })
@@ -2370,7 +2381,7 @@ export function install(rt) {
     }
     await postToRoom(room, carrier, '', {
       late: true,
-      done: true,
+      ...resultRelayStatus(wake),
       askedBy: member.id,
       batch: latest.workId,
       route: roomResult(member.id, latest.workId),
@@ -2537,7 +2548,7 @@ export function install(rt) {
 
     // Fast child finished while its nested parent is STILL running Turn 1:
     // - Inside an active round, queue the resumed Turn 2 slot right away (held by `startable` until Turn 1 finishes).
-    // - Outside a round (or if no peer succeeded), leave the unread `result` inbox row for the parent's
+    // - Outside a round (or if there is no reply to relay), leave the unread `result` inbox row for the parent's
     //   end-of-turn handler (`watchAdoptedRoomTurn` / `memberTurn`) so we never unwind a running turn mid-flight.
     if (parentSatisfiedWhileRunning) {
       if (parentWork.status === 'running' && inRound && wake !== undefined && caller !== undefined && room.members.includes(caller.id)) {
@@ -2551,7 +2562,7 @@ export function install(rt) {
           }
         }
         expandScopedReports(room.id, member?.id ?? work.botId, [caller])
-        callIn(round, [caller], finishedNote(wake.names), undefined, isNestedUpstream
+        callIn(round, [caller], finishedNote(wake), undefined, isNestedUpstream
           ? { resumeWorkId: parentWorkId, resumeBy: parentWork.meta?.callerBotId }
           : { resultOnly: true })
         giveResults(round, caller.id, wake, isNestedUpstream ? parentWorkId : undefined, wakeSeq)
@@ -2563,7 +2574,7 @@ export function install(rt) {
             name: (member ?? rt.botOf(work.botId))?.name,
             text: '',
             late: true,
-            done: true,
+            ...resultRelayStatus(wake),
             logged: Number.isInteger(seq) ? seq : room.seq,
             askedBy: caller.id,
             batch: parentWorkId,
@@ -2579,7 +2590,7 @@ export function install(rt) {
       return { wokenCount: 0, usedFirstPost: false }
     }
 
-    // No peer succeeded (all failed/stopped/passed): unwind nested upstream calls without waking caller for empty results.
+    // Stopped or silent calls with no reply do not start a synthesis turn.
     if (wake === undefined || caller === undefined || !room.members.includes(caller.id)) {
       if (isCallWork(parentWork)) {
         return settleRoomCallWork(room, parentWorkId, outcome === 'failed' ? 'failed' : 'stopped', { round, signal, member: caller })
@@ -2589,16 +2600,17 @@ export function install(rt) {
     }
 
     const wakeSeq = isNestedUpstream ? maxUnreadResultSeq(parentWorkId) : 0
+    const failureOnly = wake.failures?.length > 0
     if (!isNestedUpstream) {
-      // Top-level fan-out parent has collected all results; settle it and ack its inbox so
+      // Top-level fan-out parent has collected all outcomes; settle it and ack its inbox so
       // `unreadOf` / `activeInRoom` never see stale unread results on the terminal work.
       const lastSeq = handle.listInbox(parentWorkId, { unreadOnly: true }).at(-1)?.seq
       handle.settleWork({
         workId: parentWorkId,
-        outcome: 'done',
+        outcome: failureOnly ? 'failed' : 'done',
         force: true,
         ...(lastSeq !== undefined ? { ackThroughSeq: lastSeq } : {}),
-        summary: `Collected ${wake.names.join(', ')}`,
+        summary: failureOnly ? finishedNote(wake) : `Collected ${wake.names.join(', ')}`,
       })
     } else {
       // Consume the SQLite `ready` token for the nested `room_work` since the group round
@@ -2616,7 +2628,7 @@ export function install(rt) {
 
     if (inRound) {
       expandScopedReports(room.id, member?.id ?? work.botId, [caller])
-      callIn(round, [caller], finishedNote(wake.names), undefined, isNestedUpstream
+      callIn(round, [caller], finishedNote(wake), undefined, isNestedUpstream
         ? { resumeWorkId: parentWorkId, resumeBy: parentWork.meta?.callerBotId }
         : { resultOnly: true })
       giveResults(round, caller.id, wake, isNestedUpstream ? parentWorkId : undefined, wakeSeq)
@@ -2628,7 +2640,7 @@ export function install(rt) {
           name: (member ?? rt.botOf(work.botId))?.name,
           text: '',
           late: true,
-          done: true,
+          ...resultRelayStatus(wake),
           logged: Number.isInteger(seq) ? seq : room.seq,
           askedBy: caller.id,
           batch: parentWorkId,
@@ -2642,7 +2654,7 @@ export function install(rt) {
       return { wokenCount: 1, usedFirstPost: false }
     }
 
-    const custom = typeof firstPost === 'function' ? firstPost(parentWork) : undefined
+    const custom = !failureOnly && typeof firstPost === 'function' ? firstPost(parentWork) : undefined
     const carrier = custom !== undefined
       ? (member ?? rt.botOf(work.botId))
       : (rt.botOf(work.botId) ?? member)
@@ -2652,7 +2664,7 @@ export function install(rt) {
     }
     const body = custom?.text ?? ''
     const extra = {
-      ...(custom?.extra ?? { late: true, done: true }),
+      ...(custom?.extra ?? { late: true, ...resultRelayStatus(wake) }),
       askedBy: caller.id,
       batch: parentWorkId,
       route: roomResult(caller.id, parentWorkId),
@@ -3198,7 +3210,14 @@ export function install(rt) {
     }
   }
 
-  const finishedNote = names => `${names.join(' and ')} finished the work you asked for`
+  const finishedNote = ({ names, failures }) => {
+    const completed = names.length > 0 ? `${names.join(' and ')} finished the work you asked for` : ''
+    const failed = failures?.length > 0 ? `Delegated work failed: ${failures.join(', ')}` : ''
+    return [completed, failed].filter(Boolean).join('. ')
+  }
+  const resultRelayStatus = ({ names, failures }) => names.length === 0 && failures?.length > 0
+    ? { failed: { code: 'ROOM_DELEGATE_FAILED' } }
+    : { done: true }
   const giveResults = (round, botId, wake, workId, throughSeq = 0) => {
     const slot = (workId !== undefined
       ? round.slots.findLast(other => other.id === botId && other.status === 'waiting' && other.workId === workId)
@@ -4266,7 +4285,7 @@ export function install(rt) {
       const resumeWorkId = extra.resumeWorkId ?? (isNested ? resultWorkId : undefined)
       const resumeBy = extra.resumeBy ?? (isNested ? resultWork?.meta?.callerBotId : undefined)
       const wake = extra.wakeSnapshot ?? wakeSnapshotOfParent(resultWorkId)
-      const note = wake ? finishedNote(wake.names) : (extra.done ? `${sender.name} finished the work you asked for` : undefined)
+      const note = wake ? finishedNote(wake) : (extra.done ? `${sender.name} finished the work you asked for` : undefined)
       let scheduled = false
       for (const peer of speakers) {
         callIn(round, [peer], note, undefined, resumeWorkId !== undefined
@@ -4742,7 +4761,7 @@ export function install(rt) {
           const resumeWorkId = post.resumeWorkId ?? (isNested ? resultWorkId : undefined)
           const resumeBy = post.resumeBy ?? (isNested ? resultWork?.meta?.callerBotId : undefined)
           const wake = post.wakeSnapshot ?? wakeSnapshotOfParent(resultWorkId)
-          const note = wake ? finishedNote(wake.names) : postNote
+          const note = wake ? finishedNote(wake) : postNote
           for (const member of speakers) {
             callIn(round, [member], note, undefined, resumeWorkId !== undefined
               ? { ordered, resumeWorkId, resumeBy }
