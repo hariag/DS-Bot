@@ -44,14 +44,13 @@ const NON_RETRYABLE_ALWAYS_CODES = new Set([
   'LOCAL_AGENT_EXIT', 'LOCAL_AGENT_ERROR', 'LOCAL_AGENT_SESSION_LOST',
   'TURN_PAUSED_LOOP', 'TURN_PAUSED_SWITCH_LIMIT',
 ])
-// pi-ai's Google adapters end a Gemini stream that stops on a malformed tool call or response
-// with exactly one of these errors, which dsh-llm-pi-ai classifies as PI_AI_ERROR. It is the
-// same transient failure. Up to pi-ai 1.6.0 MALFORMED_RESPONSE throws "Unhandled stop reason";
-// 1.6.1 reports it like the other two.
+// pi-ai's Google adapters report these exact stream stops. DSH alpha.4 classifies
+// the raw MALFORMED_RESPONSE stop as SERVER when the request had no HTTP failure.
+const GEMINI_MALFORMED_RESPONSE = 'Provider stopped with: MALFORMED_RESPONSE'
 const GEMINI_MALFORMED = new Set([
   'Provider stopped with: MALFORMED_FUNCTION_CALL',
   'Provider stopped with: UNEXPECTED_TOOL_CALL',
-  'Provider stopped with: MALFORMED_RESPONSE',
+  GEMINI_MALFORMED_RESPONSE,
   'Unhandled stop reason: MALFORMED_RESPONSE',
 ])
 
@@ -59,6 +58,7 @@ function failureCode(failure) {
   const code = failure?.code
   if (typeof code !== 'string' || code === '') return code
   if (code === 'PI_AI_ERROR' && GEMINI_MALFORMED.has(failure?.message)) return 'MALFORMED_RESPONSE'
+  if (code === 'SERVER' && failure.status === undefined && failure.message === GEMINI_MALFORMED_RESPONSE) return 'MALFORMED_RESPONSE'
   if (code === 'PI_AI_ERROR' && isOverloadFailure(failure)) return 'SERVER'
   return normalizeFailureCode(failure)
 }
@@ -379,7 +379,7 @@ export function install(rt) {
       malformedRetries.set(agent, retries)
     }
     // One retry budget: the DS Bot budget does not follow a DSH budget already spent on this
-    // failure, a Gemini stop's PI_AI_ERROR or a MALFORMED_RESPONSE that a normal policy names.
+    // failure, including a Gemini stop under its original provider code.
     if (code !== failure.code && policy?.mode !== 'always' && dshRetries(policy, failure.code)) return undefined
     if (code === failure.code && policy?.mode === 'normal' && dshRetries(policy, code)) return undefined
     if (!canRetryPolicy(policy, code, retries.count + 1)) return undefined
