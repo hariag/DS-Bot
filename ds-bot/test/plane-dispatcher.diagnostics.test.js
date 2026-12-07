@@ -104,6 +104,7 @@ test('shadow explains each eligible, excluded and follow-up card without attempt
 test('reports missing cached Plane data after a transport error and keeps the error safe', async t => {
   const f = setup(t, { fetchError: new Error('mock private transport detail', { cause: { code: 'ECONNRESET' } }) })
   await f.tick()
+  assert.equal(f.fetchCalls(), 2)
   await f.tick()
   const [failed, waiting] = f.log()
   assert.equal(failed.decision, 'error')
@@ -112,7 +113,7 @@ test('reports missing cached Plane data after a transport error and keeps the er
   assert.equal(waiting.decision, 'waiting-for-plane')
   assert.equal(waiting.plane.lastOkAt, null)
   assert.equal(waiting.error, failed.error)
-  assert.equal(f.fetchCalls(), 1)
+  assert.equal(f.fetchCalls(), 2)
   assert.ok(!JSON.stringify(f.log()).includes('mock private transport detail'))
 })
 

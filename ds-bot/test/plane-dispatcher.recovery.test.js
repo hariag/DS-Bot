@@ -100,3 +100,45 @@ test('malformed JSON body without abort still reports invalid Plane response JSO
     rmSync(home, { recursive: true, force: true })
   }
 })
+
+test('plane-states GET retries once on transient ECONNRESET and clears lastError', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'plane-dispatcher-'))
+  try {
+    const dir = join(home, 'plane-dispatcher')
+    const { mkdirSync } = await import('node:fs')
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, 'config.json'), JSON.stringify({
+      enabled: true, mode: 'shadow', tickMs: 10_000_000, planePollMs: 1,
+      baseUrl: 'https://fake', workspace: 'workspace', projectId: 'project', tokenName: 'TEST_TOKEN', roles: {},
+    }))
+    const states = { results: [{ id: 'done', group: 'completed' }] }
+    const issues = { results: [], next_page_results: false }
+    let stateCalls = 0
+    const originalFetch = globalThis.fetch
+    globalThis.fetch = async url => {
+      if (String(url).includes('/states/')) {
+        stateCalls += 1
+        if (stateCalls === 1) {
+          throw Object.assign(new Error('fetch failed'), {
+            cause: Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' }),
+          })
+        }
+        return { ok: true, json: async () => states }
+      }
+      return { ok: true, json: async () => issues }
+    }
+    try {
+      const rt = { home, secretValue: () => 'x', onHomeDrain: () => {}, workView: () => ({}), findBot: () => undefined, coordDb: {}, kickScheduler: async () => {} }
+      install(rt)
+      await rt.planeDispatcherTick()
+      const status = JSON.parse(readFileSync(join(dir, 'status.json'), 'utf8'))
+      assert.equal(stateCalls, 2)
+      assert.equal(status.lastError, null)
+      assert.ok(status.lastPlaneOkAt)
+    } finally {
+      globalThis.fetch = originalFetch
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})

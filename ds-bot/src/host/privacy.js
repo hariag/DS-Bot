@@ -588,6 +588,9 @@ function stripShellSuffix(value, pat, longest) {
 function expandBracedShellParam(inner, vars, pwd, localVars, depth) {
   if (inner === '') return undefined
   if (depth >= MAX_EXPAND_DEPTH) return [SHELL_VAR_INDETERMINATE]
+  // POSIX string/array length (${#var}, ${#arr[@]}) and bash ${PIPESTATUS[...]} expand to digits, never paths or globs.
+  if (/^#(?:[A-Za-z_][A-Za-z0-9_]*(?:\[(?:@|\*|\d+)\])?|[?$!#*@0-9])$/.test(inner)) return ['0']
+  if (/^PIPESTATUS(?:\[(?:@|\*|\d+)\])?$/.test(inner)) return ['0']
   const psMatch = /^env:([A-Za-z_][A-Za-z0-9_]*)$/i.exec(inner)
   if (psMatch !== null) {
     return resolveShellVarValues(psMatch[1], vars, pwd, localVars, { caseInsensitive: true })
@@ -2372,8 +2375,10 @@ function recordLocalVar(map, name, values, { append = false, conditional = false
   }
 
   const uniqueStrs = [...new Set(nextStrs)]
-  if (uniqueStrs.length > MAX_EXPAND_VARIANTS) hasIndeterminate = true
-  const packed = uniqueStrs.slice(0, MAX_EXPAND_VARIANTS)
+  const allPureDigits = uniqueStrs.length > MAX_EXPAND_VARIANTS && uniqueStrs.every(s => /^\d+$/.test(s))
+  if (uniqueStrs.length > MAX_EXPAND_VARIANTS && !allPureDigits) hasIndeterminate = true
+  const maxKeep = allPureDigits && hasUnset ? MAX_EXPAND_VARIANTS - 1 : MAX_EXPAND_VARIANTS
+  const packed = uniqueStrs.slice(0, maxKeep)
   if (hasUnset) packed.push(SHELL_VAR_UNSET)
   if (hasIndeterminate) packed.push(SHELL_VAR_INDETERMINATE)
   setLocalVarEntry(map, name, packed)
@@ -3454,14 +3459,17 @@ function analyzeShellFlow(rawText, initialBase, vars, {
     if (/^[a-z][a-z0-9+.-]*:\/\//i.test(rawVal)) return
     if (/^-[A-Za-z0-9-]+$/.test(rawVal)) return
     const meta = expandShellTokenVariantsWithMeta(rawVal, vars, baseDir, activeVars)
+    const allHttpUrl = meta.values.some(v => /^https?:\/\//i.test(v))
+      && meta.values.every(v => v === '' || /^https?:\/\//i.test(v) || !/[/\\~]|^\.\.?$|^file:/i.test(v))
     for (const expanded of meta.values) {
+      if (/^https?:\/\//i.test(expanded)) continue
       const isGlob = SHELL_GLOB_RE.test(expanded)
       addCandidate(expanded, baseDir, isGlob, false, search)
       if (search && !skipIndeterminateGlob && /^~[A-Za-z_][A-Za-z0-9_.-]*$/.test(expanded)) {
         addCandidate('/**', baseDir, true, false, true)
       }
     }
-    if (meta.indeterminate && !skipIndeterminateGlob) {
+    if (meta.indeterminate && !skipIndeterminateGlob && !allHttpUrl) {
       addCandidate(meta.indeterminateWildcard ?? '/**', baseDir, true, false, search)
     }
   }
@@ -3640,9 +3648,31 @@ function analyzeShellFlow(rawText, initialBase, vars, {
       }
     }
 
+    let isStringTestCmd = false
+    if (cmdIdx !== -1 && (cmdName === '[' || cmdName === 'test' || cmdName === '[[')) {
+      const testArgs = tokens.slice(cmdIdx + 1).filter(t => !t.redir).map(t => t.value)
+      if ((cmdName === '[' && testArgs.at(-1) === ']') || (cmdName === '[[' && testArgs.at(-1) === ']]')) testArgs.pop()
+      const body = testArgs[0] === '!' ? testArgs.slice(1) : testArgs
+      if (body.length === 2 && (body[0] === '-n' || body[0] === '-z')) isStringTestCmd = true
+    }
+    const curlNonFileIndices = new Set()
+    if (cmdIdx !== -1 && cmdName === 'curl') {
+      for (let j = cmdIdx + 1; j < tokens.length; j += 1) {
+        if (tokens[j].redir) continue
+        const flag = tokens[j].value
+        if (flag === '-H' || flag === '--header' || flag === '-w' || flag === '--write-out') {
+          if (j + 1 < tokens.length && !tokens[j + 1].redir && !tokens[j + 1].value.startsWith('@')) {
+            curlNonFileIndices.add(j + 1)
+            j += 1
+          }
+        }
+      }
+    }
+
     for (let i = 0; i < tokens.length; i += 1) {
       const tok = tokens[i]
       if (cdInfo !== null && !tok.redir) continue
+      if ((isStringTestCmd || curlNonFileIndices.has(i)) && !tok.redir) continue
       const val = tok.value
       if (!val || val.length > 4096) continue
       const isCmdVerb = i === 0 && !tok.redir

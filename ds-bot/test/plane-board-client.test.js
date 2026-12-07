@@ -329,3 +329,40 @@ test('authoritative blocker reads accept duplicate and relates_to keys returned 
     { id: 'parent', projectId: PROJECT },
   ])
 })
+
+test('read-only GET retries once on transient ECONNRESET while POST writes never retry', async () => {
+  let getCalls = 0
+  const getClient = clientWith(({ path }) => {
+    if (path.endsWith('/dependencies/')) {
+      getCalls += 1
+      if (getCalls === 1) {
+        throw Object.assign(new Error('fetch failed'), {
+          cause: Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' }),
+        })
+      }
+      return response({}, 404)
+    }
+    if (path.endsWith('/work-items/task/relations/')) {
+      return response({ blocking: [], blocked_by: [{ project_id: PROJECT, issue_id: 'blocker-1' }] })
+    }
+    assert.fail(`unexpected path: ${path}`)
+  })
+  assert.deepEqual(await getClient.client.listWorkItemBlockers('task'), [
+    { id: 'blocker-1', projectId: PROJECT },
+  ])
+  // v2 /dependencies/ (ECONNRESET retried -> 404) + v1 /dependencies/ (404)
+  assert.equal(getCalls, 3)
+
+  let postCalls = 0
+  const postClient = clientWith(() => {
+    postCalls += 1
+    throw Object.assign(new Error('fetch failed'), {
+      cause: Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' }),
+    })
+  })
+  await assert.rejects(postClient.client.createModule({ name: 'test-module' }), {
+    code: 'request-failed',
+    uncertain: true,
+  })
+  assert.equal(postCalls, 1)
+})

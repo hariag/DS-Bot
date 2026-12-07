@@ -5,6 +5,29 @@ const COMMENT_PAGE_LIMIT = 5
 const HTTP_CODES = new Map([[400, 'invalid-request'], [401, 'unauthorized'], [402, 'feature-unavailable'], [403, 'forbidden'], [404, 'not-found'], [405, 'method-not-allowed'], [409, 'conflict'], [429, 'rate-limited']])
 const DEPENDENCY_TYPES = new Set(['blocking', 'blocked_by', 'start_before', 'start_after', 'finish_before', 'finish_after'])
 const RELATION_TYPES = new Set([...DEPENDENCY_TYPES, 'duplicate', 'relates_to'])
+const TRANSIENT_SOCKET_CODES = new Set(['ECONNRESET', 'ECONNABORTED', 'EPIPE', 'UND_ERR_SOCKET'])
+
+function isTransientSocketError(error) {
+  let cur = error
+  for (let depth = 0; depth < 4 && cur !== null && typeof cur === 'object'; depth++) {
+    if (TRANSIENT_SOCKET_CODES.has(cur.code)) return true
+    cur = cur.cause
+  }
+  return false
+}
+
+function waitSocketRetry(ms, signal) {
+  return new Promise(resolve => {
+    if (signal?.aborted) { resolve(); return }
+    const onAbort = () => { clearTimeout(timer); resolve() }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener?.('abort', onAbort)
+      resolve()
+    }, ms)
+    timer.unref?.()
+    signal?.addEventListener?.('abort', onAbort, { once: true })
+  })
+}
 
 export class PlaneBoardError extends Error {
   constructor(code, message, { status, uncertain = false, retryAfter } = {}) {
@@ -82,11 +105,18 @@ export function createPlaneBoardClient({ baseUrl, workspace, projectId, getToken
     const headers = { Accept: 'application/json', 'X-API-Key': token }
     if (body !== undefined) headers['Content-Type'] = 'application/json'
     let response
-    try {
-      response = await fetchPlane(url, { method, headers, body, redirect: 'error', signal: signal ? AbortSignal.any([signal, timeout]) : timeout })
-    } catch {
-      const cancelled = signal?.aborted === true
-      throw new PlaneBoardError(cancelled ? 'cancelled' : 'request-failed', cancelled ? 'The Plane request was cancelled.' : 'Could not reach Plane.', { uncertain: write })
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        response = await fetchPlane(url, { method, headers, body, redirect: 'error', signal: signal ? AbortSignal.any([signal, timeout]) : timeout })
+        break
+      } catch (error) {
+        if (!write && attempt === 0 && !signal?.aborted && !timeout.aborted && isTransientSocketError(error)) {
+          await waitSocketRetry(150, signal)
+          if (!signal?.aborted && !timeout.aborted) continue
+        }
+        const cancelled = signal?.aborted === true
+        throw new PlaneBoardError(cancelled ? 'cancelled' : 'request-failed', cancelled ? 'The Plane request was cancelled.' : 'Could not reach Plane.', { uncertain: write })
+      }
     }
     if (!response?.ok) {
       const status = Number.isInteger(response?.status) ? response.status : undefined

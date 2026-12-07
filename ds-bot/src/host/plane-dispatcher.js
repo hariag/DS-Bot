@@ -48,6 +48,40 @@ const FETCH_ERROR_CODES = new Set([
   'SELF_SIGNED_CERT_IN_CHAIN', 'UNABLE_TO_GET_ISSUER_CERT', 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
   'ERR_TLS_CERT_ALTNAME_INVALID', 'ERR_TLS_HANDSHAKE_TIMEOUT', 'ERR_SSL_WRONG_VERSION_NUMBER', 'ERR_SSL_CERTIFICATE_VERIFY_FAILED',
 ])
+const TRANSIENT_RETRY_CODES = new Set(['ECONNRESET', 'ECONNABORTED', 'EPIPE', 'UND_ERR_SOCKET'])
+
+function isTransientRetryError(error) {
+  const pending = new Set()
+  const enqueue = candidate => {
+    if (pending.size < FETCH_ERROR_LIMIT && candidate !== null && typeof candidate === 'object') pending.add(candidate)
+  }
+  enqueue(error)
+  for (const candidate of pending) {
+    try {
+      if (TRANSIENT_RETRY_CODES.has(candidate.code)) return true
+      enqueue(candidate.cause)
+      if (Array.isArray(candidate.errors)) {
+        for (let index = 0; index < Math.min(candidate.errors.length, FETCH_ERROR_LIMIT) && pending.size < FETCH_ERROR_LIMIT; index++) {
+          enqueue(candidate.errors[index])
+        }
+      }
+    } catch { /* ignore unreadable foreign error wrappers */ }
+  }
+  return false
+}
+
+function waitRetry(ms, signal) {
+  return new Promise(resolve => {
+    if (signal?.aborted) { resolve(); return }
+    const onAbort = () => { clearTimeout(timer); resolve() }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener?.('abort', onAbort)
+      resolve()
+    }, ms)
+    timer.unref?.()
+    signal?.addEventListener?.('abort', onAbort, { once: true })
+  })
+}
 
 function fetchFailureMessage(error) {
   const labels = new Set()
@@ -412,10 +446,17 @@ export function install(rt) {
   async function plane(project, path, stage, token, signal) {
     const failure = (message, status) => Object.assign(new Error(message), { planeStage: stage, planeStatus: status })
     let res
-    try {
-      res = await fetch(project.baseUrl + path, { headers: { 'X-API-Key': token, Accept: 'application/json' }, signal, redirect: 'error' })
-    } catch (error) {
-      throw failure(fetchFailureMessage(error))
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        res = await fetch(project.baseUrl + path, { headers: { 'X-API-Key': token, Accept: 'application/json' }, signal, redirect: 'error' })
+        break
+      } catch (error) {
+        if (attempt === 0 && !signal?.aborted && isTransientRetryError(error)) {
+          await waitRetry(250, signal)
+          if (!signal?.aborted) continue
+        }
+        throw failure(fetchFailureMessage(error))
+      }
     }
     if (!res.ok) throw failure(Number.isInteger(res.status) ? `Plane HTTP ${res.status}` : 'Plane HTTP error', res.status)
     try { return await res.json() } catch (error) {
