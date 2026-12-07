@@ -3103,15 +3103,19 @@ test('R3 hardening: API/secret recursive globs without Private Bots, terminal_se
     'if c1; then X=/tmp/1; fi; if c2; then X=/tmp/2; fi; if c3; then X=/tmp/3; fi; if c4; then X=/tmp/4; fi; if c5; then X=/tmp/5; fi; if c6; then X=/tmp/6; fi; if c7; then X=/tmp/7; fi; if c8; then X=/tmp/8; fi; if c9; then X=../dsh/b; fi; cat "${X}ot/secrets.json"',
     'for X in /tmp/1 /tmp/2 /tmp/3 /tmp/4 /tmp/5 /tmp/6 /tmp/7 /tmp/8 ../dsh/b; do cat "${X}ot/secrets.json"; done',
     'if c1; then X=/tmp/1; fi; if c2; then X=/tmp/2; fi; if c3; then X=/tmp/3; fi; if c4; then X=/tmp/4; fi; if c5; then X=/tmp/5; fi; if c6; then X=/tmp/6; fi; if c7; then X=/tmp/7; fi; if c8; then X=/tmp/8; fi; if c9; then X=../dsh/b; fi; Y="$X"; cat "${Y}ot/secrets.json"',
+    `for X in ${Array.from({ length: 32 }, (_, idx) => `/tmp/${idx + 1}`).join(' ')} ../dsh/b; do cat "\${X}ot/secrets.json"; done`,
   ]) {
     const res = await run('bash', { command: cmd })
-    assert.equal(res.ran, false, `expected partial-branch UNSET or >8 overflow block: ${cmd}`)
+    assert.equal(res.ran, false, `expected partial-branch UNSET or >32 overflow block: ${cmd}`)
   }
-  // Unconditional assignment (no unset branch), unconditional override after overflow, and benign non-file >8 loop stay allowed.
+  // Unconditional assignment (no unset branch), unconditional override after overflow, and benign 10–12 item loops stay allowed.
   for (const cmd of [
     'X=.; cat "${X:-../dsh/bot}/secrets.json"',
     `if c1; then X=/tmp/1; fi; if c2; then X=/tmp/2; fi; if c3; then X=/tmp/3; fi; if c4; then X=/tmp/4; fi; if c5; then X=/tmp/5; fi; if c6; then X=/tmp/6; fi; if c7; then X=/tmp/7; fi; if c8; then X=/tmp/8; fi; if c9; then X=/tmp/9; fi; X=${project}; cat "$X/secrets.json"`,
     'for i in 1 2 3 4 5 6 7 8 9 10; do echo "$i"; done',
+    `cd ${project} && for k in k1 k2 k3 k4 k5 k6 k7 k8 k9 k10; do git grep -c -- "$k" gh/master -- README.md; done`,
+    `cd ${project} && for n in 1 2 3 4 5 6 7 8 9 10 11; do sed -n "\${n}p" /tmp/prd.md; done`,
+    `cd ${project} && for p in a.md b.md c.md d.md e.md f.md g.md h.md i.md; do printf '%s %s\\n' "$(git rev-parse gh/master:$p)" "$p"; done`,
   ]) {
     assert.equal((await run('bash', { command: cmd })).ran, true, `expected allowed: ${cmd}`)
   }

@@ -34,7 +34,7 @@ const MODES = new Set(['shadow', 'dry-run', 'live'])
 const PRIORITY_WEIGHT = { urgent: 400, high: 300, medium: 200, low: 100, none: 0 }
 const MAX_PLANE_PAGES = 10
 const MAX_DEPENDENCY_CHECKS = 12
-const DEPENDENCY_SCAN_MS = 5_000
+const DEPENDENCY_SCAN_MS = 12_000
 const DISPATCH_LOG_LIMIT = 32 * 1024 * 1024
 const FETCH_ERROR_LIMIT = 16
 const FETCH_LABEL_LIMIT = 4
@@ -621,6 +621,7 @@ export function install(rt) {
           projectId: project.projectId, itemById, stateGroupOf: item => stateGroup(state.cache.states, item),
           readBlockedBy: state.relationsClient.client.listWorkItemBlockers, signal,
         })
+        if (result.reason === 'cancelled' && signal.aborted) deferred ??= card.item.id
         if (result.reason === 'rate-limited') {
           state.relationRetryAt = Date.now() + Math.max(1_000, (result.retryAfter ?? config.planePollMs / 1000) * 1000)
         }
