@@ -31352,6 +31352,15 @@ var speakerOf = (line) => line.botId !== void 0 && USER_NAMES.includes(String(li
 var NAME_GOES_ON = /^(?:[a-z0-9_\-/\\]|\.[a-z0-9_-])/i;
 var ADDRESS_BEFORE = /[a-z0-9_./]/i;
 var LITERAL = /```[\s\S]*?(?:```|$)|`[^`\n]*`|\[[^\]\n]*\]\([^)\s]*(?:\s+(?:"[^"\n]*"|'[^'\n]*'))?\)/g;
+var BOT_LINK = /^\[[^\]\n]*\]\(https:\/\/bots\.local\/([a-z0-9_-]+)\)$/i;
+function linkedBotIds(text) {
+  const value = String(text ?? "");
+  return [...value.matchAll(LITERAL)].flatMap((match) => {
+    if (value[match.index - 1] === "!" || value[match.index - 1] === "\\") return [];
+    const id = BOT_LINK.exec(match[0])?.[1];
+    return id ? [id] : [];
+  });
+}
 var fitsAt = (text, at2, word) => text.slice(at2, at2 + word.length).toLowerCase() === word.toLowerCase() && !NAME_GOES_ON.test(text.slice(at2 + word.length));
 var overlaps = (spans, start, end) => spans.some((span) => start < span.end && span.start < end);
 function nameProblem(name) {

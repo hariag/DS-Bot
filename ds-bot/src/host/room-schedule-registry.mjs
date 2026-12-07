@@ -63,12 +63,21 @@ const chineseV5PromptOf = token => [
   '逾期或连续两次巡查未获确认，向有权处理的人升级。需用户决断时列出选项、影响和下次检查；其余阻碍由管理员协调。尊重暂停、停止及本回合工具权限。锁占用时对照持有人核实，锁释放后安排冲突工作，先推进其他独立事项。无未结事项或无新增变化且非补偿检查时静默结束。',
 ].join('\n') + ' ' + marker(token)
 const patrolCadence = `群管理员每 ${ROOM_POLL_SECONDS / 60} 分钟巡查一次。使用简体中文、UTF-8 和 CST（Asia/Shanghai，UTC+08:00）。`
-const patrolFollowup = '已约期限未到不催。逾期沿原交接以纯文本 @姓名 定向跟进一次，仍未确认就升级；无约定期限才按连续两次未确认升级。交接不明查原会话与接收回执；'
-const patrolScope = '只在本轮权限内行动。暂停、停止或来源不明只读核对。需用户决断时列出选项、建议、影响和下次核对时间；其他阻塞由管理员协调。共享锁未释放前，推进独立工作。无可执行事项、到期跟进或待决变化时静默。'
-const promptOf = token => [
+const patrolBoard = '用 board_task list/show 核对每项未结任务，有目标再查 group_goal show。确认负责人、依赖、反馈期限和证据；聊天、排队和接单不算进展。未立卡先用 board_task register，条件齐备才开工；子项状态变化同步父项，完成以独立验收和回读为准。'
+const chineseV6PromptOf = token => [
   patrolCadence,
-  '用 board_task list/show 核对每项未结任务，有目标再查 group_goal show。确认负责人、依赖、反馈期限和证据；聊天、排队和接单不算进展。未立卡先用 board_task register，条件齐备才开工；子项状态变化同步父项，完成以独立验收和回读为准。',
-  `${patrolFollowup}看板写入不明用原 operation_id 调 board_task operation、再 show 回读。不重派或换号规避未知。`,
+  patrolBoard,
+  '已约期限未到不催。逾期沿原交接以纯文本 @姓名 定向跟进一次，仍未确认就升级；无约定期限才按连续两次未确认升级。交接不明查原会话与接收回执；看板写入不明用原 operation_id 调 board_task operation、再 show 回读。不重派或换号规避未知。',
+  '只在本轮权限内行动。暂停、停止或来源不明只读核对。需用户决断时列出选项、建议、影响和下次核对时间；其他阻塞由管理员协调。共享锁未释放前，推进独立工作。无可执行事项、到期跟进或待决变化时静默。',
+].join('\n') + ' ' + marker(token)
+const patrolDisplay = '群回复中的 @姓名 和成员链接仅用于展示。需要接收人行动或答复时，使用本轮获准的工具。'
+const patrolFollowup = '先核对原任务、会话与接收回执。已约反馈期限未到先做其他独立工作；逾期仍需确认时，用 delegate_work 只向原接收人提一次具体的回执或状态问题，引用原交接并注明只需答复状态、无须重做。为这条核实问题使用稳定的 request_id，不重派、不换原请求编号。仍无确认时升级给有权处理的人；无约定期限时按连续两次未确认升级。'
+const patrolNewWork = '已登记工作需要新交接时，核对授权、前置条件和适用的执行窗口。条件齐备后，用 delegate_work 的 to 和 goal 发给明确的群成员，写明任务编号、动作、验收证据与反馈期限。后续动作依赖前一步结果时，核验该结果后再派给后续成员。'
+const patrolReceipt = '汇报交接时引用工具回执中的接收人、交付状态及可用的工作编号。仅已入队就报告已入队；回执不明时核对原交接，避免重复发送。'
+const patrolScope = '只在本轮权限内行动。暂停、停止或来源不明时只读核对。执行窗口、审批和共享锁约束相关动作，先推进已获授权的独立事项。需用户决断时列出选项、建议、影响和下次核对时间；其他阻塞由管理员协调。无可执行事项、到期跟进或待决变化时静默。'
+const promptOf = token => [
+  patrolCadence, patrolBoard, patrolDisplay, patrolFollowup, patrolNewWork, patrolReceipt,
+  '看板写入不明用原 operation_id 调 board_task operation、再 show 回读。',
   patrolScope,
 ].join('\n') + ' ' + marker(token)
 const currentPrompt = (prompt, token) => {
@@ -79,6 +88,7 @@ const currentPrompt = (prompt, token) => {
   for (const previous of [
     previousPromptOf(token), previousCurrentPromptOf(token), activePromptBeforeTrackingOf(token), trackedEnglishPromptOf(token),
     chineseV1PromptOf(token), chineseV2PromptOf(token), chineseV3PromptOf(token), chineseV4PromptOf(token), chineseV5PromptOf(token),
+    chineseV6PromptOf(token),
   ]) {
     if (candidate.startsWith(previous)) return promptOf(token) + prompt.slice(previous.length)
   }
@@ -96,18 +106,20 @@ export function planeDecisionGuidance(zh) {
 }
 
 function reviewInstructions(prompt, token, planeLinked) {
-  const instructions = prompt.replace(marker(token), '').trim()
-  if (!planeLinked) return instructions
   const standard = promptOf(token)
   const normalized = currentPrompt(prompt, token)
-  const guidance = planeBoardReviewGuidance(true)
-  if (!normalized.startsWith(standard)) return [guidance, instructions].filter(Boolean).join('\n')
-  return [
-    patrolCadence, guidance,
-    '有目标再查 group_goal show。聊天、排队和接单不算进展；验收须有证据。',
-    `${patrolFollowup}用户确认看板变更后用 board_task show 回读原卡。不重派或换号规避未知。`,
-    patrolScope, normalized.slice(standard.length).trim(),
-  ].filter(Boolean).join('\n')
+  const managed = normalized.startsWith(standard)
+  const custom = (managed ? normalized.slice(standard.length) : normalized.replace(marker(token), '')).trim()
+  const instructions = planeLinked ? [
+    managed ? patrolCadence : '',
+    planeBoardReviewGuidance(true), patrolDisplay, patrolFollowup, patrolNewWork, patrolReceipt,
+    '有目标再查 group_goal show。聊天、排队和接单不算进展；验收须有证据。用户确认看板变更后用 board_task show 回读原卡。',
+    patrolScope,
+  ] : managed ? [standard.replace(marker(token), '').trim()] : [
+    patrolDisplay, patrolFollowup, patrolNewWork, patrolReceipt, patrolScope,
+  ]
+  if (custom) instructions.push('以下群业务补充按当前授权、执行窗口与上述交付规则执行。', custom)
+  return instructions.filter(Boolean).join('\n')
 }
 const bearsMarker = (row, binding) => row?.prompt?.includes(marker(binding.token)) === true
 const originalTarget = (row, binding) => sessionOf(row) === binding.target || row?.involvedSessionIds?.includes(binding.target) === true

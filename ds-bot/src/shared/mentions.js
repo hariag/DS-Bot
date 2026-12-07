@@ -18,6 +18,18 @@ const ADDRESS_BEFORE = /[a-z0-9_./]/i
 // Code and Markdown links, with or without a title, are literal text.
 const LITERAL = /```[\s\S]*?(?:```|$)|`[^`\n]*`|\[[^\]\n]*\]\([^)\s]*(?:\s+(?:"[^"\n]*"|'[^'\n]*'))?\)/g
 
+const BOT_LINK = /^\[[^\]\n]*\]\(https:\/\/bots\.local\/([a-z0-9_-]+)\)$/i
+
+// These navigation links are only useful for explaining zero-wake replies.
+export function linkedBotIds(text) {
+  const value = String(text ?? '')
+  return [...value.matchAll(LITERAL)].flatMap(match => {
+    if (value[match.index - 1] === '!' || value[match.index - 1] === '\\') return []
+    const id = BOT_LINK.exec(match[0])?.[1]
+    return id ? [id] : []
+  })
+}
+
 const fitsAt = (text, at, word) => text.slice(at, at + word.length).toLowerCase() === word.toLowerCase()
   && !NAME_GOES_ON.test(text.slice(at + word.length))
 const overlaps = (spans, start, end) => spans.some(span => start < span.end && span.start < end)

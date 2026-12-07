@@ -470,13 +470,19 @@ test('v1.2 members receive a scoped Chinese goal ledger and administrators keep 
   const block = host.rt.goalBlock(room, admin, { nudge: true })
   assert.match(block, /review_fingerprint=[a-f0-9]{64}/)
   assert.match(block, /未核实填未知、review_complete=false/)
+  assert.match(block, /用 delegate_work 将就绪任务独立交给对应的群成员/)
+  assert.match(block, /核对工具回执后再报告已派出/)
+  assert.match(block, /回复中的 @姓名 和 Bot 链接只用于展示/)
+  assert.match(block, /任务编号和指纹调用 group_goal review-follow-up 核实状态/)
+  assert.match(block, /先用 board_task register 登记，再用 delegate_work 派工/)
   assert.equal(block.split('交接不明只查原回执').length, 2)
   assert.doesNotMatch(block, /You run this goal|Current goal binding|Apply each saved goal rule/)
   room.goal.reviewAttempt = { id:'r-test', adminId:admin.id, scheduledPrompt:'只核对本群签收记录。' }
   const inspection = host.rt.goalBlock(room, admin, { nudge: true, inspectOnly: true, reviewId:'r-test' })
   assert.match(inspection, /本回合禁止 delegate_work/)
   assert.match(inspection, /只核对本群签收记录/)
-  assert.doesNotMatch(inspection, /必须派工|先用 board_task register 登记再通知开工/)
+  assert.doesNotMatch(inspection, /必须派工|board_task register/)
+  assert.match(inspection, /调用 review-follow-up 一次。工具会向符合条件的收件人发出状态核查并返回回执/)
   const other = host.rt.goalBlock(room, admin, { nudge: true, reviewId:'other' })
   assert.doesNotMatch(other, /只核对本群签收记录/)
   room.goal.status = 'paused'
@@ -494,6 +500,15 @@ test('ordinary goal nudges distinguish Plane preparation from local board regist
   const readNudge = () => host.rt.goalBlock(room, admin, { nudge: true })
 
   assert.match(readNudge(), /board_task register/u)
+
+  admin.instructions = 'Operations administrator'
+  const localEnglishNudge = readNudge()
+  assert.match(localEnglishNudge, /Use delegate_work to assign each ready task to its exact group owner/)
+  assert.match(localEnglishNudge, /Check the tool receipt before reporting the handoff as sent/)
+  assert.match(localEnglishNudge, /Plain @Name and Bot links in that reply are display-only/)
+  assert.match(localEnglishNudge, /call group_goal review-follow-up with the task ID and fingerprint from show/)
+  assert.match(localEnglishNudge, /Register the task with board_task register before assigning implementation with delegate_work/)
+  admin.instructions = '团队章程 v1.2'
 
   host.rt.state.planeSessionProjects = { 'room:r1': { id: 'fixture-plane-project' } }
   const planeNudge = readNudge()
