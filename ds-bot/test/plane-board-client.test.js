@@ -307,3 +307,25 @@ test('authoritative blocker reads do not treat unavailable routes or malformed r
   const malformed = clientWith(() => response({ results: [] })).client
   await assert.rejects(malformed.listWorkItemBlockers('task'), { code: 'invalid-response' })
 })
+
+test('authoritative blocker reads accept duplicate and relates_to keys returned by v1 relations', async () => {
+  const { client } = clientWith(({ path }) => {
+    if (path.endsWith('/dependencies/')) return response({}, 404)
+    if (path.endsWith('/work-items/task/relations/')) {
+      return response({
+        blocking: [{ project_id: PROJECT, issue_id: 'child' }],
+        blocked_by: [{ project_id: PROJECT, issue_id: 'parent' }],
+        duplicate: [],
+        relates_to: [],
+        start_after: [],
+        start_before: [],
+        finish_after: [],
+        finish_before: [],
+      })
+    }
+    assert.fail(`unexpected path: ${path}`)
+  })
+  assert.deepEqual(await client.listWorkItemBlockers('task'), [
+    { id: 'parent', projectId: PROJECT },
+  ])
+})

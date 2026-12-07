@@ -4,6 +4,7 @@ const COMMENT_PAGE_SIZE = 25
 const COMMENT_PAGE_LIMIT = 5
 const HTTP_CODES = new Map([[400, 'invalid-request'], [401, 'unauthorized'], [402, 'feature-unavailable'], [403, 'forbidden'], [404, 'not-found'], [405, 'method-not-allowed'], [409, 'conflict'], [429, 'rate-limited']])
 const DEPENDENCY_TYPES = new Set(['blocking', 'blocked_by', 'start_before', 'start_after', 'finish_before', 'finish_after'])
+const RELATION_TYPES = new Set([...DEPENDENCY_TYPES, 'duplicate', 'relates_to'])
 
 export class PlaneBoardError extends Error {
   constructor(code, message, { status, uncertain = false, retryAfter } = {}) {
@@ -324,7 +325,7 @@ export function createPlaneBoardClient({ baseUrl, workspace, projectId, getToken
 
   function blockingLinks(value) {
     if (!value || typeof value !== 'object' || Array.isArray(value) ||
-        Object.entries(value).some(([kind, links]) => !DEPENDENCY_TYPES.has(kind) || !Array.isArray(links))) throw malformed()
+        Object.entries(value).some(([kind, links]) => !RELATION_TYPES.has(kind) || !Array.isArray(links))) throw malformed()
     return (value.blocked_by ?? []).map(link => {
       const id = link?.issue_id ?? recordId(link)
       const owner = link?.project_id ?? link?.project

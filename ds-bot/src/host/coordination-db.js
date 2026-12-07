@@ -1045,15 +1045,6 @@ export function openCoordinationDb({
     listReadyBot: db.prepare('SELECT * FROM ready WHERE bot_id = ? ORDER BY priority_rank ASC, enqueued_at ASC, work_id ASC LIMIT ?'),
     listReadyAllUnbounded: db.prepare('SELECT * FROM ready ORDER BY priority_rank ASC, enqueued_at ASC, work_id ASC'),
     listReadyBotUnbounded: db.prepare('SELECT * FROM ready WHERE bot_id = ? ORDER BY priority_rank ASC, enqueued_at ASC, work_id ASC'),
-    hasWorkspaceWriteConflict: db.prepare(`
-      SELECT work_id FROM works
-      WHERE status = 'running'
-        AND kind <> 'foreground'
-        AND workspace_mode = 'write'
-        AND workspace_dir = ?
-        AND work_id <> ?
-      LIMIT 1
-    `),
     countOpenRequiredWaits: db.prepare("SELECT COUNT(*) AS n FROM waits WHERE work_id = ? AND status = 'open' AND required = 1"),
     // Counts only required waits whose target can still progress on its own:
     // dead/missing targets and held (`paused`/`needs_verification`/`stopping`) call children
@@ -2164,7 +2155,6 @@ export function openCoordinationDb({
     botId,
     workId,
     owner,
-    respectWorkspaceLock = false,
     excludeWorkIds,
     excludeSessionIds,
   } = {}) {
@@ -2189,11 +2179,6 @@ export function openCoordinationDb({
           continue
         }
         if (excludedSessions && work.kind !== 'foreground' && work.session_id && excludedSessions.has(work.session_id)) continue
-        // Foreground chat is never blocked by background writable tasks on the same folder.
-        if (respectWorkspaceLock && work.kind !== 'foreground' && work.workspace_mode === 'write' && work.workspace_dir) {
-          const conflict = stmt.hasWorkspaceWriteConflict.get(work.workspace_dir, work.work_id)
-          if (conflict) continue
-        }
 
         const ts = now()
         const claimToken = `clm_${idGenerator()}`
