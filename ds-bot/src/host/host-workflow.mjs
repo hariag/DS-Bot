@@ -10,6 +10,7 @@ export function installHostWorkflow(rt, { defineTool, getStore, run, verifyBindi
     invoke(exec, args) { return run(async () => {
       if (closed || typeof getStore !== 'function') throw new Error('Task service is unavailable')
       if (args.action === 'report_user_decisions') return rt.reportPlaneUserDecisions(exec, args)
+      if (args.action === 'review_plane_work') return rt.reportPlaneProgress(exec, args)
       const plane = await rt.planeBoardTool?.(exec, args)
       if (plane !== undefined) return plane
       const store = await getStore()

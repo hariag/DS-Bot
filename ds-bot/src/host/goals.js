@@ -1843,7 +1843,7 @@ export function install(rt) {
   // each occurrence once per room, including skips and uncertain admissions.
   // The watermark also survives part rotation, restarts and goal replacement.
   const receivingRooms = new Set()
-  async function runScheduledRoomReview(room, occurrenceKey, agent, openingMessageId, verifiedPrompt, nativeOpening) {
+  async function runScheduledRoomReview(room, occurrenceKey, agent, openingMessageId, verifiedPrompt, nativeOpening, { actionWake } = {}) {
     let identity
     try { identity = JSON.parse(occurrenceKey) } catch { return 'invalid' }
     if (!Array.isArray(identity) || identity.length !== 2 || typeof identity[0] !== 'string' || !identity[0]
@@ -1852,6 +1852,9 @@ export function install(rt) {
     const at = Date.parse(identity[1])
     if (!Number.isSafeInteger(at) || !room || !agent || agent.session?.id !== rt.sessionOfRoom(room)
       || rt.roomOf(room.id) !== room || reviewDisposed || rt.readOnly() !== undefined) return 'invalid'
+    const validWake = () => actionWake === undefined || (Date.parse(actionWake.scheduledAt) === at
+      && Date.now() >= actionWake.notBefore && rt.managedRoomSchedule?.(identity[0], agent.session.id)?.actionWake?.token === actionWake.token)
+    if (!validWake()) return 'invalid'
     const previous = room.scheduledReviewOccurrence
     const retryingRecordedNonAdmission = previous?.at === at && previous.key === occurrenceKey
       && ['busy', 'pending'].includes(previous.outcome)
@@ -1861,7 +1864,7 @@ export function install(rt) {
     const now = Date.now()
     const goal = room.goal
     const activeRoom = () => !reviewDisposed && rt.readOnly() === undefined && rt.roomOf(room.id) === room
-      && agent.session?.id === rt.sessionOfRoom(room) && room.goal === goal && !stopsPending.has(room.id)
+      && agent.session?.id === rt.sessionOfRoom(room) && room.goal === goal && !stopsPending.has(room.id) && validWake()
     const patrolBlocker = () => {
       let reason = 'other'
       const onBlocked = category => { reason = category }
@@ -1909,7 +1912,7 @@ export function install(rt) {
       if (goal.status === 'complete') return await result('completed')
       if (!reviewEligible(goal)) return await result('paused')
       // A scheduled reminder may open a review only when the goal’s next review is due.
-      if (!goal.reviewAttempt && !reviewIsDue(goal, now)) return await result('fresh')
+      if (!goal.reviewAttempt && !actionWake && !reviewIsDue(goal, now)) return await result('fresh')
       const admin = rt.botOf(room.admin)
       if (!admin) return await result('invalid')
       const id = randomUUID()
@@ -2006,7 +2009,8 @@ export function install(rt) {
         if (managed && (managed.scheduleId !== currentSchedule?.id || managed.sessionId !== sessionId || managed.adminId !== room.admin)) continue
         if (originalKey) {
           if (!managed || retryableNativeReviewKey(currentSchedule, occurrence, goal.id) !== originalKey) continue
-          const outcome = await runScheduledRoomReview(room, originalKey, agent, undefined, managed.instructions)
+          const outcome = await runScheduledRoomReview(room, originalKey, agent, undefined, managed.instructions,
+            undefined, { actionWake:managed.actionWake })
           if (outcome === 'admitted') rt.warn?.('ds-bot: resumed the original scheduled review for %s after the room quieted', room.id)
           continue
         }

@@ -67,7 +67,9 @@ export function installRoomScheduleDelivery(rt) {
   const known = id => rt.isManagedRoomScheduleId?.(id) === true
   function bindingFor(entry, sessionId) {
     const binding = rt.managedRoomSchedule?.(entry.schedule_id, sessionId)
-    if (binding && binding.prompt === entry.reminder_prompt) return binding
+    if (binding && binding.prompt === entry.reminder_prompt
+      && (!binding.actionWake || (Date.parse(entry.occurrence_at) === Date.parse(binding.actionWake.scheduledAt)
+        && Date.now() >= binding.actionWake.notBefore))) return binding
   }
   const busy = (room, messageId, opening) => !room || rt.readOnly?.() !== undefined || rt.roomBusyForPatrol(room, messageId, opening)
   const planeLinkedFor = room => rt.hasPlaneBoardAssociation?.(room.id) === true
@@ -165,10 +167,10 @@ export function installRoomScheduleDelivery(rt) {
           const room = rt.roomOf(binding.roomId)
           if (room) supersedeRetry(room.id, Date.parse(entry.occurrence_at))
           const occupied = ordinary || busy(room, message.id)
-          if (room && planeLinkedFor(room) && rt.readOnly?.() === undefined && (occupied || !room.goal)) {
+          if (room && planeLinkedFor(room) && rt.readOnly?.() === undefined && (binding.actionWake || occupied || !room.goal)) {
             // A board-only pre-step would open an empty root turn and could
             // leave later ordinary input parked while its Plane read waits.
-            const reason = ordinary ? 'competing-traffic' : occupied ? 'room-busy' : 'board-only'
+            const reason = ordinary ? 'competing-traffic' : occupied ? 'room-busy' : binding.actionWake ? 'action-wake' : 'board-only'
             deferNativePlaneReview(target.session, room, binding, entry, reason)
             return false
           }
@@ -218,9 +220,10 @@ export function installRoomScheduleDelivery(rt) {
       try {
         const snapshot = await rt.planeRoomReviewSnapshot(room.id, AbortSignal.timeout(8000))
         if (snapshot.projectId !== projectId) return 'invalid'
+        if (binding.actionWake && snapshot.inventory?.terminalWorkItemIds?.has(binding.actionWake.taskId)) return 'invalid'
         planeSnapshot = snapshot
         boardResult = `plane-read open=${snapshot.open} included=${snapshot.items.length}`
-        const batch = rt.previewPlanePatrolCoverage?.(room.id, exchangeId, snapshot)
+        const batch = rt.previewPlanePatrolCoverage?.(room.id, exchangeId, snapshot, { taskId:binding.actionWake?.taskId })
         evidence = '\n\n本轮由宿主只读拉取当前关联 Plane 的未结工作项。用 board_task show 核实本轮清单的原卡及最新评论。\n'
           + JSON.stringify({ open: snapshot.open, items: batch?.items ?? snapshot.items, ...(batch?.outside ? { nextRounds: batch.outside } : {}) })
       } catch (error) {
@@ -257,7 +260,8 @@ export function installRoomScheduleDelivery(rt) {
         afterAdmission() {
           admitted = true
           if (planeLinked) Promise.resolve(rt.beginPlanePatrolCoverage?.(target, room.id, exchangeId, planeSnapshot,
-            { rateLimited:boardResult === 'plane-read-failed code=rate-limited' }))
+            { rateLimited:boardResult === 'plane-read-failed code=rate-limited', requireProgress:true,
+              ...(binding.actionWake ? { taskId:binding.actionWake.taskId } : {}) }))
             .catch(error => rt.warn?.('ds-bot: Plane patrol state could not be saved for %s: %s', room.id, error?.message || error))
           if (boardResult) rt.noteFailure?.({ level:'info', where:'room-schedule', sessionId:target,
             text:`scheduled Plane board check queued room=${room.id} occurrence=${occurrenceAt} ${boardResult}` })
@@ -341,7 +345,9 @@ export function installRoomScheduleDelivery(rt) {
         // A no-goal occurrence already owns the durable claim. If the room turns
         // busy before delivery, retry only its board check, never the claim.
         const outcome = retry.boardOnly || (durable && boardPending(currentRoom, key))
-          ? 'no-goal' : await rt.runScheduledRoomReview(currentRoom, key, currentAgent, undefined, currentBinding.instructions ?? currentBinding.prompt, undefined)
+          ? 'no-goal' : await rt.runScheduledRoomReview(currentRoom, key, currentAgent, undefined,
+            currentBinding.instructions ?? currentBinding.prompt, undefined,
+            ...(currentBinding.actionWake ? [{ actionWake:currentBinding.actionWake }] : []))
         if (outcome === 'no-goal') retry.boardOnly = true
         return retry.boardOnly && current() ? checkBoardWithoutGoal(currentRoom, currentBinding, key, undefined, currentAgent) : outcome
       })()
@@ -355,7 +361,7 @@ export function installRoomScheduleDelivery(rt) {
           if (durable) warnDeferred(at, 'pending', 'retry-failed')
           else rt.warn?.('ds-bot: deferred group check in %s failed: %s', room.id, error)
         })
-    }, Math.min(90_000, 15_000 + tries * 15_000))
+    }, reason === 'action-wake' ? 0 : Math.min(90_000, 15_000 + tries * 15_000))
     retry.timer.unref?.()
     retriggers.set(room.id, retry)
   }
@@ -442,7 +448,8 @@ export function installRoomScheduleDelivery(rt) {
         const durable = planeLinkedFor(room)
         if (!busy(room, message.id, agent.id)) {
           const result = durable && boardPending(room, key) ? 'no-goal'
-            : await rt.runScheduledRoomReview(room, key, agent, message.id, binding.instructions ?? binding.prompt, message)
+            : await rt.runScheduledRoomReview(room, key, agent, message.id, binding.instructions ?? binding.prompt, message,
+              ...(binding.actionWake ? [{ actionWake:binding.actionWake }] : []))
           // Use this claimed native step for the verified root relay. DSH can
           // park a new followup forever if the opening step returns empty.
           if (result?.outcome === 'admitted' && result.message) {

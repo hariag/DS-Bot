@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { createPlaneBoardClient, PlaneBoardError } from './plane-board-client.js'
+import { checkPlaneReadiness, planeOwnerRoles } from './plane-readiness.js'
 
 const source = 'ds-bot-board'
 const revision = values => createHash('sha256').update(JSON.stringify(values)).digest('hex').slice(0, 24)
@@ -531,6 +532,17 @@ export function install(rt, { createClient = createPlaneBoardClient } = {}) {
     } catch { /* The saved project may be unavailable. */ }
   }
 
+  rt.resolvePlaneBlockerWaitScope = ({ roomId, projectKey }) => {
+    const room = rt.roomOf(roomId)
+    if (!room || room.goal?.status === 'paused' || rt.readOnly?.() !== undefined) return undefined
+    try {
+      const binding = bindingOf({ kind: 'room', id: roomId })
+      if (binding && connectionKeyOf(binding) === projectKey) {
+        return { baseUrl: binding.baseUrl, workspace: binding.workspace, projectId: binding.id }
+      }
+    } catch { /* A rebound or unavailable project cannot wake the old review. */ }
+  }
+
   rt.planeRoomReviewSnapshot = async (roomId, signal) => {
     const scope = { kind: 'room', id: roomId }
     const binding = requireBinding(scope)
@@ -563,6 +575,50 @@ export function install(rt, { createClient = createPlaneBoardClient } = {}) {
     return Object.defineProperty({ projectId: binding.id, open: open.length, items: open.slice(0, 40) }, 'inventory', {
       value: { projectItemIds: new Set(items.map(item => item.id)), states: stateById, reviewItems: open, terminalWorkItemIds },
     })
+  }
+
+  rt.isPlanePreparationOwner = (roomId, task, owner) => {
+    const binding = bindingOf({ kind: 'room', id: roomId })
+    if (!binding || task.commentEvidence?.projectId !== binding.id) return false
+    return planeOwnerRoles(task.description).some(role => {
+      const target = Object.hasOwn(binding.roles ?? {}, role) ? binding.roles[role] : role
+      return target === owner || rt.findBot?.(target)?.name === owner
+    })
+  }
+
+  rt.planeProgressReadiness = async (exec, roomId, task, comment) => {
+    const scope = { kind: 'room', id: roomId }
+    const binding = requireBinding(scope)
+    if (!recordId(task.id) || task.commentEvidence?.projectId !== binding.id) return { status: 'out-of-project' }
+    const api = clients(binding)
+    const timeout = AbortSignal.timeout(10000)
+    const signal = exec?.signal ? AbortSignal.any([timeout, exec.signal]) : timeout
+    const options = { signal }
+    const stillBound = () => connectionKeyOf(requireBinding(scope, binding.id, keyOf(binding))) === connectionKeyOf(binding)
+    try {
+      const [items, states, item] = await Promise.all([api.listWorkItems(undefined, options), api.listStates(options), api.getWorkItem(task.id, options)])
+      const itemById = new Map(items.map(record => [record.id, record]))
+      const stateById = new Map(states.map(state => [state.id, state]))
+      if (!stillBound() || !itemById.has(task.id) || item.id !== task.id
+        || [item.project_id, item.project].some(owner => owner != null && (typeof owner === 'string' ? owner : owner.id) !== binding.id)) {
+        return { status: 'out-of-project' }
+      }
+      let blockers
+      const readiness = await checkPlaneReadiness(task.id, {
+        projectId: binding.id, itemById, stateGroupOf: record => stateById.get(stateId(record))?.group, signal,
+        readBlockedBy: async (id, request) => (blockers = await api.listWorkItemBlockers(id, request)),
+      })
+      if (readiness.status !== 'ready') return readiness
+      if (!stillBound() || taskRevision(item, blockers.map(blocker => blocker.id)) !== task.revision) return { status: 'revision-changed' }
+      if (comment !== undefined) {
+        const { comments } = await api.listWorkItemComments(task.id, options)
+        const same = comments.find(entry => entry.id === comment.id)
+        if (!same || commentView(same).text !== comment.text) return { status: 'evidence-changed' }
+      }
+      return stillBound() ? readiness : { status: 'out-of-project' }
+    } catch {
+      return { status: 'unavailable' }
+    }
   }
 
   rt.planeBoardTool = async (exec, args) => {

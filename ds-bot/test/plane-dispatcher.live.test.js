@@ -284,8 +284,10 @@ test('Plane polls each bound project independently and namespaces duplicate card
     const project = projects.find(item => item.projectId === projectId)
     assert.equal(options.headers['X-API-Key'], project.tokenName)
     assert.equal(options.redirect, 'error')
-    requests.push({ projectId, endpoint, paged })
+    const relations = url.pathname.endsWith('/dependencies/')
+    requests.push({ projectId, endpoint: relations ? 'dependencies' : endpoint, paged })
     if (projectId === 'two' && unavailable) return { ok: false, status: 503 }
+    if (relations) return { ok: true, json: async () => ({ blocked_by: [{ id: 'dependency', project_id: projectId }] }) }
     if (projectId === 'two' && endpoint === 'work-items') return { ok: false, status: 404 }
     let results = endpoint === 'states'
       ? paged ? [{ id: 'done', group: 'completed' }] : [{ id: 'todo', group: 'unstarted' }]
@@ -349,4 +351,181 @@ test('Plane defers a project mismatch and an unbound project before queueing', a
   await rt.planeDispatcherTick()
   assert.equal(log().ready[0].outcome, 'binding-changed')
   assert.equal(db.listWorks().length, 0)
+})
+
+test('managed dispatch checks native blockers and never interprets description dates or foreign records as local work', async t => {
+  const projects = [boundProject('one', 'ONE', 'MOCK_ONLY')]
+  const seenBlockers = []
+  let state = 'doing'
+  let unavailable = true
+  const { rt, db, log } = createDispatcher(t, {
+    planeSettings: { runtimeConfig: () => ({ projects, planePollMs: 0 }) },
+    resolvePlaneDispatchTarget: () => ({ bot: { id: 'builder' }, sessionId: 'session-one' }),
+  })
+  const cards = [
+    card({ identifier: 'ONE-1', start_date: '2099-10-07', target_date: '2099-10-14' }),
+    card({ id: 'foreign', identifier: 'ONE-2' }),
+    card({ id: 'unknown', identifier: 'ONE-3' }),
+    card({ id: 'no-native-blocker', identifier: 'ONE-4', description_html: '<p>负责人: Developer</p><p>依赖 OTHER-42, 2026-12-07 18:00</p>' }),
+    card({ id: 'unavailable', identifier: 'ONE-5' }),
+  ]
+  globalThis.fetch = async (request, options) => {
+    const { pathname } = new URL(request)
+    assert.ok(pathname.includes('/workspaces/workspace/projects/one/'))
+    assert.ok(options.method === 'GET' || options.method === undefined)
+    if (pathname.endsWith('/states/')) return Response.json({ results: [
+      { id: 'todo', group: 'unstarted' }, { id: 'doing', group: 'started' }, { id: 'done', group: 'completed' },
+    ] })
+    if (pathname.endsWith('/work-items/')) return Response.json({ results: [
+      ...cards, card({ id: 'blocker', identifier: 'ONE-6', state }),
+    ] })
+    const id = pathname.match(/\/work-items\/([^/]+)\/dependencies\/$/)?.[1]
+    assert.ok(id, 'Only the candidate’s scoped relations are queried')
+    seenBlockers.push(id)
+    if (id === 'unavailable' && unavailable) return new Response('not ready', { status: 503 })
+    const blocked_by = {
+      card1: [{ id: 'blocker', project_id: 'one' }],
+      foreign: [{ id: 'blocker', project_id: 'other-project' }],
+      unknown: [{ id: 'not-in-this-inventory' }],
+      'no-native-blocker': [],
+      unavailable: [],
+    }[id]
+    return Response.json({ blocked_by })
+  }
+  installPlane(rt)
+  await rt.planeDispatcherTick()
+  assert.deepEqual(log().ready.map(row => [row.id, row.outcome]), [
+    ['ONE-1', 'deps-pending'], ['ONE-2', 'external-dependency'], ['ONE-3', 'dependency-lookup-unavailable'],
+    ['ONE-4', 'queued'], ['ONE-5', 'dependency-lookup-unavailable'],
+  ])
+  assert.deepEqual(db.listWorks().map(work => work.meta.plane.identifier), ['ONE-4'])
+  assert.equal(log().ready.find(row => row.id === 'ONE-5').reason, 'http-error')
+  assert.deepEqual(seenBlockers, cards.map(item => item.id))
+
+  state = 'done'
+  unavailable = false
+  await rt.planeDispatcherTick()
+  assert.deepEqual(log().ready.map(row => [row.id, row.outcome]), [
+    ['ONE-1', 'queued'], ['ONE-2', 'external-dependency'], ['ONE-3', 'dependency-lookup-unavailable'],
+    ['ONE-4', 'deduplicated'], ['ONE-5', 'queued'],
+  ])
+  assert.deepEqual(db.listWorks().map(work => work.meta.plane.identifier).sort(), ['ONE-1', 'ONE-4', 'ONE-5'])
+  assert.equal(seenBlockers.filter(id => id === 'no-native-blocker').length, 1)
+})
+
+test('managed dispatch respects dependency rate limits and revalidates the binding after a read', async t => {
+  const projects = [boundProject('one', 'ONE', 'MOCK_ONLY')]
+  const { rt, db, log } = createDispatcher(t, {
+    planeSettings: { runtimeConfig: () => ({ projects }) },
+    resolvePlaneDispatchTarget: () => ({ bot: { id: 'builder' }, sessionId: 'session-one' }),
+  })
+  let relationCalls = 0
+  globalThis.fetch = async request => {
+    const { pathname } = new URL(request)
+    if (pathname.endsWith('/states/')) return Response.json({ results: [{ id: 'todo', group: 'unstarted' }] })
+    if (pathname.endsWith('/work-items/')) return Response.json({ results: [card(), card({ id: 'card2', identifier: 'DEMO-2' })] })
+    assert.ok(pathname.endsWith('/dependencies/'))
+    relationCalls++
+    return new Response(null, { status: 429, headers: { 'Retry-After': '180' } })
+  }
+  installPlane(rt)
+  await rt.planeDispatcherTick()
+  await rt.planeDispatcherTick()
+  assert.equal(relationCalls, 1)
+  assert.ok(log().ready.every(row => row.reason === 'rate-limited' && row.retryAfterSeconds > 0))
+  assert.equal(db.listWorks().length, 0)
+
+  const next = { ...projects[0], tokenName: 'NEW_TEST_CREDENTIAL' }
+  projects[0] = next
+  rt.secretValue = key => key
+  const rateLimitedFetch = globalThis.fetch
+  globalThis.fetch = async request => {
+    if (!new URL(request).pathname.endsWith('/dependencies/')) return rateLimitedFetch(request)
+    projects.pop()
+    return Response.json({ blocked_by: [] })
+  }
+  await rt.planeDispatcherTick()
+  assert.ok(log().ready.every(row => row.outcome === 'binding-changed'))
+  assert.equal(db.listWorks().length, 0)
+})
+
+test('managed checks are bounded and rotate past temporarily blocked higher-priority cards', async t => {
+  const project = boundProject('one', 'ONE', 'MOCK_ONLY')
+  const { rt, db, log } = createDispatcher(t, {
+    planeSettings: { runtimeConfig: () => ({ projects: [project] }) },
+    resolvePlaneDispatchTarget: () => ({ bot: { id: 'builder' }, sessionId: 'session-one' }),
+  })
+  const checked = []
+  const candidates = Array.from({ length: 13 }, (_, i) => card({ id: 'candidate-' + i, identifier: 'ONE-' + (i + 1) }))
+  globalThis.fetch = async request => {
+    const { pathname } = new URL(request)
+    if (pathname.endsWith('/states/')) return Response.json({ results: [
+      { id: 'todo', group: 'unstarted' }, { id: 'cancelled', group: 'cancelled' },
+    ] })
+    if (pathname.endsWith('/work-items/')) return Response.json({ results: [
+      ...candidates, card({ id: 'blocker', identifier: 'ONE-14', state: 'cancelled' }),
+    ] })
+    assert.ok(pathname.endsWith('/dependencies/'))
+    const id = pathname.split('/').at(-3)
+    checked.push(id)
+    return Response.json({ blocked_by: id === 'candidate-12' ? [] : [{ id: 'blocker' }] })
+  }
+  installPlane(rt)
+  await rt.planeDispatcherTick()
+  assert.equal(checked.length, 12)
+  assert.equal(log().ready[0].outcome, 'deps-pending')
+  assert.equal(log().ready.at(-1).reason, 'check-deferred')
+  assert.equal(db.listWorks().length, 0)
+
+  await rt.planeDispatcherTick()
+  assert.equal(checked.length, 24)
+  assert.equal(checked[12], 'candidate-12')
+  assert.equal(log().ready.at(-1).outcome, 'queued')
+  assert.equal(db.listWorks()[0].meta.plane.identifier, 'ONE-13')
+})
+
+test('only a fresh successful live project inventory wakes a remembered active preparation', async t => {
+  const project = boundProject('one', 'ONE', 'MOCK_ONLY')
+  let mode = 'shadow'
+  let pollMs = 10_000_000
+  let failed = false
+  let parent = 'done'
+  const wakes = []
+  const { rt, db } = createDispatcher(t, {
+    planeSettings: { runtimeConfig: () => ({ projects: [project], mode, planePollMs: pollMs }) },
+    resolvePlaneBlockerWaitScope: ({ roomId, projectKey }) => roomId === 'room' && projectKey === 'raw-scope' ? project : undefined,
+    requestPlaneReviewWake: async request => { wakes.push(request); return { status: 'scheduled' } },
+  })
+  globalThis.fetch = async request => {
+    if (failed) return new Response(null, { status: 503 })
+    const { pathname } = new URL(request)
+    if (pathname.endsWith('/states/')) return Response.json({ results: [
+      { id: 'doing', group: 'started' }, { id: 'done', group: 'completed' },
+    ] })
+    assert.ok(pathname.endsWith('/work-items/'))
+    return Response.json({ results: [card({ state: 'doing' }), card({ id: 'parent', state: parent })] })
+  }
+  installPlane(rt)
+  const wait = { roomId: 'room', projectKey: 'raw-scope', taskId: 'card1', actionKey: 'step', taskRevision: 'r1', evidenceKey: 'e1' }
+  rt.rememberPlaneBlockerWait({ ...wait, blockers: ['parent'] })
+  await rt.planeDispatcherTick()
+  mode = 'live'
+  await rt.planeDispatcherTick()
+  assert.deepEqual(wakes, [], 'shadow and a live tick using its cached inventory cannot wake')
+  pollMs = 0
+  failed = true
+  await rt.planeDispatcherTick()
+  assert.deepEqual(wakes, [], 'a failed inventory cannot wake based on its last success')
+  failed = false
+  parent = 'doing'
+  await rt.planeDispatcherTick()
+  assert.deepEqual(wakes, [])
+  parent = 'done'
+  await rt.planeDispatcherTick()
+  await rt.planeDispatcherTick()
+  assert.equal(wakes.length, 1)
+  const { notBefore, ...actual } = wakes[0]
+  assert.deepEqual(actual, wait)
+  assert.ok(Number.isSafeInteger(notBefore) && notBefore <= Date.now() + 1_000)
+  assert.equal(db.listWorks().length, 0, 'the observer requests a review rather than executing work')
 })

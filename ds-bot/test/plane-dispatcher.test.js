@@ -94,3 +94,13 @@ test('loadConfig merges defaults and nested maps', () => {
   assert.equal(cfg.followup.idleMinutes, 10)
   assert.equal(cfg.followup.enabled, true)
 })
+
+test('legacy references skip release dates and clock times, but keep unknown explicit blockers', () => {
+  assert.deepEqual(dependencyRefs('<p>依赖 2026-12-07 17:30 冻结后准备，18:00 进入窗口</p><p>无关 7</p>', 'VOINSIGHT'), [])
+  assert.deepEqual(dependencyRefs('<p>依赖 VOINSIGHT-71、#72，2026年12月7日 17：30</p>', 'VOINSIGHT'), [71, 72])
+  const { ready, skipped } = computeReady([
+    item({ description_html: '<p>负责人：前端开发</p><p>依赖 2026-12-07 17:30，VOINSIGHT-71</p>' }),
+  ], states, config)
+  assert.deepEqual(ready, [])
+  assert.deepEqual(skipped, [{ id: 'VOINSIGHT-1', reason: 'dependency-lookup-unavailable', blockers: ['VOINSIGHT-71'] }])
+})

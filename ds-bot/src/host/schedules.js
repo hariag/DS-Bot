@@ -10,6 +10,7 @@ import { redactDeep } from './secrets.js'
 import { threadCurrentOfPart, threadOfPart } from './threads.js'
 import { createRoomScheduleRegistry } from './room-schedule-registry.mjs'
 import { createPersonalBoardSchedule } from './personal-board-schedule.mjs'
+import { createPlaneReviewWakes } from './plane-review-wake.js'
 
 const MAX_TITLE = 120
 
@@ -180,13 +181,18 @@ export function install(rt) {
   let service = null
   const roomSchedules = createRoomScheduleRegistry(rt, () => service)
   const personalBoardSchedule = createPersonalBoardSchedule(rt, () => service)
-  rt.isManagedRoomScheduleId = roomSchedules.known
-  rt.managedRoomSchedule = roomSchedules.lookup
-  rt.refreshRoomScheduleBindings = roomSchedules.refresh
+  const planeReviewWakes = createPlaneReviewWakes(rt, () => service)
+  rt.isManagedRoomScheduleId = id => roomSchedules.known(id) || planeReviewWakes.known(id)
+  rt.managedRoomSchedule = (id, sessionId) => roomSchedules.lookup(id, sessionId) ?? planeReviewWakes.lookup(id, sessionId)
+  rt.refreshRoomScheduleBindings = async () => {
+    await Promise.all([roomSchedules.refresh(), planeReviewWakes.refresh()])
+  }
+  rt.requestPlaneReviewWake = planeReviewWakes.request
+  rt.cancelPlaneReviewWake = planeReviewWakes.cancel
   rt.readRoomSchedule = async (scheduleId, sessionId) => {
     if (!hostWide(service)) return undefined
-    await roomSchedules.refresh()
-    return roomSchedules.lookup(scheduleId, sessionId)
+    await rt.refreshRoomScheduleBindings()
+    return rt.managedRoomSchedule(scheduleId, sessionId)
   }
   const reconcileRoomSchedules = () => {
     if (!hostWide(service)) return
@@ -195,6 +201,7 @@ export function install(rt) {
       if (Object.keys(rt.state.roomSchedules ?? {}).length) roomSchedules.schedule()
       personalBoardSchedule.prime()
       if (rt.state.personalBoardSchedule || rt.state.mainBotIds?.length) personalBoardSchedule.schedule()
+      planeReviewWakes.schedule()
     }).catch(error => {
       rt.warn('ds-bot: room schedules: %s', error.message)
     })
@@ -645,7 +652,7 @@ export function install(rt) {
         // A task already delivering to the destination never shows up here: with
         // `fromId !== targetId` its `sessionOf` is the target, not `fromId`, so the
         // filter above already keeps it out — no separate skip is needed or reachable.
-        if (entry.status === 'ended' || sessionOf(entry) !== fromId) continue
+        if (entry.status === 'ended' || sessionOf(entry) !== fromId || planeReviewWakes.known(entry.id, entry)) continue
         await schedule.edit({ id: entry.id, action: 'update', patch: { target: { kind: 'session', sessionId: targetId } } })
       }
     })
@@ -664,6 +671,9 @@ export function install(rt) {
     const entry = (await service.catalog()).find(task => task.id === exec.arguments?.id)
     // An unknown id gets DSH's own not-found result.
     if (entry === undefined) return decision
+    if (exec.name === 'schedule_edit' && planeReviewWakes.known(entry.id, entry)) {
+      return { kind: 'deny', reason: 'This Plane review wake is managed by DS Bot.' }
+    }
     const target = sessionOf(entry)
     if (target !== undefined && sameOwner(ownerOf(caller), ownerOf(target))) return decision
     return { kind: 'deny', reason: OTHER_TASK_REFUSAL }

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -348,8 +348,71 @@ async function createRealAgentRig(t, { bots, rooms, prefs = {}, streamHandler, p
   const tool = (name, args, sessionId) => rigRt.teamTools.find(d => d.name === name)
     .execute(args, { agent: agents.get(sessionId) })
 
-  return { rt: rigRt, ctx, root, agents, repliesBySession, tool, registerSession }
+  return { rt: rigRt, ctx, root, agents, home, repliesBySession, tool, registerSession }
 }
+
+test('a guarded cold group request returns its real native exchange only after the Session checkpoint', async t => {
+  const rig = await createRealAgentRig(t, {
+    rooms: { r1: { id: 'r1', name: 'Ops', members: ['a', 'b'], admin: 'a', mode: 'admin', named: true,
+      sessions: { a: 'ga', b: 'gb' }, log: [], seq: 0, seen: {} } },
+    async *streamHandler() { yield { type: 'finish', reason: { kind: 'stop' } } },
+  })
+  const agent = await rig.registerSession('r1')
+  const room = rig.rt.roomOf('r1')
+  const sender = rig.rt.botOf('a')
+  const opts = { progress: true, explicitDelegate: true, route: { kind: 'request', to: ['b'], expectsResult: true } }
+  const nativeFollowup = agent.followup.bind(agent)
+  const enqueued = []
+  t.mock.method(agent, 'followup', message => {
+    enqueued.push(message)
+    return nativeFollowup(message)
+  })
+  let allowed = true
+  const resolveAgent = rig.rt.resolveAgent.bind(rig.rt)
+  const rebind = t.mock.method(rig.rt, 'resolveAgent', async (...args) => {
+    const resolved = await resolveAgent(...args)
+    allowed = false
+    return resolved
+  })
+  assert.deepEqual(await rig.rt.postToRoom(room, sender, 'Stale Plane scope', { ...opts, admissionGuard: () => allowed }), { notAdmitted: true })
+  assert.equal(enqueued.length, 0)
+  assert.equal(room.seq, 0)
+  rebind.mock.restore()
+
+  let guardChecks = 0
+  assert.deepEqual(await rig.rt.postToRoom(room, sender, 'Stale before followup', {
+    ...opts, admissionGuard: () => ++guardChecks < 3,
+  }), { notAdmitted: true })
+  assert.equal(enqueued.length, 0)
+  assert.equal(room.seq, 0)
+
+  let checkpointStarted = false
+  let released
+  const checkpointGate = new Promise(resolve => { released = resolve })
+  const checkpoint = join(rig.home, 'group-checkpoint.json')
+  rig.root.on('session/flush', async session => {
+    if (session !== agent.session) return
+    checkpointStarted = true
+    await checkpointGate
+    writeFileSync(checkpoint, JSON.stringify(enqueued.map(message => message.source)))
+  })
+  let settled = false
+  const posting = rig.rt.postToRoom(room, sender, 'Check only the verified release evidence', {
+    ...opts, admissionGuard: () => true,
+  }).then(receipt => { settled = true; return receipt })
+  try {
+    await settle(() => checkpointStarted)
+    assert.equal(settled, false)
+  } finally {
+    released()
+  }
+  const receipt = await posting
+  assert.equal(enqueued.length, 1)
+  assert.equal(typeof receipt.exchangeId, 'string')
+  const [source] = JSON.parse(readFileSync(checkpoint, 'utf8'))
+  assert.equal(source.exchangeId, receipt.exchangeId)
+  assert.equal(Object.hasOwn(source, 'admissionGuard'), false)
+})
 
 test('F3 (atomic delivery rollback): pre-enqueue deliver failure rolls back delegate_work; post-enqueue flush failure keeps work open; durable SQLite retries ask_back, answer_work, resumePausedWork cleanly', async (t) => {
   const { rt, ctx, agents, emit, tool } = await startHost(t)

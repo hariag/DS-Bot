@@ -8,6 +8,9 @@ import { join } from 'node:path'
 import { fenceQuotedText, inlineUntrusted } from '../shared/quoted-text-fence.js'
 import { maskSecrets } from '../shared/secret-mask.js'
 import { roomInvite } from './room-message.js'
+import { createPlaneBoardClient } from './plane-board-client.js'
+import { checkPlaneReadiness, planeOwnerRoles } from './plane-readiness.js'
+import { installPlaneBlockerWaits } from './plane-blocker-waits.js'
 
 export const DEFAULTS = Object.freeze({
   enabled: true,
@@ -30,6 +33,8 @@ export const DEFAULTS = Object.freeze({
 const MODES = new Set(['shadow', 'dry-run', 'live'])
 const PRIORITY_WEIGHT = { urgent: 400, high: 300, medium: 200, low: 100, none: 0 }
 const MAX_PLANE_PAGES = 10
+const MAX_DEPENDENCY_CHECKS = 12
+const DEPENDENCY_SCAN_MS = 5_000
 const DISPATCH_LOG_LIMIT = 32 * 1024 * 1024
 const FETCH_ERROR_LIMIT = 16
 const FETCH_LABEL_LIMIT = 4
@@ -91,28 +96,27 @@ function projectTrace(project) {
 
 const credentialHash = token => typeof token === 'string' && token.trim() !== '' ? createHash('sha256').update(token).digest('hex') : null
 const referenceId = value => typeof value === 'string' ? value : value?.id
+const stateGroup = (states, item) => String(states[referenceId(item?.state)]?.group ?? '').toLowerCase()
 const descriptionOf = item => [item.description_html, item.description_stripped, item.description]
   .find(value => typeof value === 'string' && value.trim() !== '') ?? ''
 
 export function parseRole(html) {
-  const text = String(html ?? '').replace(/<[^>]+>/g, ' ')
-  const m = /负责人\s*[：:]\s*([^，,；;、。<\n]+)/.exec(text)
-  if (!m) return ''
-  let role = m[1].trim().split(/依赖|\s{2,}/)[0].trim()
-  for (const sep of ['/', '（', '(']) role = role.split(sep)[0].trim()
-  return role
+  return planeOwnerRoles(html)[0] ?? ''
 }
 
 function dependencyClause(html) {
-  const text = String(html ?? '').replace(/<[^>]+>/g, ' ')
-  return /依赖\s*[：:]?\s*([^\n。；;]+)/.exec(text)?.[1] ?? ''
+  const text = String(html ?? '').replace(/<\/?(?:p|div|li|br|h[1-6])\b[^>]*>/gi, '\n').replace(/<[^>]+>/g, ' ')
+  return (/(?:^|[\s。；;])依赖\s*[：:]?\s*([^\n。；;]+)/u.exec(text)?.[1] ?? '')
+    .replace(/(?<![\w#-])(?:\d{4}(?:[-/.]\d{1,2}[-/.]\d{1,2}|年\s*\d{1,2}月\s*\d{1,2}日?)|(?:1[0-2]|0?[1-9])[/ 月](?:3[01]|[12]\d|0?[1-9])日?|\d{1,2}[:：]\d{2}(?:[:：]\d{2})?)(?![\w-])/gu, ' ')
 }
 
 function projectDependencies(html, projectIdentifier) {
   const prefix = String(projectIdentifier).toUpperCase()
-  const refs = new Set()
+  const clause = dependencyClause(html)
+  const bareList = /^\s*\d{1,4}(?![\w:.\-/])(?:\s*[,，、]\s*\d{1,4}(?![\w:.\-/]))*/u.exec(clause)?.[0]
+  const refs = new Set((bareList?.match(/\d+/g) ?? []).map(Number))
   let external = false
-  for (const hit of dependencyClause(html).matchAll(/\b([a-z][a-z0-9_-]*)-(\d+)\b|\b(\d{1,4})\b/gi)) {
+  for (const hit of clause.matchAll(/\b([a-z][a-z0-9_-]*)-(\d+)\b|[#＃](\d+)\b/giu)) {
     if (hit[1] === undefined || hit[1].toUpperCase() === prefix) refs.add(Number(hit[2] ?? hit[3]))
     else external = true
   }
@@ -158,7 +162,7 @@ export function computeReady(items, states, config, today = new Date()) {
   for (const item of items) {
     const state = states[referenceId(item.state)]
     const description = descriptionOf(item)
-    const group = String(state?.group ?? '').toLowerCase()
+    const group = stateGroup(states, item)
     const projectIdentifier = config.projectIdentifier ?? 'PLANE'
     const id = item.identifier ?? (item.sequence_id != null ? `${projectIdentifier}-${item.sequence_id}` : String(item.id).slice(0, 8))
     if (group === 'completed' || group === 'cancelled') { terminal++; continue }
@@ -177,18 +181,20 @@ export function computeReady(items, states, config, today = new Date()) {
     if (!target) { skipped.push({ id, reason: 'role-unmapped:' + role }); continue }
     const gate = gateReason(item, config, id)
     if (gate) { skipped.push({ id, reason: gate }); continue }
-    const dependencies = projectDependencies(description, projectIdentifier)
-    if (dependencies.external) { skipped.push({ id, reason: 'external-dependency' }); continue }
-    const pending = dependencies.refs.filter(dep => {
-      const other = bySeq.get(dep)
-      if (other === undefined) return false
-      const otherGroup = String(states[referenceId(other.state)]?.group ?? '').toLowerCase()
-      return otherGroup !== 'completed'
-    })
-    if (pending.length > 0) {
-      const refs = pending.map(d => bySeq.get(d)?.identifier ?? `${projectIdentifier}-${d}`)
-      skipped.push({ id, reason: 'deps-pending:' + refs.join(',') })
-      continue
+    if (config.legacy !== false) {
+      const dependencies = projectDependencies(description, projectIdentifier)
+      if (dependencies.external) { skipped.push({ id, reason: 'external-dependency' }); continue }
+      const unknown = []
+      const pending = []
+      for (const dep of dependencies.refs) {
+        const other = bySeq.get(dep)
+        const group = stateGroup(states, other)
+        const ref = other?.identifier ?? projectIdentifier + '-' + dep
+        if (!group) unknown.push(ref)
+        else if (group !== 'completed') pending.push(ref)
+      }
+      if (unknown.length > 0) { skipped.push({ id, reason: 'dependency-lookup-unavailable', blockers: unknown }); continue }
+      if (pending.length > 0) { skipped.push({ id, reason: 'deps-pending:' + pending.join(',') }); continue }
     }
     ready.push({ item, id, role, target, score: score(item, today) })
   }
@@ -256,6 +262,14 @@ function matchesPlaneDispatch(work, bot, project, item, { workId, apiIdempotency
     && (plane.projectKey === undefined || plane.projectKey === project.projectKey)
 }
 
+function admittedPlaneRequest(db, project, card, bot, identity) {
+  const work = db?.getWork(identity.workId)
+  if (!matchesPlaneDispatch(work, bot, project, card.item, identity)) return undefined
+  const [opening] = db.listInbox(identity.workId, { limit: 1 })
+  if (opening?.kind !== 'request' || opening.dedupKey !== identity.dedupKey) return undefined
+  return { workId: identity.workId, inboxSeq: opening.seq, ...workProgress(work, opening.seq) }
+}
+
 function admitPlaneWork(db, { card, bot, project, identity, sessionId, executionKind, workspaceDir }) {
   const item = card.item
   const { workId, revision, apiIdempotencyKey, dedupKey } = identity
@@ -319,6 +333,7 @@ function admitPlaneWork(db, { card, bot, project, identity, sessionId, execution
 }
 
 export function install(rt) {
+  const observeBlockerInventory = installPlaneBlockerWaits(rt)
   const dir = join(rt.home, 'plane-dispatcher')
   const configPath = join(dir, 'config.json')
   const logPath = join(dir, 'dispatcher.jsonl')
@@ -394,6 +409,8 @@ export function install(rt) {
       if (!Array.isArray(out?.results)) throw failure(`invalid Plane ${stage.slice(6)} response`)
       for (const row of out.results) {
         if (typeof row?.id !== 'string' || row.id === '') throw failure(`invalid Plane ${stage.slice(6)} record`)
+        const owner = row.project_id ?? row.project
+        if (owner != null && referenceId(owner) !== project.projectId) throw failure('Plane returned a record outside the bound project')
         results.set(row.id, row)
       }
       if (!out.next_page_results) return { items: [...results.values()], pages: page, truncated: false }
@@ -522,13 +539,17 @@ export function install(rt) {
     let token
     try { token = rt.secretValue?.(project.tokenName) } catch { /* Credential unavailable, including a locked vault. */ }
     const tokenHash = credentialHash(token)
-    if (state.tokenHash !== tokenHash) state.lastPollAt = 0
+    if (state.tokenHash !== tokenHash) {
+      state.lastPollAt = 0
+      state.relationRetryAt = undefined
+      state.relationsClient = undefined
+    }
     state.tokenHash = tokenHash
     if (tokenHash === null) {
       state.lastError = 'missing Plane credential'
       state.lastErrorStage = 'plane-credential'
       state.lastErrorAt = status.lastTickAt
-    } else if (Date.now() - state.lastPollAt >= interval) {
+    } else if (!(state.relationRetryAt > Date.now()) && Date.now() - state.lastPollAt >= interval) {
       source = 'poll'
       state.lastPollAt = Date.now()
       try {
@@ -542,6 +563,44 @@ export function install(rt) {
       }
     }
     return { state, source }
+  }
+
+  function startDependencyScan(project, state) {
+    if (project.legacy) return undefined
+    if (state.relationsClient?.tokenName !== project.tokenName) {
+      const client = createPlaneBoardClient({ ...project, getToken: () => {
+        const token = rt.secretValue?.(project.tokenName)
+        return credentialHash(token) === state.tokenHash ? token : undefined
+      } })
+      state.relationsClient = { tokenName: project.tokenName, client }
+    }
+    const itemById = new Map(state.cache.items.map(item => [item.id, item]))
+    const signal = AbortSignal.timeout(DEPENDENCY_SCAN_MS)
+    let checks = 0
+    let deferred
+    return {
+      startId: state.relationNextId,
+      identifier: id => itemById.get(id)?.identifier ?? id,
+      async check(card) {
+        const now = Date.now()
+        if (state.relationRetryAt > now) return { status: 'unavailable', reason: 'rate-limited', blockers: [],
+          retryAfter: Math.ceil((state.relationRetryAt - now) / 1000) }
+        if (checks >= MAX_DEPENDENCY_CHECKS || signal.aborted) {
+          deferred ??= card.item.id
+          return { status: 'unavailable', reason: 'check-deferred', blockers: [] }
+        }
+        checks++
+        const result = await checkPlaneReadiness(card.item.id, {
+          projectId: project.projectId, itemById, stateGroupOf: item => stateGroup(state.cache.states, item),
+          readBlockedBy: state.relationsClient.client.listWorkItemBlockers, signal,
+        })
+        if (result.reason === 'rate-limited') {
+          state.relationRetryAt = Date.now() + Math.max(1_000, (result.retryAfter ?? config.planePollMs / 1000) * 1000)
+        }
+        return result
+      },
+      finish() { state.relationNextId = deferred },
+    }
   }
 
   async function runProject(project, { state, source }) {
@@ -582,6 +641,15 @@ export function install(rt) {
       projectStatus.lastErrorAt = status.lastTickAt
       logProject({ decision: 'plane-data-incomplete', plane: inventory(), stage: projectStatus.lastErrorStage, error: projectStatus.lastError })
       return
+    }
+    if (source === 'poll' && config.mode === 'live') {
+      const tokenHash = state.tokenHash
+      const bound = () => state.tokenHash === tokenHash && mayDispatch(project, tokenHash)
+      const current = () => state.cache === cache && bound()
+      if (current()) void observeBlockerInventory({ baseUrl: project.baseUrl, workspace: project.workspace,
+        projectId: project.projectId, items: cache.items, states: cache.states }, current, bound).catch(() => {
+        rt.warn?.('ds-bot: Plane blocker review observation failed')
+      })
     }
     try {
       const { ready, skipped, active, excluded, terminal } = computeReady(cache.items, cache.states, project, todayUtc())
@@ -656,14 +724,47 @@ export function install(rt) {
         followupChecks,
         skipped,
       }
-      if (config.mode === 'shadow') { logProject(entry); return }
-      if (config.mode === 'dry-run') { logProject({ ...entry, planned: true }); return }
+      const scan = startDependencyScan(project, state)
+      const first = scan?.startId ? ready.findIndex(card => card.item.id === scan.startId) : 0
+      const indexes = [...ready.keys()]
+      const order = first > 0 ? indexes.slice(first).concat(indexes.slice(0, first)) : indexes
+      const checkDependency = async (card, attempt) => {
+        if (scan === undefined) return true
+        const result = await scan.check(card)
+        attempt.dependencies = result.status
+        if (result.status === 'ready') return true
+        const blockers = result.blockers.map(scan.identifier)
+        if (result.status === 'incomplete') attempt.outcome = 'deps-pending'
+        else if (result.status === 'out-of-project') attempt.outcome = 'external-dependency'
+        else attempt.outcome = 'dependency-lookup-unavailable'
+        if (result.reason !== undefined) attempt.reason = result.reason
+        if (result.retryAfter !== undefined) attempt.retryAfterSeconds = result.retryAfter
+        skipped.push({ id: card.id, reason: attempt.outcome, ...(result.reason === undefined ? {} : { detail: result.reason }),
+          ...(blockers.length === 0 ? {} : { blockers }) })
+        return false
+      }
+      const finishReadiness = () => {
+        if (scan === undefined) return
+        scan.finish()
+        projectStatus.skipped = skipped.slice(0, 20)
+        projectStatus.ready = entry.ready.filter(attempt => attempt.dependencies === 'ready').length
+        if (entry.ready.length > 0 && entry.ready.every(attempt => ['incomplete', 'out-of-project'].includes(attempt.dependencies))) {
+          entry.dispatchDecision = 'no-eligible-cards'
+        }
+      }
+      if (config.mode !== 'live') {
+        if (scan) for (const index of order) await checkDependency(ready[index], entry.ready[index])
+        finishReadiness()
+        logProject(config.mode === 'dry-run' ? { ...entry, planned: true } : entry)
+        return
+      }
       // live
       stage = 'dispatch'
       const now = Date.now()
       dispatches = dispatches.filter(t => now - t < 60_000)
       entry.dispatchPolicy.usedAtTickStart = dispatches.length
-      for (const [index, card] of ready.entries()) {
+      for (const index of order) {
+        const card = ready[index]
         const attempt = entry.ready[index]
         if (!mayDispatch(project, state.tokenHash)) { attempt.outcome = 'binding-changed'; continue }
         if (dispatches.length >= config.maxDispatchPerMin) {
@@ -677,20 +778,15 @@ export function install(rt) {
         attempt.botId = bot.id
         const validCardId = typeof card.item.id === 'string' && card.item.id !== ''
         const identity = validCardId ? dispatchIdentity(project, card.item) : undefined
-        if (busyView[bot.id] !== undefined) {
+        const busy = rt.workView?.()?.[bot.id]
+        if (busy !== undefined) {
           attempt.outcome = 'busy-bot'
-          attempt.busy = busyDetails(busyView[bot.id])
+          attempt.busy = busyDetails(busy)
           if (identity) {
             try {
               const db = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
-              const work = db?.getWork(identity.workId)
-              if (matchesPlaneDispatch(work, bot, project, card.item, identity)) {
-                const [opening] = db.listInbox(identity.workId, { limit: 1 })
-                if (opening?.kind === 'request' && opening.dedupKey === identity.dedupKey) {
-                  Object.assign(attempt, { outcome: 'already-admitted', workId: identity.workId,
-                    inboxSeq: opening.seq, ...workProgress(work, opening.seq) })
-                }
-              }
+              const admitted = admittedPlaneRequest(db, project, card, bot, identity)
+              if (admitted) Object.assign(attempt, { outcome: 'already-admitted', ...admitted })
             } catch { attempt.readback = 'unavailable' }
           }
           continue
@@ -698,6 +794,22 @@ export function install(rt) {
         if (!sessionId) { attempt.outcome = 'missing-session'; continue }
         if (!identity) { attempt.outcome = 'invalid-card-id'; continue }
         const { workId } = identity
+        if (scan !== undefined) {
+          try {
+            const existing = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
+            const admitted = admittedPlaneRequest(existing, project, card, bot, identity)
+            if (admitted) {
+              Object.assign(attempt, { outcome: 'deduplicated', ...admitted })
+              continue
+            }
+          } catch { attempt.readback = 'unavailable' }
+          if (!await checkDependency(card, attempt)) continue
+          if (!mayDispatch(project, state.tokenHash)) { attempt.outcome = 'binding-changed'; continue }
+          const target = resolveTarget(project, card)
+          if (target.reason || target.bot?.id !== bot.id || target.sessionId !== sessionId) { attempt.outcome = 'target-changed'; continue }
+          const currentBusy = rt.workView?.()?.[bot.id]
+          if (currentBusy !== undefined) { attempt.outcome = 'busy-bot'; attempt.busy = busyDetails(currentBusy); continue }
+        }
         attempt.workId = workId
         let db
         try {
@@ -732,6 +844,7 @@ export function install(rt) {
           attempt.readback = 'unavailable'
         }
       }
+      finishReadiness()
       stage = 'nudge'
       entry.nudgeAttempts = [...unavailableOwners].map(([id, outcome]) => ({ id, outcome }))
       const nudged = await nudge(project, picked, entry.nudgeAttempts, projectStatus, state.tokenHash)

@@ -208,6 +208,25 @@ test('a completed periodic review leaves an unfinished goal active and schedules
   assert.ok(room.goal.ownerReviewAt > Date.now())
 })
 
+test('only a current due Plane action wake can bypass the ordinary goal review cadence', async t => {
+  const host = await start(t)
+  await startGoal(host)
+  const room = host.rt.roomOf('r1')
+  const agent = host.agentOf('r1')
+  const now = Date.now()
+  room.goal.ownerReviewAt = now + 30 * 60_000
+  room.goal.reviewAt = room.goal.ownerReviewAt
+  const periodic = JSON.stringify(['periodic', new Date(now - 2).toISOString()])
+  const scheduledAt = new Date(now - 1).toISOString()
+  const key = JSON.stringify(['wake', scheduledAt])
+  const actionWake = { token:'verified', notBefore:now - 1, scheduledAt }
+  assert.equal(await host.rt.runScheduledRoomReview(room, periodic, agent), 'fresh')
+  assert.equal(await host.rt.runScheduledRoomReview(room, key, agent, undefined, undefined, undefined, { actionWake }), 'invalid')
+  host.rt.managedRoomSchedule = (id, sessionId) => id === 'wake' && sessionId === agent.session.id ? { actionWake } : undefined
+  assert.equal(await host.rt.runScheduledRoomReview(room, key, agent, undefined, 'Read current evidence', undefined, { actionWake }), 'admitted')
+  assert.equal(room.goal.reviewAttempt.scheduledPrompt, 'Read current evidence')
+})
+
 test('group_goal start validates the goal with the contract refusals', async (t) => {
   const host = await start(t)
   const run = args => host.tool('group_goal', args, 'ga')
@@ -478,18 +497,18 @@ test('ordinary goal nudges distinguish Plane preparation from local board regist
 
   host.rt.state.planeSessionProjects = { 'room:r1': { id: 'fixture-plane-project' } }
   const planeNudge = readNudge()
-  assert.match(planeNudge, /board_task 仅支持 list\/show/u)
-  assert.match(planeNudge, /授权范围内[^。]*准备/u)
+  assert.match(planeNudge, /board_task list\/show 读原卡/u)
+  assert.match(planeNudge, /board_task review_plane_work[^。]*隔离准备用 advance/u)
   assert.match(planeNudge, /用户在群看板确认/u)
-  assert.match(planeNudge, /待确认的具体操作/u)
+  assert.match(planeNudge, /需要新卡时[^。]*交用户确认/u)
   assert.doesNotMatch(planeNudge, /board_task register/u)
 
   admin.instructions = 'Operations administrator'
   const englishNudge = readNudge()
-  assert.match(englishNudge, /board_task tool supports only list\/show/u)
-  assert.match(englishNudge, /preparation covered by the existing authorization/u)
-  assert.match(englishNudge, /user confirms card creation/u)
-  assert.match(englishNudge, /specific action that needs confirmation/u)
+  assert.match(englishNudge, /Read cards with board_task list\/show/u)
+  assert.match(englishNudge, /Use advance to queue authorized independent read-only or isolated preparation/u)
+  assert.match(englishNudge, /user confirms creation, edits and acceptance/u)
+  assert.match(englishNudge, /new card for user confirmation before assigning its implementation/u)
   assert.doesNotMatch(englishNudge, /board_task register/u)
 })
 

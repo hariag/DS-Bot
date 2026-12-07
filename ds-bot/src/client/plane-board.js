@@ -3,7 +3,7 @@ import { call } from './api.js'
 import { noteClientError } from './diagnostics.js'
 import { hostText, t } from './i18n.js'
 import { GlobeIcon, RefreshIcon, SpinnerIcon } from './icons.js'
-import { PlaneWorkItems, workItemStatus } from './plane-board-layouts.js'
+import { PlaneWorkItems, workItemMetadata } from './plane-board-layouts.js'
 import { subscribePlaneProjects } from './plane-session.js'
 import { Choice, EmptyState, SearchInput, SelectMenu, SettingRow, SettingSection, StatusAlert } from './ui/controls.js'
 import { Dialog } from './ui/dialog.js'
@@ -148,7 +148,7 @@ function TaskEditor({ item, states, tasks, busy, canWrite, save }) {
 function WorkItemChecks({ tasks, states, selected, setSelected, disabled }) {
   const byId = states ? new Map(states.map(state => [state.id, state])) : null
   return tasks.map(task => {
-    const hint = [task.identifier, byId && workItemStatus(task, byId)].filter(Boolean).join(' · ')
+    const hint = byId ? workItemMetadata(task, byId) : task.identifier
     return h(SettingRow, { key: task.id, label: task.title, hint, asLabel: true },
       h('input', {
         type: 'checkbox', className: 'bt-plane-board-check', disabled, checked: selected.includes(task.id),
