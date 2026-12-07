@@ -54,7 +54,10 @@ test('native room schedules follow the actual room, preserve independent timing 
   assert.match(ui.prompt,/board_task operation/)
   assert.match(ui.prompt,/需用户决断时列出选项/)
   assert.match(ui.prompt,/核对每项未结任务/)
-  assert.match(ui.prompt,/纯文本 @姓名/)
+  assert.match(ui.prompt,/群回复中的 @姓名 和成员链接仅用于展示/u)
+  assert.match(ui.prompt,/逾期仍需确认时，用 delegate_work 只向原接收人提一次具体的回执或状态问题/u)
+  assert.match(ui.prompt,/核对授权、前置条件和适用的执行窗口。条件齐备后，用 delegate_work 的 to 和 goal/u)
+  assert.match(ui.prompt,/汇报交接时引用工具回执中的接收人、交付状态/u)
   assert.match(ui.prompt,/反馈期限/)
   assert.equal(mgr.lookup(ui.id,'dev-part'),undefined);assert.equal(mgr.lookup(ui.id,'pm'),undefined)
   assert.equal(mgr.lookup(dev.id,'dev-part').adminId,'pm')
@@ -92,6 +95,9 @@ test('a Plane room schedule changes delivered instructions without changing the 
   assert.match(instructions, /board_task review_plane_work[^。]*隔离准备用 advance/u)
   assert.match(instructions, /用户在群看板确认/u)
   assert.match(instructions, /需要新卡时[^。]*交用户确认/u)
+  assert.match(instructions, /用 delegate_work 只向原接收人提一次具体的回执或状态问题/u)
+  assert.match(instructions, /已登记工作需要新交接[^\n]*用 delegate_work 的 to 和 goal/u)
+  assert.match(instructions, /后续动作依赖前一步结果时，核验该结果后再派/u)
   assert.doesNotMatch(instructions, /board_task (?:register|operation)|DS-Bot room timer/u)
   assert.ok(instructions.endsWith(custom))
 })
@@ -129,6 +135,51 @@ test('upgrade the default room prompt and keep its appended custom instructions'
   row.prompt=previous+custom
   await mgr.refresh();await mgr.reconcile()
   assert.equal(row.prompt,nextDefault+custom)
+})
+
+test('deliver the corrected .19 room patrol route before migrating its persisted native prompt', async t => {
+  const { rt, rows, start } = setup({ ui: room })
+  const registry = start()
+  t.after(() => rt.close())
+  await registry.reconcile()
+  const [row] = rows.values()
+  const { id } = row
+  const { token } = rt.state.roomSchedules.ui
+  const currentDefault = row.prompt
+  const previousDefault = [
+    '群管理员每 30 分钟巡查一次。使用简体中文、UTF-8 和 CST（Asia/Shanghai，UTC+08:00）。',
+    '用 board_task list/show 核对每项未结任务，有目标再查 group_goal show。确认负责人、依赖、反馈期限和证据；聊天、排队和接单不算进展。未立卡先用 board_task register，条件齐备才开工；子项状态变化同步父项，完成以独立验收和回读为准。',
+    '已约期限未到不催。逾期沿原交接以纯文本 @姓名 定向跟进一次，仍未确认就升级；无约定期限才按连续两次未确认升级。交接不明查原会话与接收回执；看板写入不明用原 operation_id 调 board_task operation、再 show 回读。不重派或换号规避未知。',
+    '只在本轮权限内行动。暂停、停止或来源不明只读核对。需用户决断时列出选项、建议、影响和下次核对时间；其他阻塞由管理员协调。共享锁未释放前，推进独立工作。无可执行事项、到期跟进或待决变化时静默。',
+  ].join('\n') + ` [DS-Bot room timer ${token}]`
+  const custom = '\r\n\r\n本组证据包使用签字清单。'
+  row.prompt = previousDefault + custom
+  await registry.refresh()
+
+  const before = registry.lookup(id, 'ui-part')
+  assert.equal(before.prompt, previousDefault + custom)
+  assert.doesNotMatch(before.instructions, /纯文本 @姓名 定向跟进|DS-Bot room timer/u)
+  assert.match(before.instructions, /用 delegate_work 只向原接收人提一次具体的回执或状态问题/u)
+  assert.match(before.instructions, /以上|上述交付规则/u)
+  assert.ok(before.instructions.endsWith(custom.trim()))
+  rt.hasPlaneBoardAssociation = id => id === room.id
+  const plane = registry.lookup(id, 'ui-part')
+  assert.equal(plane.prompt, previousDefault + custom)
+  assert.match(plane.instructions, /隔离准备用 advance/u)
+  assert.doesNotMatch(plane.instructions, /纯文本 @姓名 定向跟进|board_task register/u)
+
+  row.status = 'paused'
+  await registry.reconcile()
+  assert.equal(rows.size, 1)
+  assert.equal(rt.state.roomSchedules.ui.id, id)
+  assert.equal(rt.state.roomSchedules.ui.token, token)
+  assert.equal(row.prompt, currentDefault + custom)
+  assert.equal(row.status, 'paused')
+  assert.equal(row.target.sessionId, 'ui-part')
+  assert.equal(registry.lookup(id, 'ui-part'), undefined)
+  const updatedAt = row.updatedAt
+  await registry.reconcile()
+  assert.equal(row.updatedAt, updatedAt)
 })
 
 test('upgrade the 0.3.9 default room prompt and keep its appended custom instructions',async t=>{
@@ -258,6 +309,10 @@ test('replacing a deleted paused managed schedule preserves the pause and human 
   assert.notEqual(old.id,replacement.id);assert.equal(replacement.prompt,old.prompt)
   assert.equal(replacement.status,'paused');assert.equal(mgr.lookup(replacement.id,'ui-part'),undefined)
   replacement.status='active';await mgr.reconcile();assert.equal(mgr.lookup(replacement.id,'ui-part').prompt,old.prompt)
+  const instructions = mgr.lookup(replacement.id, 'ui-part').instructions
+  assert.match(instructions, /群回复中的 @姓名 和成员链接仅用于展示/u)
+  assert.match(instructions, /上述交付规则/u)
+  assert.ok(instructions.endsWith(old.prompt))
 })
 
 test('a lost creation receipt followed by an edited-away marker cannot duplicate or adopt a same-name task', async t=>{

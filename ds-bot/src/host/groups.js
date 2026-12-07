@@ -59,7 +59,7 @@ import { GROUP_REF, output } from './tools.js'
 import { failureLine } from './turns.js'
 import { REPLY_ELISION, parseReplies, presentedFiles, relayRange } from '../shared/group-replies.js'
 import { viaIsIm, viaOf } from '../shared/im-platforms.js'
-import { captureMentionRefs, mentionSpans, referenceSpans, speakerOf } from '../shared/mentions.js'
+import { captureMentionRefs, linkedBotIds, mentionSpans, referenceSpans, speakerOf } from '../shared/mentions.js'
 import { stripToolCallTags } from '../shared/assistant-text.js'
 
 const ROOM_LOG_MAX = 60
@@ -763,7 +763,7 @@ export function install(rt) {
     if (line.kind === undefined && line.botId !== undefined && isVisibleRoute(line.route)) {
       const sender = rt.botOf(line.botId)
       if (sender !== undefined) {
-        hintUnwokenMentions(room, sender, line.text, { route: line.route, externalPost: options?.externalPost }, { called: options?.called })
+        hintUnwokenMentions(room, sender, record, references, options)
       }
     }
     if (line.kind === undefined && typeof line.text === 'string') {
@@ -5382,25 +5382,25 @@ export function install(rt) {
   // @ would otherwise be told once per post, so one room tells one Bot at most once a minute —
   // that window is what the tests pin down. The body hash in `idempotencyKey` is a second guard
   // for a replay; whether a live Session's note queue dedups it the same way is not checked here.
-  function unwokenNames(room, sender, text, references, called) {
+  function unwokenMentions(room, sender, text, references, called) {
     const others = room.members
       .map(id => rt.botOf(id))
       .filter(bot => bot !== undefined && bot.id !== sender.id && called?.has(bot.id) !== true)
     const { all, found } = mentionsIn(text, others, references)
-    return [...found.map(bot => `@${bot.name}`), ...(all ? ['@everyone'] : [])]
+    const links = new Set(linkedBotIds(text))
+    const targets = new Set([...found, ...others.filter(bot => links.has(bot.id))])
+    return { targets, all }
   }
 
   // `externalPost` is set by `post_to_group`, the one entry point where the Bot is not speaking
   // in the room itself: that hint belongs in its own chat. Everywhere else the Bot is in a room
   // turn, so the hint goes to its room thread — unless the member has none (see below).
-  function hintUnwokenMentions(room, sender, text, extra, { called } = {}) {
+  function hintUnwokenMentions(room, sender, { text, seq, eventSession }, references, { called, externalPost } = {}) {
     if (String(text ?? '').trim() === '') return
-    // A route that calls someone reached them; only a zero-wake route drops the mention.
-    if (!isVisibleRoute(extra.route)) return
-    // Closing notices report an end, not a request: they carry no one to wait for.
-    if (extra.done === true || extra.stopped === true || extra.resumed === true || extra.failed !== undefined) return
-    const names = unwokenNames(room, sender, text, extra.references, called)
-    if (names.length === 0) return
+    const { targets, all } = unwokenMentions(room, sender, text, references, called)
+    if (targets.size === 0 && !all) return
+    rt.noteFailure?.({ where: 'group-mention', level: 'info', code: 'GROUP_MENTION_DISPLAY_ONLY', sessionId: eventSession ?? room.sessions?.[sender.id],
+      text: `Group reply room=${room.id} seq=${seq} route=visible unaddressed=${targets.size} everyone=${all} wakes=0` })
     const key = `${room.id}:${sender.id}`
     const now = Date.now()
     const last = atHintAt.get(key)
@@ -5409,7 +5409,7 @@ export function install(rt) {
     // A Bot speaking in the room is answered in its room thread, which is where that turn reads
     // next. A member the round invited (rather than called) has no room work to queue into, so
     // that case keeps its own chat: a hint in the wrong thread still beats no hint at all.
-    const roomThread = extra.externalPost !== true ? roomMemberAddress(room.id, sender.id) : undefined
+    const roomThread = externalPost !== true ? roomMemberAddress(room.id, sender.id) : undefined
     const roomWork = roomThread === undefined ? undefined : existingDb()?.getWorkByLogicalAddress?.(roomThread)
     // A work stays bound to the session it opened on. After a part rollover the address still
     // finds the old work, and a note queued there never reaches the part the Bot speaks on now,
@@ -5436,7 +5436,7 @@ export function install(rt) {
       wake: false,
       recordExchange: false,
       idempotencyKey: `group-at:${room.id}:${sender.id}:${digestOf(text)}`,
-      text: `Your post in "${room.name}" mentioned ${names.join(', ')} in the body, but @ in a group reply is display-only: it woke nobody. ${ask}`,
+      text: `Your post in "${room.name}" mentioned ${[...targets].map(bot => `@${bot.name}`).concat(all ? ['@everyone'] : []).join(', ')}. Group reply mentions and Bot links are display-only: they woke nobody. ${ask} Check the tool receipt before reporting that a member received work, and do not repeat an existing assignment.`,
     }).catch(error => rt.warn('ds-bot: @-hint for %s in %s failed: %s', sender.name, room.name, error))
   }
 

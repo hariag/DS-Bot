@@ -1437,6 +1437,53 @@ test('a body @ that names nobody in the room tells the sender nothing (#2659)', 
   assert.equal(roomNotesFor('r1', 'b').length, 1, 'the two posts that named no member explained nothing')
 })
 
+test('a Chief reply with two named owners records zero delivery and tells Chief to check the tool receipt', async t => {
+  const host = await start(t)
+  openRoomThread('r1', 'a', 'ga')
+  const post = await lateRound(host, 'ga', 1,
+    '@Writer 核对示例构建产物并回报，再交给 [Tester](https://bots.local/c) 验证。')
+  assert.equal(post.source.route.kind, 'visible')
+  assert.deepEqual(host.agentOf('gb').calls, [])
+  assert.deepEqual(host.agentOf('gc').calls, [])
+  await settle(() => roomNotesFor('r1', 'a').length === 1)
+  const [note] = roomNotesFor('r1', 'a')
+  assert.match(note.payload.renderedText, /@Writer, @Tester/)
+  assert.match(note.payload.renderedText, /Check the tool receipt/)
+  const diagnostic = (await rt.diagnostics.entries()).find(entry => entry.code === 'GROUP_MENTION_DISPLAY_ONLY')
+  assert.match(diagnostic?.text ?? '', /seq=\d+ route=visible unaddressed=2 everyone=false wakes=0/)
+  assert.doesNotMatch(diagnostic.text, /示例构建产物|Writer|Tester/)
+})
+
+test('a dependent owner receives a separate call after the first owner returns evidence', async t => {
+  const host = await start(t)
+  const round = host.round('handoff', host.say('@Chief 核对示例构建并安排验证'))
+  await settle(() => host.agentOf('ga').calls.length === 1)
+  host.begin('ga')
+  assert.match(await host.tool('delegate_work', { to: 'Writer', goal: '核对示例构建标识并回报。' }, 'ga'), /^Called Writer in "Ops"/)
+  host.finish('ga', '@Writer 正在核对，回报后交给 @Tester。')
+  await settle(() => host.agentOf('gb').calls.length === 1)
+  assert.equal(host.agentOf('gc').calls.length, 0)
+  assert.equal(host.begin('gb').source.askedBy, 'a')
+  host.finish('gb', '示例构建标识已核对。')
+
+  await settle(() => host.agentOf('ga').calls.length === 2)
+  const { resultRef } = host.begin('ga').source
+  assert.match(resultRef, /^G\d+$/)
+  assert.match(await host.tool('delegate_work', { to: 'Tester', goal: '用已核对的示例构建运行验证。', follow_up_to: resultRef }, 'ga'), /^Called Tester in "Ops"/)
+  host.finish('ga', '[PASS]')
+  await settle(() => host.agentOf('gc').calls.length === 1)
+  const testing = host.begin('gc')
+  assert.equal(testing.source.askedBy, 'a')
+  assert.match(text(testing), /用已核对的示例构建运行验证/)
+  host.finish('gc', '示例验证通过。')
+  await settle(() => host.agentOf('ga').calls.length === 3)
+  host.begin('ga')
+  host.finish('ga', '[PASS]')
+  await settle(() => round() !== undefined)
+  assert.equal(host.agentOf('gb').calls.length, 1)
+  assert.equal(host.agentOf('gc').calls.length, 1)
+})
+
 test('an in-round reply that names a member tells the sender in its room thread (#2659)', async (t) => {
   const host = await start(t)
   openRoomThread('r1', 'b', 'gb')
@@ -1455,7 +1502,7 @@ test('a body @ inside code is not a mention and explains nothing (#2659)', async
   const host = await start(t)
   openRoomThread('r1', 'b', 'gb')
   // Inline code and a fenced block are literal text: neither names the member.
-  await lateRound(host, 'gb', 1, '用 `@Tester` 跑一下：\n```\n@Tester\n```\n')
+  await lateRound(host, 'gb', 1, '用 `@Tester` 跑一下：\n```\n@Tester\n[Tester](https://bots.local/c)\n```\n')
   await loopTurn(100)
   assert.deepEqual(roomNotesFor('r1', 'b'), [], 'the code-only post explained nothing')
   // Then a real mention in a fresh minute, so this green is earned by the second post alone.
