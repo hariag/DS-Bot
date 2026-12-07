@@ -125,7 +125,13 @@ export function createPlaneBoardClient({ baseUrl, workspace, projectId, getToken
       })
     }
     if (response.status === 204) return undefined
-    try { return await response.json() } catch { throw malformed(write) }
+    try { return await response.json() } catch (error) {
+      if (signal?.aborted) throw new PlaneBoardError('cancelled', 'The Plane request was cancelled.', { uncertain: write })
+      if (timeout.aborted || error?.name === 'AbortError' || error?.name === 'TimeoutError') {
+        throw new PlaneBoardError('request-failed', 'Could not reach Plane.', { uncertain: write })
+      }
+      throw malformed(write)
+    }
   }
 
   function checkProject(value, write = false) {

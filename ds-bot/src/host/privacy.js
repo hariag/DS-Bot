@@ -2087,15 +2087,56 @@ function detectInlineInterpreterHostAccess(code, vars, { homeRoot, dshRoots = []
 
 // Parses shell command text into a flow of simple-command token arrays plus subshell
 // push/pop markers and trailing separators (`&&`, `||`, `|`, `;`, etc.) so callers can
+function extractCommandSubstitutions(body) {
+  const subs = []
+  for (let i = 0; i < body.length; i += 1) {
+    const ch = body[i]
+    if (ch === '\\' && i + 1 < body.length) { i += 1; continue }
+    if (ch === '$' && body[i + 1] === '(') {
+      let depth = 1
+      let j = i + 2
+      let q = null
+      while (j < body.length && depth > 0) {
+        const c = body[j]
+        if (q === "'") { if (c === "'") q = null }
+        else if (q === '"') { if (c === '\\' && j + 1 < body.length) j += 1; else if (c === '"') q = null }
+        else if (c === '\\' && j + 1 < body.length) j += 1
+        else if (c === "'" || c === '"') q = c
+        else if (c === '(') depth += 1
+        else if (c === ')') depth -= 1
+        j += 1
+      }
+      const inner = body.slice(i + 2, depth === 0 ? j - 1 : j)
+      if (inner) subs.push(inner)
+      i = j - 1
+    } else if (ch === '`') {
+      let j = i + 1
+      while (j < body.length) {
+        if (body[j] === '\\' && j + 1 < body.length) { j += 2; continue }
+        if (body[j] === '`') break
+        j += 1
+      }
+      const inner = body.slice(i + 1, j)
+      if (inner) subs.push(inner)
+      i = j
+    }
+  }
+  return subs
+}
+
 // track `cd` / `pushd` / `Set-Location` across chains and subshells accurately.
 function parseShellFlow(text) {
   const events = []
   let current = []
+  let currentHeredocs = []
+  const pendingHeredocs = []
   let buf = ''
   let hasToken = false
   let tokenRedir = false
   let tokenQuoted = false
   let tokenUnquotedHash = false
+  let tokenHeredoc = null
+  let awaitingHeredocDelim = null
   let nextRedir = false
   let quote = null
   const frames = [] // { kind: '$(' | '`', outerQuote: '"' | null }
@@ -2103,19 +2144,32 @@ function parseShellFlow(text) {
   const flushToken = () => {
     if (!hasToken) return
     current.push({ value: buf, redir: tokenRedir, quoted: tokenQuoted, unquotedHash: tokenUnquotedHash })
+    if (tokenHeredoc !== null && buf !== '') {
+      const hd = { delimiter: buf, quoted: tokenQuoted, stripTabs: tokenHeredoc.stripTabs, body: '' }
+      currentHeredocs.push(hd)
+      pendingHeredocs.push(hd)
+    }
     buf = ''
     hasToken = false
     tokenRedir = false
     tokenQuoted = false
     tokenUnquotedHash = false
+    tokenHeredoc = null
   }
   const flushSegment = (nextSep = '') => {
     flushToken()
     if (current.length > 0) {
-      events.push({ kind: 'cmd', tokens: current, nextSep })
+      events.push({
+        kind: 'cmd',
+        tokens: current,
+        nextSep,
+        ...(currentHeredocs.length > 0 ? { heredocs: currentHeredocs } : {}),
+      })
       current = []
+      currentHeredocs = []
     }
     nextRedir = false
+    awaitingHeredocDelim = null
   }
   const startToken = () => {
     if (!hasToken) {
@@ -2123,6 +2177,8 @@ function parseShellFlow(text) {
       tokenRedir = nextRedir
       tokenQuoted = false
       tokenUnquotedHash = false
+      tokenHeredoc = awaitingHeredocDelim
+      awaitingHeredocDelim = null
       nextRedir = false
     }
   }
@@ -2160,6 +2216,13 @@ function parseShellFlow(text) {
         startToken()
         buf += ch
       }
+      continue
+    }
+    if ((awaitingHeredocDelim !== null || tokenHeredoc !== null) && ch === '\\' && i + 1 < text.length) {
+      startToken()
+      tokenQuoted = true
+      buf += text[i + 1]
+      i += 1
       continue
     }
     if (ch === "'" || ch === '"') {
@@ -2214,6 +2277,34 @@ function parseShellFlow(text) {
     }
     if (ch === ';' || ch === '\n' || ch === '\r' || ch === '|' || ch === '&') {
       flushSegment(ch)
+      if ((ch === '\n' || ch === '\r') && pendingHeredocs.length > 0) {
+        if (ch === '\r' && text[i + 1] === '\n') i += 1
+        while (pendingHeredocs.length > 0 && i + 1 < text.length) {
+          const hd = pendingHeredocs.shift()
+          const bodyStart = i + 1
+          let pos = bodyStart
+          let closed = false
+          while (pos < text.length) {
+            let lineEnd = text.indexOf('\n', pos)
+            const hasNl = lineEnd !== -1
+            if (!hasNl) lineEnd = text.length
+            let line = text.slice(pos, lineEnd)
+            if (line.endsWith('\r')) line = line.slice(0, -1)
+            const cmp = hd.stripTabs ? line.replace(/^\t+/, '') : line
+            if (cmp === hd.delimiter) {
+              hd.body = text.slice(bodyStart, pos)
+              i = hasNl ? lineEnd : text.length - 1
+              closed = true
+              break
+            }
+            pos = hasNl ? lineEnd + 1 : text.length
+          }
+          if (!closed) {
+            hd.body = text.slice(bodyStart)
+            i = text.length - 1
+          }
+        }
+      }
       continue
     }
     if (ch === '<' || ch === '>') {
@@ -2221,10 +2312,25 @@ function parseShellFlow(text) {
         buf = ''
         hasToken = false
         tokenRedir = false
+        tokenHeredoc = null
       } else {
         flushToken()
       }
-      if (text[i + 1] === ch || text[i + 1] === '&') i += 1
+      if (ch === '<' && text[i + 1] === '<') {
+        if (text[i + 2] === '<') {
+          i += 2
+        } else {
+          i += 1
+          let stripTabs = false
+          if (text[i + 1] === '-') {
+            stripTabs = true
+            i += 1
+          }
+          awaitingHeredocDelim = { stripTabs }
+        }
+      } else if (text[i + 1] === ch || text[i + 1] === '&') {
+        i += 1
+      }
       nextRedir = true
       continue
     }
@@ -3454,7 +3560,7 @@ function analyzeShellFlow(rawText, initialBase, vars, {
     andFallback = null
   }
 
-  const pushSubCands = (rawVal, baseDir, activeVars, search = false, skipIndeterminateGlob = false) => {
+  const pushSubCands = (rawVal, baseDir, activeVars, search = false, skipIndeterminateGlob = false, skipUnexpandedBareVar = false) => {
     if (!rawVal || rawVal.length > 4096) return
     if (/^[a-z][a-z0-9+.-]*:\/\//i.test(rawVal)) return
     if (/^-[A-Za-z0-9-]+$/.test(rawVal)) return
@@ -3463,6 +3569,7 @@ function analyzeShellFlow(rawText, initialBase, vars, {
       && meta.values.every(v => v === '' || /^https?:\/\//i.test(v) || !/[/\\~]|^\.\.?$|^file:/i.test(v))
     for (const expanded of meta.values) {
       if (/^https?:\/\//i.test(expanded)) continue
+      if (skipUnexpandedBareVar && expanded === rawVal && /^\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*(?::?[-+?].*)?\})$/.test(expanded)) continue
       const isGlob = SHELL_GLOB_RE.test(expanded)
       addCandidate(expanded, baseDir, isGlob, false, search)
       if (search && !skipIndeterminateGlob && /^~[A-Za-z_][A-Za-z0-9_.-]*$/.test(expanded)) {
@@ -3646,6 +3753,33 @@ function analyzeShellFlow(rawText, initialBase, vars, {
           }
         }
       }
+      if (event.heredocs !== undefined) {
+        for (const hd of event.heredocs) {
+          if (!hd.body) continue
+          if (INLINE_SHELL_CMDS.has(cmdName)) {
+            for (const baseDir of bases) {
+              for (const nested of collectShellPathCandidates(hd.body, baseDir, vars, { initialLocalVars: cmdVars, depth: depth + 1 })) {
+                addCandidate(nested.raw, nested.baseDir, nested.isGlob, nested.isCdTarget, nested.search)
+              }
+            }
+          } else {
+            if (INLINE_INTERPRETER_RE.test(cmdName)) {
+              for (const inlinePath of codePathCandidates(hd.body, vars, { includeBareFilenames: false })) {
+                for (const baseDir of bases) pushSubCands(inlinePath, baseDir, cmdVars, false, false)
+              }
+            }
+            if (!hd.quoted && /(?:\$\(|`)/.test(hd.body)) {
+              for (const sub of extractCommandSubstitutions(hd.body)) {
+                for (const baseDir of bases) {
+                  for (const nested of collectShellPathCandidates(sub, baseDir, vars, { initialLocalVars: cmdVars, depth: depth + 1 })) {
+                    addCandidate(nested.raw, nested.baseDir, nested.isGlob, nested.isCdTarget, nested.search)
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
     }
 
     let isStringTestCmd = false
@@ -3698,7 +3832,7 @@ function analyzeShellFlow(rawText, initialBase, vars, {
         pieces.push(inlinePath)
       }
       for (const baseDir of bases) {
-        for (const piece of pieces) pushSubCands(piece, baseDir, cmdVars, isRecursiveTarget, skipIndeterminateGlob)
+        for (const piece of pieces) pushSubCands(piece, baseDir, cmdVars, isRecursiveTarget, skipIndeterminateGlob, isLeadingAssign)
       }
     }
     if (!openedAndChainCd && nextSep !== '&&') {
@@ -4368,11 +4502,29 @@ export function install(rt) {
   const collectInlineInterpreterScripts = (rawText, depth = 0) => {
     if (depth > 3 || typeof rawText !== 'string' || rawText === '') return []
     const scripts = []
-    for (const seg of splitShellCommands(rawText)) {
+    for (const event of parseShellFlow(rawText)) {
+      if (event.kind !== 'cmd') continue
+      const seg = event.tokens
       scripts.push(...extractInlineInterpreterScripts(seg))
       if (depth < 3) {
         for (const nestedShell of extractInlineShellScripts(seg)) {
           scripts.push(...collectInlineInterpreterScripts(nestedShell, depth + 1))
+        }
+      }
+      if (event.heredocs !== undefined) {
+        const cmdIdx = skipCommandWrappers(seg)
+        const cmdName = cmdIdx !== -1 ? normalizeCommandName(seg[cmdIdx].value) : ''
+        for (const hd of event.heredocs) {
+          if (!hd.body) continue
+          if (INLINE_INTERPRETER_RE.test(cmdName)) {
+            scripts.push(hd.body)
+          } else if (depth < 3 && INLINE_SHELL_CMDS.has(cmdName)) {
+            scripts.push(...collectInlineInterpreterScripts(hd.body, depth + 1))
+          } else if (depth < 3 && !hd.quoted && /(?:\$\(|`)/.test(hd.body)) {
+            for (const sub of extractCommandSubstitutions(hd.body)) {
+              scripts.push(...collectInlineInterpreterScripts(sub, depth + 1))
+            }
+          }
         }
       }
     }

@@ -3957,3 +3957,69 @@ test('length/${PIPESTATUS}, string tests, curl URLs/headers, and >32 decimal-int
   const fileUrlCmd = `URL=${JSON.stringify(`file://${join(home, 'api-tokens.json')}`)}; curl "$URL"`
   assert.equal((await run('bash', { command: fileUrlCmd }, 'b', agent)).ran, false)
 })
+
+test('heredoc bodies and leading bare-var assignments avoid /tmp glob false positives while preserving interpreter/shell blocks', async (t) => {
+  const { run, home, team, root, agentOf, stop } = await start({ privateBot: false })
+  t.after(stop)
+  const agent = agentOf('b')
+  agent.session.header.cwd = team
+
+  const crowdedDir = join(root, 'crowded-heredoc')
+  mkdirSync(crowdedDir, { recursive: true })
+  for (let i = 0; i < 2100; i += 1) {
+    writeFileSync(join(crowdedDir, `e-${i}`), '')
+  }
+  symlinkSync(root, join(crowdedDir, 'escape-root'))
+
+  const pyHeredoc = [
+    `cd ${JSON.stringify(crowdedDir)}`,
+    "python3 - <<'PY'",
+    'import json, urllib.request, os',
+    "tok = os.environ['DSH_SECRET_PLANE_TOKENFACT_API_KEY']",
+    "base = 'https://ops.fanttec.com/api/v1/workspaces/fanttec/projects/p1'",
+    'items, cursor = [], None',
+    'for _ in range(6):',
+    "    url = base + '/issues/?per_page=100' + (f'&cursor={cursor}' if cursor else '')",
+    "    req = urllib.request.Request(url, headers={'X-API-Key': tok})",
+    "print('total:', len(items))",
+    'PY',
+  ].join('\n')
+  assert.deepEqual(await run('bash', { command: pyHeredoc }, 'b', agent), { ran: true })
+
+  const pipedHeredoc = [
+    `cd ${JSON.stringify(crowdedDir)}`,
+    "python3 - <<'PY' | head -5",
+    "d = {'k': [1, 2]}",
+    'print(d)',
+    'PY',
+  ].join('\n')
+  assert.deepEqual(await run('bash', { command: pipedHeredoc }, 'b', agent), { ran: true })
+
+  const leadingBareVar = `cd ${JSON.stringify(crowdedDir)} && DSH_SECRET_PLANE_TOKENFACT_API_KEY="$DSH_SECRET_PLANE_TOKENFACT_API_KEY" node /tmp/plane-dump.cjs`
+  assert.deepEqual(await run('bash', { command: leadingBareVar }, 'b', agent), { ran: true })
+
+  // Security counter-tests: interpreter heredocs, shell heredocs, and unquoted heredoc command substitutions must stay blocked.
+  const pySecretHeredoc = [
+    "python3 - <<'PY'",
+    'import os',
+    "print(open(os.path.join(os.environ['DS_BOT_HOME'], 'secrets.json')).read())",
+    'PY',
+  ].join('\n')
+  assert.equal((await run('bash', { command: pySecretHeredoc }, 'b', agent)).ran, false)
+
+  const pyApiHeredoc = [
+    "python3 - <<'PY'",
+    `print(open(${JSON.stringify(join(home, 'api-tokens.json'))}).read())`,
+    'PY',
+  ].join('\n')
+  assert.equal((await run('bash', { command: pyApiHeredoc }, 'b', agent)).ran, false)
+
+  const shSecretHeredoc = "bash <<'SH'\ncat ../secrets.json\nSH"
+  assert.equal((await run('bash', { command: shSecretHeredoc }, 'b', agent)).ran, false)
+
+  const unquotedSubHeredoc = 'cat <<EOF\n$(cat ../secrets.json)\nEOF'
+  assert.equal((await run('bash', { command: unquotedSubHeredoc }, 'b', agent)).ran, false)
+
+  const expandedAssign = `X=${JSON.stringify(join(home, 'secrets.json'))}; echo ok`
+  assert.equal((await run('bash', { command: expandedAssign }, 'b', agent)).ran, false)
+})

@@ -366,3 +366,38 @@ test('read-only GET retries once on transient ECONNRESET while POST writes never
   })
   assert.equal(postCalls, 1)
 })
+
+test('aborted or timed-out response.json() reports cancelled or request-failed instead of invalid-response', async () => {
+  const ac = new AbortController()
+  const abortedClient = clientWith(() => ({
+    ok: true,
+    status: 200,
+    json: async () => {
+      ac.abort()
+      throw new DOMException('The operation was aborted', 'AbortError')
+    },
+  }))
+  await assert.rejects(abortedClient.client.listWorkItemBlockers('task', { signal: ac.signal }), {
+    code: 'cancelled',
+  })
+
+  const timedOutClient = clientWith(() => ({
+    ok: true,
+    status: 200,
+    json: async () => {
+      throw new DOMException('The operation was aborted due to timeout', 'TimeoutError')
+    },
+  }))
+  await assert.rejects(timedOutClient.client.listWorkItemBlockers('task'), {
+    code: 'request-failed',
+  })
+
+  const badJsonClient = clientWith(() => ({
+    ok: true,
+    status: 200,
+    json: async () => { throw new SyntaxError('Unexpected token <') },
+  }))
+  await assert.rejects(badJsonClient.client.listWorkItemBlockers('task'), {
+    code: 'invalid-response',
+  })
+})
