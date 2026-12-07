@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { parseRole, gateReason, computeReady, score, loadConfig, dependencyRefs, DEFAULTS } from '../src/host/plane-dispatcher.js'
+import { parseRole, roleFromLabels, resolveRole, gateReason, computeReady, score, loadConfig, dependencyRefs, DEFAULTS } from '../src/host/plane-dispatcher.js'
 
 const states = {
   todo: { id: 'todo', group: 'unstarted', name: 'Todo' },
@@ -103,4 +103,38 @@ test('legacy references skip release dates and clock times, but keep unknown exp
   ], states, config)
   assert.deepEqual(ready, [])
   assert.deepEqual(skipped, [{ id: 'VOINSIGHT-1', reason: 'dependency-lookup-unavailable', blockers: ['VOINSIGHT-71'] }])
+})
+
+test('roleFromLabels reads role labels from ids and objects', () => {
+  const labelNames = { l1: '角色：前端开发', l2: '角色:运维工程师', other: '优先级：P1' }
+  assert.equal(roleFromLabels({ labels: ['other', 'l1'] }, labelNames), '前端开发')
+  assert.equal(roleFromLabels({ labels: [{ id: 'l2' }] }, labelNames), '运维工程师')
+  assert.equal(roleFromLabels({ labels: [{ id: 'x', name: '角色：测试工程师' }] }, labelNames), '测试工程师')
+  assert.equal(roleFromLabels({ labels: ['other'] }, labelNames), '')
+  assert.equal(roleFromLabels({}, labelNames), '')
+})
+
+test('resolveRole prefers explicit owner clause and falls back to role label', () => {
+  const labelNames = { l1: '角色：后端开发' }
+  assert.equal(resolveRole(item({ labels: ['l1'] }), labelNames), '前端开发')
+  assert.equal(resolveRole(item({ description_html: '<p>无</p>', labels: ['l1'] }), labelNames), '后端开发')
+  assert.equal(resolveRole(item({ description_html: '<p>无</p>', labels: [] }), labelNames), '')
+})
+
+test('computeReady falls back to role labels for ready and active cards', () => {
+  const labelNames = { fe: '角色：前端开发', ops: '角色：运维工程师' }
+  const items = [
+    item({ id: 'owner-ready', identifier: 'VOINSIGHT-1', sequence_id: 1 }),
+    item({ id: 'label-ready', identifier: 'VOINSIGHT-2', sequence_id: 2, description_html: '<p>仅标签指定角色</p>', labels: ['fe'] }),
+    item({ id: 'label-active', identifier: 'VOINSIGHT-3', sequence_id: 3, state: 'doing', description_html: '<p>进行中无负责人段落</p>', labels: ['ops'] }),
+  ]
+  const { ready, skipped, active } = computeReady(items, states, config, new Date('2026-12-03T00:00:00Z'), labelNames)
+  assert.deepEqual(skipped, [])
+  assert.deepEqual(ready.map(r => [r.id, r.role, r.roleSource]), [
+    ['VOINSIGHT-1', '前端开发', 'owner'],
+    ['VOINSIGHT-2', '前端开发', 'label'],
+  ])
+  assert.deepEqual(active.map(a => [a.id, a.role, a.roleSource]), [
+    ['VOINSIGHT-3', '运维工程师', 'label'],
+  ])
 })

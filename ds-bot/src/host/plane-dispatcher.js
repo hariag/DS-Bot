@@ -104,6 +104,25 @@ export function parseRole(html) {
   return planeOwnerRoles(html)[0] ?? ''
 }
 
+const ROLE_LABEL = /^角色\s*[：:]\s*(.+)$/u
+
+// Fallback for cards without an explicit owner clause: read the role from a
+// "角色：<name>" label. Labels arrive as ids; labelNames maps id -> label name.
+export function roleFromLabels(item, labelNames = {}) {
+  const list = Array.isArray(item?.labels) ? item.labels : []
+  for (const entry of list) {
+    const name = typeof entry === 'string' ? labelNames[entry] : (entry?.name ?? labelNames?.[entry?.id])
+    const role = typeof name === 'string' ? ROLE_LABEL.exec(name.trim())?.[1]?.trim() : ''
+    if (role) return role
+  }
+  return ''
+}
+
+// Owner clause wins; a role label is used only when the description names no owner.
+export function resolveRole(item, labelNames = {}) {
+  return parseRole(descriptionOf(item)) || roleFromLabels(item, labelNames)
+}
+
 function dependencyClause(html) {
   const text = String(html ?? '').replace(/<\/?(?:p|div|li|br|h[1-6])\b[^>]*>/gi, '\n').replace(/<[^>]+>/g, ' ')
   return (/(?:^|[\s。；;])依赖\s*[：:]?\s*([^\n。；;]+)/u.exec(text)?.[1] ?? '')
@@ -148,7 +167,7 @@ export function score(item, today = new Date()) {
 
 // ready = unstarted cards whose role maps and dependencies are satisfied (no due-date gate).
 // active = In Progress / In Review cards, used only for owner-idle follow-ups, never re-dispatched.
-export function computeReady(items, states, config, today = new Date()) {
+export function computeReady(items, states, config, today = new Date(), labelNames = {}) {
   const parentIds = new Set(items.map(i => referenceId(i.parent)).filter(Boolean))
   const bySeq = new Map()
   for (const item of items) {
@@ -162,6 +181,9 @@ export function computeReady(items, states, config, today = new Date()) {
   for (const item of items) {
     const state = states[referenceId(item.state)]
     const description = descriptionOf(item)
+    const ownerRole = parseRole(description)
+    const role = ownerRole || roleFromLabels(item, labelNames)
+    const roleSource = ownerRole !== '' ? 'owner' : (role !== '' ? 'label' : undefined)
     const group = stateGroup(states, item)
     const projectIdentifier = config.projectIdentifier ?? 'PLANE'
     const id = item.identifier ?? (item.sequence_id != null ? `${projectIdentifier}-${item.sequence_id}` : String(item.id).slice(0, 8))
@@ -169,13 +191,12 @@ export function computeReady(items, states, config, today = new Date()) {
     if (item.id && parentIds.has(item.id)) { excluded.push({ id, reason: 'parent-card' }); continue }
     if (group !== 'backlog' && group !== 'unstarted') {
       if (group === 'started' || group === 'in_review') {
-        active.push({ id, role: parseRole(description), state: group, updatedAt: item.updated_at, name: item.name, sequence: item.sequence_id, gate: gateReason(item, config, id) })
+        active.push({ id, role, roleSource, state: group, updatedAt: item.updated_at, name: item.name, sequence: item.sequence_id, gate: gateReason(item, config, id) })
       } else {
         excluded.push({ id, reason: state ? 'ineligible-state-group' : 'state-not-found' })
       }
       continue
     }
-    const role = parseRole(description)
     if (!role) { skipped.push({ id, reason: 'no-role' }); continue }
     const target = Object.hasOwn(config.roles ?? {}, role) ? config.roles[role] : (config.legacy === false ? role : undefined)
     if (!target) { skipped.push({ id, reason: 'role-unmapped:' + role }); continue }
@@ -196,7 +217,7 @@ export function computeReady(items, states, config, today = new Date()) {
       if (unknown.length > 0) { skipped.push({ id, reason: 'dependency-lookup-unavailable', blockers: unknown }); continue }
       if (pending.length > 0) { skipped.push({ id, reason: 'deps-pending:' + pending.join(',') }); continue }
     }
-    ready.push({ item, id, role, target, score: score(item, today) })
+    ready.push({ item, id, role, roleSource, target, score: score(item, today) })
   }
   ready.sort((a, b) => b.score - a.score)
   return { ready, skipped, active, excluded, terminal }
@@ -433,11 +454,17 @@ export function install(rt) {
       issueRoute = issueRoute === 'issues' ? 'work-items' : 'issues'
       issuePage = await readPages(project, `${path}/${issueRoute}/`, 'plane-issues', token, signal)
     }
+    let labelPage = { items: [], pages: 0, truncated: false }
+    try {
+      labelPage = await readPages(project, `${path}/labels/`, 'plane-labels', token, AbortSignal.timeout(8_000))
+    } catch { /* Labels are optional: without them the role comes from the owner clause only. */ }
     return {
       ...issuePage,
       issueRoute,
       states: Object.fromEntries(statePage.items.map(state => [state.id, state])),
       statePages: statePage.pages,
+      labels: Object.fromEntries(labelPage.items.map(label => [label.id, label.name])),
+      labelPages: labelPage.pages,
       truncated: statePage.truncated || issuePage.truncated,
       fetchedAt: Date.now(),
     }
@@ -532,7 +559,7 @@ export function install(rt) {
   async function pollProject(project, interval) {
     let state = projectStates.get(project.projectKey)
     if (state === undefined) {
-      state = { cache: { items: [], states: {}, fetchedAt: 0, pages: 0, statePages: 0, truncated: false }, lastPollAt: 0, tokenHash: null, lastError: null, lastErrorStage: null, lastErrorAt: null }
+      state = { cache: { items: [], states: {}, labels: {}, fetchedAt: 0, pages: 0, statePages: 0, labelPages: 0, truncated: false }, lastPollAt: 0, tokenHash: null, lastError: null, lastErrorStage: null, lastErrorAt: null }
       projectStates.set(project.projectKey, state)
     }
     let source = 'cache'
@@ -619,6 +646,7 @@ export function install(rt) {
       ageMs: cache.fetchedAt > 0 ? Date.now() - cache.fetchedAt : null,
       pages: cache.pages,
       statePages: cache.statePages,
+      labelPages: cache.labelPages,
       issueRoute: cache.issueRoute,
       truncated: cache.truncated,
       fetched: cache.items.length,
@@ -652,7 +680,7 @@ export function install(rt) {
       })
     }
     try {
-      const { ready, skipped, active, excluded, terminal } = computeReady(cache.items, cache.states, project, todayUtc())
+      const { ready, skipped, active, excluded, terminal } = computeReady(cache.items, cache.states, project, todayUtc(), cache.labels)
       projectStatus.open = cache.items.length - terminal
       projectStatus.ready = ready.length
       projectStatus.skipped = skipped.slice(0, 20)

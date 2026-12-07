@@ -13,7 +13,7 @@ const makeItem = (sequence_id, state = 'todo', extra = {}) => ({
   ...extra,
 })
 
-function setup(t, { enabled = true, mode = 'shadow', items = [], fetchError, runtime,
+function setup(t, { enabled = true, mode = 'shadow', items = [], labels = [], fetchError, runtime,
   roles = { Engineer: 'Engineering Bot', Operations: 'Missing Bot' } } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'plane-diagnostics-'))
   const dir = join(home, 'plane-dispatcher')
@@ -36,7 +36,7 @@ function setup(t, { enabled = true, mode = 'shadow', items = [], fetchError, run
     fetchCalls++
     const error = typeof fetchError === 'function' ? fetchError(fetchCalls) : fetchError
     if (error) throw error
-    return { ok: true, json: async () => ({ results: String(url).includes('/states/') ? states : items }) }
+    return { ok: true, json: async () => ({ results: String(url).includes('/states/') ? states : (String(url).includes('/labels/') ? labels : items) }) }
   }
   let stop
   t.after(() => {
@@ -177,7 +177,7 @@ test('records an explicitly disabled dispatcher without polling Plane', async t 
 
 test('logs stale inventory and does not evaluate cached candidates after a failed refresh', async t => {
   t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-12-04T10:00:00Z') })
-  const f = setup(t, { items: [makeItem(1)], fetchError: calls => calls === 3 ? new Error('offline') : null })
+  const f = setup(t, { items: [makeItem(1)], fetchError: calls => calls === 4 ? new Error('offline') : null })
   await f.tick()
   t.mock.timers.tick(100_000)
   await f.tick()
