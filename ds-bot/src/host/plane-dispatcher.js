@@ -35,6 +35,7 @@ const PRIORITY_WEIGHT = { urgent: 400, high: 300, medium: 200, low: 100, none: 0
 const MAX_PLANE_PAGES = 10
 const MAX_DEPENDENCY_CHECKS = 12
 const DEPENDENCY_SCAN_MS = 12_000
+const REFRESH_PLANE_TIMEOUT_MS = 25_000
 const DISPATCH_LOG_LIMIT = 32 * 1024 * 1024
 const FETCH_ERROR_LIMIT = 16
 const FETCH_LABEL_LIMIT = 4
@@ -417,7 +418,10 @@ export function install(rt) {
       throw failure(fetchFailureMessage(error))
     }
     if (!res.ok) throw failure(Number.isInteger(res.status) ? `Plane HTTP ${res.status}` : 'Plane HTTP error', res.status)
-    try { return await res.json() } catch { throw failure('invalid Plane response JSON') }
+    try { return await res.json() } catch (error) {
+      if (signal?.aborted || FETCH_ERROR_NAMES.has(error?.name)) throw failure(fetchFailureMessage(error))
+      throw failure('invalid Plane response JSON')
+    }
   }
 
   async function readPages(project, path, stage, token, signal) {
@@ -444,7 +448,7 @@ export function install(rt) {
 
   async function refreshPlane(project, token, issueRoute = project.legacy ? 'issues' : 'work-items') {
     const path = `/api/v1/workspaces/${encodeURIComponent(project.workspace)}/projects/${encodeURIComponent(project.projectId)}`
-    const signal = AbortSignal.timeout(10_000)
+    const signal = AbortSignal.timeout(REFRESH_PLANE_TIMEOUT_MS)
     const statePage = await readPages(project, `${path}/states/`, 'plane-states', token, signal)
     let issuePage
     try {

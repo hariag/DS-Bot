@@ -57,7 +57,12 @@ const API_FILE_NAMES = ['api-endpoint.json', 'api-tokens.json', 'api-token-usage
 
 function referencesApiFile(text) {
   // Shell expansions and string operations can extend or trim a filename.
-  for (const [, suffix] of text.matchAll(/api-(?=([\w.-]*))/g)) {
+  for (const match of text.matchAll(/api-(?=([\w.-]*))/g)) {
+    const suffix = match[1]
+    if (suffix === '') {
+      const next = text[match.index + 4]
+      if (next === undefined || !/[*?[{`$\\/"'+]/.test(next)) continue
+    }
     const name = `api-${suffix}`
     if (API_FILE_NAMES.some(file => file.startsWith(name) || name.startsWith(file))) return true
   }
@@ -716,7 +721,7 @@ function expandShellExprVariantsWithMeta(text, vars, pwd, localVars, depth = 0, 
       indeterminateWildcard: hasExpr ? '/**' : undefined,
     }
   }
-  let acc = ['']
+  let acc = [{ text: '', bound: null }]
   let indeterminate = false
   let lastIndetEnd = -1
   let braceCloseMap = null
@@ -733,33 +738,49 @@ function expandShellExprVariantsWithMeta(text, vars, pwd, localVars, depth = 0, 
     }
     return braceCloseMap.get(openIdx) ?? -1
   }
-  const appendChoices = (choices, spanEnd) => {
+  const appendChoices = (choices, spanEnd, varKey = null) => {
     if (acc.length === 1 && choices.length === 1) {
-      if (acc[0].length + choices[0].length > maxOutputLen) {
+      const only = acc[0]
+      const piece = choices[0]
+      if (only.text.length + piece.length > maxOutputLen) {
         indeterminate = true
         if (spanEnd > lastIndetEnd) lastIndetEnd = spanEnd
       } else {
-        acc[0] += choices[0]
+        only.text += piece
+        if (varKey !== null && only.bound !== null && !only.bound.has(varKey)) {
+          only.bound.set(varKey, piece)
+        }
       }
       return
     }
     const next = []
     const seenNext = new Set()
     let overflowed = false
-    for (const prefix of acc) {
-      for (const piece of choices) {
-        if (prefix.length + piece.length > maxOutputLen) {
+    for (const branch of acc) {
+      const branchChoices = varKey !== null && branch.bound !== null && branch.bound.has(varKey)
+        ? [branch.bound.get(varKey)]
+        : choices
+      for (const piece of branchChoices) {
+        if (branch.text.length + piece.length > maxOutputLen) {
           overflowed = true
           continue
         }
-        const combined = prefix + piece
-        if (seenNext.has(combined)) continue
+        const combined = branch.text + piece
+        let nextBound = branch.bound
+        if (varKey !== null && branchChoices.length > 1) {
+          nextBound = branch.bound === null ? new Map([[varKey, piece]]) : new Map(branch.bound)
+          nextBound.set(varKey, piece)
+        }
+        const dedupKey = nextBound === null
+          ? combined
+          : `${combined}\0${[...nextBound.entries()].map(([k, v]) => `${k}=${v}`).join('\0')}`
+        if (seenNext.has(dedupKey)) continue
         if (next.length >= MAX_EXPAND_VARIANTS) {
           overflowed = true
           break
         }
-        seenNext.add(combined)
-        next.push(combined)
+        seenNext.add(dedupKey)
+        next.push({ text: combined, bound: nextBound })
       }
       if (overflowed && next.length >= MAX_EXPAND_VARIANTS) break
     }
@@ -798,7 +819,8 @@ function expandShellExprVariantsWithMeta(text, vars, pwd, localVars, depth = 0, 
           const vals = expandBracedShellParam(inner, vars, pwd, localVars, depth)
           if (vals !== undefined) {
             flushLit(i)
-            appendChoices(resolveChoices(vals, text.slice(i, closeIdx + 1), closeIdx + 1), closeIdx + 1)
+            const varKey = /^[A-Za-z_][A-Za-z0-9_]*$/.test(inner) ? `var:${inner}` : null
+            appendChoices(resolveChoices(vals, text.slice(i, closeIdx + 1), closeIdx + 1), closeIdx + 1, varKey)
             litStart = closeIdx + 1
           }
           i = closeIdx
@@ -813,7 +835,7 @@ function expandShellExprVariantsWithMeta(text, vars, pwd, localVars, depth = 0, 
         const vals = resolveShellVarValues(psVar[1], vars, pwd, localVars, { caseInsensitive: true })
         if (vals !== undefined) {
           flushLit(i)
-          appendChoices(resolveChoices(vals, text.slice(i, end), end), end)
+          appendChoices(resolveChoices(vals, text.slice(i, end), end), end, `env:${psVar[1].toLowerCase()}`)
           litStart = end
         }
         i = end - 1
@@ -826,10 +848,18 @@ function expandShellExprVariantsWithMeta(text, vars, pwd, localVars, depth = 0, 
         const vals = resolveShellVarValues(bareVar[0], vars, pwd, localVars)
         if (vals !== undefined) {
           flushLit(i)
-          appendChoices(resolveChoices(vals, text.slice(i, end), end), end)
+          appendChoices(resolveChoices(vals, text.slice(i, end), end), end, `var:${bareVar[0]}`)
           litStart = end
         }
         i = end - 1
+        continue
+      }
+      const special = text[i + 1]
+      if (special === '?' || special === '$' || special === '!' || special === '#') {
+        flushLit(i)
+        appendChoices(['0'], i + 2)
+        litStart = i + 2
+        i += 1
         continue
       }
     } else if (ch === '%') {
@@ -840,7 +870,7 @@ function expandShellExprVariantsWithMeta(text, vars, pwd, localVars, depth = 0, 
         const vals = resolveShellVarValues(winVar[1], vars, pwd, localVars, { caseInsensitive: true })
         if (vals !== undefined) {
           flushLit(i)
-          appendChoices(resolveChoices(vals, winVar[0], end), end)
+          appendChoices(resolveChoices(vals, winVar[0], end), end, `env:${winVar[1].toLowerCase()}`)
           litStart = end
         }
         i = end - 1
@@ -850,7 +880,7 @@ function expandShellExprVariantsWithMeta(text, vars, pwd, localVars, depth = 0, 
   }
   flushLit(text.length)
   return {
-    values: [...new Set(acc)],
+    values: [...new Set(acc.map(branch => branch.text))],
     indeterminate,
     indeterminateWildcard: indeterminate ? buildIndeterminateWildcard(lastIndetEnd >= 0 ? text.slice(lastIndetEnd) : '') : undefined,
   }

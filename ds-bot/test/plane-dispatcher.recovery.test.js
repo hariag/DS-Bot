@@ -42,3 +42,61 @@ test('lastError clears after a transient fetch failure recovers', async () => {
     rmSync(home, { recursive: true, force: true })
   }
 })
+
+test('aborted response body read reports timeout error instead of invalid Plane response JSON', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'plane-dispatcher-'))
+  try {
+    const dir = join(home, 'plane-dispatcher')
+    const { mkdirSync } = await import('node:fs')
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, 'config.json'), JSON.stringify({
+      enabled: true, mode: 'shadow', tickMs: 10_000_000, planePollMs: 1,
+      baseUrl: 'https://fake', workspace: 'workspace', projectId: 'project', tokenName: 'TEST_TOKEN', roles: {},
+    }))
+    const originalFetch = globalThis.fetch
+    globalThis.fetch = async () => ({
+      ok: true,
+      json: async () => { throw new DOMException('The operation was aborted due to timeout', 'TimeoutError') },
+    })
+    try {
+      const rt = { home, secretValue: () => 'x', onHomeDrain: () => {}, workView: () => ({}), findBot: () => undefined, coordDb: {}, kickScheduler: async () => {} }
+      install(rt)
+      await rt.planeDispatcherTick()
+      const status = JSON.parse(readFileSync(join(dir, 'status.json'), 'utf8'))
+      assert.equal(status.lastError, 'fetch failed (TimeoutError)')
+    } finally {
+      globalThis.fetch = originalFetch
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('malformed JSON body without abort still reports invalid Plane response JSON', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'plane-dispatcher-'))
+  try {
+    const dir = join(home, 'plane-dispatcher')
+    const { mkdirSync } = await import('node:fs')
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, 'config.json'), JSON.stringify({
+      enabled: true, mode: 'shadow', tickMs: 10_000_000, planePollMs: 1,
+      baseUrl: 'https://fake', workspace: 'workspace', projectId: 'project', tokenName: 'TEST_TOKEN', roles: {},
+    }))
+    const originalFetch = globalThis.fetch
+    globalThis.fetch = async () => ({
+      ok: true,
+      json: async () => { throw new SyntaxError('Unexpected token <') },
+    })
+    try {
+      const rt = { home, secretValue: () => 'x', onHomeDrain: () => {}, workView: () => ({}), findBot: () => undefined, coordDb: {}, kickScheduler: async () => {} }
+      install(rt)
+      await rt.planeDispatcherTick()
+      const status = JSON.parse(readFileSync(join(dir, 'status.json'), 'utf8'))
+      assert.equal(status.lastError, 'invalid Plane response JSON')
+    } finally {
+      globalThis.fetch = originalFetch
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})

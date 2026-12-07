@@ -3858,3 +3858,52 @@ test('R5 hardening: streaming walkGlobSymlinks truncation, terminal lock cancel 
     assert.equal((await run(toolName, args)).ran, true, `expected anti-FP preserved: ${toolName} ${JSON.stringify(args)}`)
   }
 })
+
+test('same-variable loop binding, POSIX special params, and bare api- greps avoid false positives while preserving blocks', async (t) => {
+  const { run, team, root, agentOf, stop } = await start({ privateBot: false })
+  t.after(stop)
+  const agent = agentOf('b')
+  agent.session.header.cwd = team
+
+  // Populate a large workspace subdir + escaping symlink to exercise glob truncation when cwd changes via cd ../..
+  const subA = join(root, 'bigparent', 'worktree', 'backend')
+  const subB = join(root, 'bigparent', 'other')
+  mkdirSync(subA, { recursive: true })
+  mkdirSync(subB, { recursive: true })
+  for (let i = 0; i < 160; i += 1) {
+    mkdirSync(join(root, 'bigparent', `dir-${i}`), { recursive: true })
+  }
+  symlinkSync(root, join(root, 'bigparent', 'escape-root'))
+
+  // 1. Reusing the same loop variable `$c` twice in a single token must bind per branch instead of squaring into overflow.
+  const sameVarLoop = `for c in success partial_gap preview_rotation missing_field fail_status undecidable_time invalid_value; do python3 -c "import json;v=json.load(open('out/$c/verdict.json'));print('$c',v['state'],v['exit_code'])"; done`
+  assert.deepEqual(await run('bash', { command: sameVarLoop }, 'b', agent), { ran: true })
+
+  // A loop with a secret path or two independent overflow variables (7 * 7 = 49 > 32) stays blocked.
+  const loopSecret = 'for c in a b c d e f g; do cat "../$c/api-tokens.json"; done'
+  assert.equal((await run('bash', { command: loopSecret }, 'b', agent)).ran, false)
+  const crossVarOverflow = 'for a in d1 d2 d3 d4 d5 d6; do for b in f1 f2 f3 f4 f5 f6; do cat "../$a/$b"; done; done'
+  assert.equal((await run('bash', { command: crossVarOverflow }, 'b', agent)).ran, false)
+
+  // 2. POSIX numeric special params ($?, $$, $!, $#) must not trigger wildcard walks across `cd ../..`.
+  const specialParamsCmd = [
+    `cd ${JSON.stringify(subA)}`,
+    'cd ../..',
+    'echo "REVERT_CLEAN_RC=$?"',
+    'echo "pid=$$ count=$# bg=$!"',
+  ].join('\n')
+  assert.deepEqual(await run('bash', { command: specialParamsCmd }, 'b', agent), { ran: true })
+  assert.equal((await run('bash', { command: 'echo ../api-*' }, 'b', agent)).ran, false)
+
+  // 3. Bare `api-` in grep/search flags stays allowed while host API prefixes/wildcards stay blocked.
+  assert.deepEqual(await run('bash', { command: 'git worktree list | grep api-' }, 'b', agent), { ran: true })
+  assert.deepEqual(await run('bash', { command: 'git worktree list | grep api- | head -5' }, 'b', agent), { ran: true })
+  for (const blockedCmd of [
+    'cat ../api-*',
+    'cat ../api-?',
+    'cat ../api-tok',
+    'cat ../api-$(printf tokens.json)',
+  ]) {
+    assert.equal((await run('bash', { command: blockedCmd }, 'b', agent)).ran, false, `expected blocked: ${blockedCmd}`)
+  }
+})
