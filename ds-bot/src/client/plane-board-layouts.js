@@ -50,13 +50,13 @@ function schedulesOf(items) {
 
 const priorityOf = item => Object.hasOwn(PRIORITIES, item.priority) ? item.priority : 'none'
 const groupLabel = group => t(Object.hasOwn(STATUS_GROUPS, group) ? STATUS_GROUPS[group] : 'Unknown')
-export const workItemStatus = (item, byId) => byId.get(item.stateId)?.name || groupLabel(item.statusGroup)
+const workItemStatus = (item, byId) => byId.get(item.stateId)?.name || groupLabel(item.statusGroup)
 
 function ItemTitle({ item, onOpen }) {
   return planeElement('button', { type: 'button', className: 'bt-plane-work-link', onClick: () => onOpen(item) }, titleOf(item))
 }
 
-function itemMetadata(item, byId, includeStatus = true) {
+export function workItemMetadata(item, byId, includeStatus = true) {
   return [item.identifier, includeStatus && workItemStatus(item, byId), t(PRIORITIES[priorityOf(item)])].filter(Boolean).join(' · ')
 }
 
@@ -70,7 +70,7 @@ function WorkListRow({ item, byId, onOpen }) {
   return planeElement('li', { className: 'bt-plane-work-list-item' },
     planeElement('div', { className: 'bt-plane-work-list-copy' },
       planeElement('strong', { id: titleId }, titleOf(item)),
-      planeElement('small', null, itemMetadata(item, byId))),
+      planeElement('small', null, workItemMetadata(item, byId))),
     planeElement('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-plane-work-action', 'aria-describedby': titleId, onClick: () => onOpen(item) }, t('Details')))
 }
 
@@ -89,7 +89,7 @@ function WorkBoard({ items, states, byId, onOpen }) {
       column.items.length === 0 ? planeElement('p', { className: 'bt-plane-work-muted' }, t('No work items.')) :
         column.items.map(item => planeElement('button', { key: item.id, type: 'button', className: 'bt-plane-work-card', onClick: () => onOpen(item) },
           planeElement('strong', null, titleOf(item)),
-          planeElement('small', null, itemMetadata(item, byId, false)))))))
+          planeElement('small', null, workItemMetadata(item, byId, false)))))))
 }
 
 function WorkTable({ items, byId, onOpen }) {

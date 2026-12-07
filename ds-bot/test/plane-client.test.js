@@ -170,8 +170,8 @@ test('linked groups open only the authoritative Plane board and fence stale writ
     { id: 'cancelled', name: 'Cancelled', group: 'cancelled' },
   ]
   let task = { id: 'task', identifier: 'TEAM-1', title: 'From Plane', description: '', stateId: 'todo', statusGroup: 'unstarted', priority: 'high', revision: 'first', dependencies: [] }
-  let prerequisite = { ...task, id: 'prerequisite', identifier: 'TEAM-2', title: 'Required work', stateId: 'review', statusGroup: 'started' }
-  const completed = { ...task, id: 'completed', identifier: 'TEAM-3', title: 'Completed work', stateId: 'retired', statusGroup: 'completed' }
+  let prerequisite = { ...task, id: 'prerequisite', identifier: 'TEAM-2', title: 'Required work', stateId: 'review', statusGroup: 'started', priority: 'low' }
+  const completed = { ...task, id: 'completed', identifier: 'TEAM-3', title: 'Completed work', stateId: 'retired', statusGroup: 'completed', priority: undefined }
   const dependencyHints = () => Array.from(document.querySelectorAll('label.bt-set-row .bt-set-hint'), hint => hint.textContent)
   const view = await fixture(t, ({ endpoint, payload }) => {
     if (endpoint === 'plane-board-source') return reply({ kind: 'plane', project: linked })
@@ -191,11 +191,11 @@ test('linked groups open only the authoritative Plane board and fence stale writ
   assert.match(document.body.textContent, /Plane board · Team board.*From Plane/u)
   assert.equal(window.localStorage.length, 0)
   await view.clickText('Details')
-  assert.deepEqual(dependencyHints(), ['TEAM-2 · Waiting for peer review', 'TEAM-3 · Completed'])
+  assert.deepEqual(dependencyHints(), ['TEAM-2 · Waiting for peer review · Low', 'TEAM-3 · Completed · None'])
   task = { ...task, title: 'Edited remotely', revision: 'second' }
-  prerequisite = { ...prerequisite, stateId: 'cancelled', statusGroup: 'cancelled' }
+  prerequisite = { ...prerequisite, stateId: 'cancelled', statusGroup: 'cancelled', priority: 'urgent' }
   await act(async () => window.dispatchEvent(new window.Event('focus')))
-  assert.deepEqual(dependencyHints(), ['TEAM-2 · Cancelled', 'TEAM-3 · Completed'])
+  assert.deepEqual(dependencyHints(), ['TEAM-2 · Cancelled · Urgent', 'TEAM-3 · Completed · None'])
   assert.equal(document.querySelector('input[required]').value, 'From Plane')
   view.edit('input[required]', 'Local draft')
   await view.click('input[type=checkbox]')

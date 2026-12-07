@@ -95051,7 +95051,7 @@ var workItemStatus = (item, byId) => byId.get(item.stateId)?.name || groupLabel(
 function ItemTitle({ item, onOpen }) {
   return (0, import_react115.createElement)("button", { type: "button", className: "bt-plane-work-link", onClick: () => onOpen(item) }, titleOf3(item));
 }
-function itemMetadata(item, byId, includeStatus = true) {
+function workItemMetadata(item, byId, includeStatus = true) {
   return [item.identifier, includeStatus && workItemStatus(item, byId), t(PRIORITIES[priorityOf(item)])].filter(Boolean).join(" · ");
 }
 function WorkList({ items, byId, onOpen }) {
@@ -95070,7 +95070,7 @@ function WorkListRow({ item, byId, onOpen }) {
       "div",
       { className: "bt-plane-work-list-copy" },
       (0, import_react115.createElement)("strong", { id: titleId }, titleOf3(item)),
-      (0, import_react115.createElement)("small", null, itemMetadata(item, byId))
+      (0, import_react115.createElement)("small", null, workItemMetadata(item, byId))
     ),
     (0, import_react115.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm bt-plane-work-action", "aria-describedby": titleId, onClick: () => onOpen(item) }, t("Details"))
   );
@@ -95098,7 +95098,7 @@ function WorkBoard({ items, states, byId, onOpen }) {
         "button",
         { key: item.id, type: "button", className: "bt-plane-work-card", onClick: () => onOpen(item) },
         (0, import_react115.createElement)("strong", null, titleOf3(item)),
-        (0, import_react115.createElement)("small", null, itemMetadata(item, byId, false))
+        (0, import_react115.createElement)("small", null, workItemMetadata(item, byId, false))
       ))
     ))
   );
@@ -95556,7 +95556,7 @@ function TaskEditor({ item, states, tasks, busy, canWrite, save }) {
 function WorkItemChecks({ tasks, states, selected, setSelected, disabled }) {
   const byId = states ? new Map(states.map((state) => [state.id, state])) : null;
   return tasks.map((task) => {
-    const hint = [task.identifier, byId && workItemStatus(task, byId)].filter(Boolean).join(" · ");
+    const hint = byId ? workItemMetadata(task, byId) : task.identifier;
     return (0, import_react116.createElement)(
       SettingRow,
       { key: task.id, label: task.title, hint, asLabel: true },
