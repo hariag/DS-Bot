@@ -372,7 +372,7 @@ export function install(rt) {
     return `Not sent: ${target.name} is not in "${room.name}", and work for this group stays in it. Ask the user to add ${target.name} to the group${add}.`
   }
 
-  const callInGroup = async (room, sender, target, message, follows, { worked = false, callerExchangeId, callerId, parentBatchKey, parentWorkId, returnAddress } = {}) => {
+  const callInGroup = async (room, sender, target, message, follows, { worked = false, callerExchangeId, callerId, parentBatchKey, parentWorkId, returnAddress, admissionGuard } = {}) => {
     if (waitsOnMember(rt.coordDb ?? state.roomBatches, room.id, sender.id, target.id, { callerWorkId: parentWorkId })) {
       refuse(`Not sent: ${target.name} is already waiting for your result. Write the result or blocking question in your reply, or use ask_back.`)
     }
@@ -388,10 +388,12 @@ export function install(rt) {
       ...(parentBatchKey ? { parentBatchKey } : {}),
       ...(parentWorkId ? { parentWorkId } : {}),
       ...(returnAddress ? { returnAddress } : {}),
+      ...(admissionGuard ? { admissionGuard } : {}),
       route: { ...roomRequest([target.id]), expectsResult: true, ...(follows ? { follows } : {}) },
     })
+    if (posted?.notAdmitted === true) return { notAdmitted: true }
     if (posted?.paused === true) {
-      return { receipt: `Paused in "${room.name}": no progress detected on this chain. The call to ${target.name} waits until the user continues or writes in the group.` }
+      return { paused: true, receipt: `Paused in "${room.name}": no progress detected on this chain. The call to ${target.name} waits until the user continues or writes in the group.` }
     }
     // A fully duplicate post woke nobody: the exact same task is already executing, so no
     // group child work exists and NO result can ever come back. The reply must say exactly
@@ -403,7 +405,51 @@ export function install(rt) {
         receipt: `Not sent again: ${target.name} is already executing this exact task, so nothing new started in "${room.name}" and no result returns from it. Your message stands in the group, where its members read it.`,
       }
     }
-    return { receipt: `Called ${target.name} in "${room.name}". Its result returns in the group. Nothing went to its own chat.` }
+    return { ...(Number.isSafeInteger(posted?.seq) ? { seq: posted.seq } : {}), ...(posted?.cycle === true ? { cycle: true } : {}),
+      ...(posted?.exchangeId ? { exchangeId: posted.exchangeId } : {}),
+      receipt: `Called ${target.name} in "${room.name}". Its result returns in the group. Nothing went to its own chat.` }
+  }
+
+  rt.queuePlanePreparation = async (exec, { room, actor, owner, task, action, actionKey, current }) => {
+    const sessionId = exec?.agent?.id
+    const target = rt.findBot(owner)
+    if (rt.groupOwners.get(sessionId)?.roomId !== room.id) return { status: 'group-session-required' }
+    if (!target || target.name !== owner || target.id === actor.id || target.private === true || groupRefusal(room, actor, target)) {
+      return { status: 'owner-unavailable' }
+    }
+    const activeWorks = worksOf(exec)
+    const parentWorkId = activeWorks[0]
+    if (waitsOnMember(rt.coordDb ?? state.roomBatches, room.id, actor.id, target.id, { callerWorkId: parentWorkId })
+      || rt.upstreamOf(activeWorks).has(target.id)) return { status: 'owner-waiting-for-caller' }
+    const valid = () => current() && room.admin === actor.id && room.goal?.status !== 'paused'
+      && room.members.includes(target.id) && rt.botOf(target.id)?.name === owner && rt.isPlanePreparationOwner?.(room.id, task, owner)
+    if (!valid()) return { status: 'review-changed' }
+    const text = `Start the ready independent preparation for Plane work item ${task.identifier ?? task.id} (${task.id}).\nOriginal Plane clause: ${action}\nUse the current Plane card and existing permissions. Work only on read-only evidence or isolated preparation. Leave Plane and the live environment untouched, and return the observed evidence or exact blocker to this group.`
+    const request = rt.requestIdentity({ caller: actor.id, context: `room:${room.id}`, name: `plane-step:${actionKey}`,
+      payload: { owner: target.id, task: task.id, action } })
+    const outcome = await rt.admitRequest(request, async () => {
+      if (!valid()) { request.unsent = true; return { status: 'review-changed' } }
+      const trigger = rt.live.get(sessionId)?.info
+      const res = await callInGroup(room, actor, target, text, undefined, {
+        callerExchangeId: trigger?.exchangeId, parentWorkId,
+        parentBatchKey: rt.activeRoomBatchKey?.(sessionId, trigger),
+        returnAddress: rt.returnAddress?.({ sessionId, botId: actor.id, roomId: room.id, workId: parentWorkId }),
+        admissionGuard: valid,
+      })
+      if (res.notAdmitted || res.cycle) {
+        request.unsent = true
+        return { status: res.cycle ? 'owner-waiting-for-caller' : 'handoff-not-admitted' }
+      }
+      if (res.paused) return { status: 'chain-paused' }
+      if (res.duplicate) return { status: 'existing-group-work' }
+      if (!Number.isSafeInteger(res.seq) && !res.exchangeId) return { status: 'handoff-unverified' }
+      return { status: 'queued', receipt: { roomId: room.id, botId: target.id,
+        ...(res.seq === undefined ? { exchangeId: res.exchangeId } : { seq: res.seq }) } }
+    })
+    if (outcome.status === 'sent') return outcome.receipt
+    if (outcome.status === 'replay') return outcome.receipt?.status === 'queued'
+      ? { ...outcome.receipt, status: 'already-queued' } : outcome.receipt
+    return { status: `handoff-${outcome.status}` }
   }
 
   const calledInPosts = new Map()

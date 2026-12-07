@@ -5441,8 +5441,12 @@ export function install(rt) {
   }
 
   async function postToRoom(room, sender, text, extra = {}, files = []) {
+    const { imOrigin, callerOrigin, called, admissionGuard, ...postExtra } = extra
+    const guarded = admissionGuard !== undefined
+    const canAdmit = () => !guarded || admissionGuard() === true
+    const notAdmitted = seq => ({ notAdmitted: true, ...(Number.isSafeInteger(seq) ? { visibleOnly: true, seq } : {}) })
+    if (!canAdmit()) return notAdmitted()
     text = rt.redactGroupVault?.(rt.sessionOfRoom(room), text, { storage: true }) ?? text
-    const { imOrigin, callerOrigin, called, ...postExtra } = extra
     const presented = presentedFiles(postExtra.presented)
     if (presented.length > 0) postExtra.presented = presented
     else delete postExtra.presented
@@ -5520,9 +5524,10 @@ export function install(rt) {
           // The round was stopped, so this post opens none. It also reports no seq: the
           // contract is that a returned seq names a delivery the caller may rely on, and this
           // line reached no round to be delivered by.
-          return undefined
+          return guarded ? notAdmitted(loggedSeq) : undefined
         }
         if (!noticeOnly && (running.closed || live === undefined || live !== running || live.closed === true)) {
+          if (guarded) return notAdmitted(loggedSeq)
           // A post that would join a round that has ended belongs to the next one, which calls
           // its members at the line: one already closed cannot.
           await holdForNextRound(room, [{
@@ -5545,8 +5550,10 @@ export function install(rt) {
           return undefined
         }
       }
+      if (!canAdmit()) return notAdmitted(loggedSeq)
       const callOutcome = callPost(room, running, sender, text, typeof loggedSeq === 'number' ? { ...postExtra, logged: loggedSeq } : postExtra)
       if (callOutcome === 'closed' && !isVisibleRoute(postExtra.route)) {
+        if (guarded) return notAdmitted(loggedSeq)
         const aborted = running.abort?.signal.aborted === true || runningRound(room.id)?.abort?.signal.aborted === true
         if (aborted) {
           if (postExtra.resumeWorkId !== undefined && Number.isInteger(postExtra.throughSeq) && postExtra.throughSeq > 0) {
@@ -5566,7 +5573,7 @@ export function install(rt) {
       }
       settleQueuedReportInRound(room, postExtra)
       try {
-        await rt.save()
+        await rt.save(guarded ? { required: true } : undefined)
       } catch (error) {
         // The members have the line by now, so a caller that reads this as "nothing landed"
         // would post it a second time.
@@ -5574,6 +5581,7 @@ export function install(rt) {
         failure.delivered = true
         throw failure
       }
+      if (guarded && callOutcome === false) return notAdmitted(loggedSeq)
       const outcome = {
         ...(callOutcome === 'cycle' ? { cycle: true } : callOutcome === 'duplicate' ? { duplicate: true } : {}),
         ...(typeof loggedSeq === 'number' ? { seq: loggedSeq } : {}),
@@ -5617,10 +5625,11 @@ export function install(rt) {
         failure.delivered = true
         throw failure
       }
-      return typeof record?.seq === 'number' ? { seq: record.seq } : undefined
+      return guarded ? notAdmitted(record?.seq) : typeof record?.seq === 'number' ? { seq: record.seq } : undefined
     }
 
     const agent = await rt.resolveAgent(rt.sessionOfRoom(room))
+    if (!canAdmit()) return notAdmitted()
     const exchangeId = randomUUID()
 
     // Cold-round admission dedup (#2551, both directions): the post will queue for a round
@@ -5634,6 +5643,7 @@ export function install(rt) {
     let coldDuplicate = false
     if (!noticeOnly) {
       const opening = openingCall(room, { ...postExtra, botId: sender.id, name: sender.name, text })
+      if (guarded && (opening.kind !== 'call' || opening.speakers.length === 0)) return notAdmitted()
       if ((opening.kind === 'call' || opening.kind === 'invite') && opening.speakers.length > 0) {
         const deduped = dedupeInviteSpeakers(room, sender.id, opening.speakers, text, { excludeExchangeId: exchangeId, fullText: postExtra.fullText, files })
         if (deduped.duplicates.length > 0) {
@@ -5656,15 +5666,18 @@ export function install(rt) {
     const tracksChildParent = !coldDuplicate && typeof postExtra.parentWorkId === 'string' && postExtra.parentWorkId !== '' && isCallRoute(postExtra.route)
     if (tracksChildParent) notePendingChildRelay(postExtra.parentWorkId, exchangeId)
     if (tracksRelay) noteRoomRelayQueued(room.id, exchangeId, postExtra.reportId, { botId: sender.id, roomReportIds: postExtra.roomReportIds })
+    const revoked = Symbol('room post admission revoked')
     let enqueued = false
     try {
       const msg = createUserMessage({
         content: [{ type: 'text', text: `[Group post from ${sender.name}]\n${text}` }, ...files.map(attachment => ({ type: 'file', attachment }))],
         source: { kind: SOURCE_KIND, form: 'relay', role: 'post', exchangeId, senderName: sender.name, senderSessionId: sender.id, roomId: room.id, ...(openingBotPost ? { openingPost: true } : {}), ...postExtra },
       })
+      if (!canAdmit()) throw revoked
       agent.followup(msg)
       enqueued = true
-      await ctx.sessions.flush(agent.session)
+      const flushed = await ctx.sessions.flush(agent.session)
+      if (guarded && flushed !== true) throw new Error('The group session could not confirm durable admission.')
     } catch (error) {
       let withdrawn = !enqueued
       if (!withdrawn && typeof agent.inbox?.remove === 'function') {
@@ -5692,13 +5705,15 @@ export function install(rt) {
       } else if (error && typeof error === 'object') {
         error.delivered = true
       }
+      if (error === revoked) return notAdmitted()
       throw error
     }
     // The admission scan already knows the outcome: a fully duplicate post wakes nobody and
     // no result can ever come back from it, so the entry caller (and the request receipt it
     // persists) must say exactly that instead of the false promise "Its result returns in
     // the group" that a cold round used to write before dedup even ran.
-    return coldDuplicate ? { duplicate: true } : undefined
+    if (coldDuplicate) return { duplicate: true }
+    return guarded ? { exchangeId } : undefined
   }
   rt.postToRoom = postToRoom
 

@@ -38,7 +38,8 @@ export function install(rt) {
     const project = selectedProject(key, settings)
     const connection = rt.planeSettings.runtimeConfig().projects.find(item => item.id === project?.id)
     if (connection === undefined) throw sessionError('refused', 'Bind the group’s Plane project again or clear its group association.')
-    return { ...project, baseUrl: connection.baseUrl, tokenName: connection.tokenName, legacy: connection.legacy === true }
+    return { ...project, baseUrl: connection.baseUrl, tokenName: connection.tokenName, legacy: connection.legacy === true,
+      ...(connection.roles === undefined ? {} : { roles: connection.roles }) }
   }
 
   rt.planeSessionContext = async body => {

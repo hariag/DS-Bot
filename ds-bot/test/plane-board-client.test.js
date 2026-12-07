@@ -283,3 +283,27 @@ test('fails safely on credential, pagination, routing, and rate-limit errors', a
   await assert.rejects(client.listWorkItems(), { code: 'rate-limited', status: 429, retryAfter: 12, uncertain: false })
   assert.equal(calls.length, 3)
 })
+
+test('authoritative blocker reads preserve foreign references and use the legacy scoped GET route', async () => {
+  const { client, calls } = clientWith(({ path, method }) => {
+    assert.equal(method, 'GET')
+    if (path.endsWith('/issues/task/relations/')) return response({ blocked_by: [
+      { issue_id: 'local', project_id: PROJECT }, { id: 'foreign', project: { id: 'different' } }, 'unclassified',
+    ], blocking: [{ id: 'successor' }] })
+    if (path.endsWith('/dependencies/') || path.endsWith('/work-items/task/relations/')) return response({}, 404)
+    assert.fail('Do not request any referenced item directly')
+  })
+  assert.deepEqual(await client.listWorkItemBlockers('task'), [
+    { id: 'local', projectId: PROJECT }, { id: 'foreign', projectId: 'different' }, { id: 'unclassified' },
+  ])
+  await client.listWorkItemBlockers('task')
+  assert.equal(calls.length, 5)
+  assert.equal(calls.at(-1).path, base('v1') + '/issues/task/relations/')
+})
+
+test('authoritative blocker reads do not treat unavailable routes or malformed responses as ready', async () => {
+  const missing = clientWith(() => response({}, 405)).client
+  await assert.rejects(missing.listWorkItemBlockers('task'), { code: 'relation-route-unavailable', status: 405 })
+  const malformed = clientWith(() => response({ results: [] })).client
+  await assert.rejects(malformed.listWorkItemBlockers('task'), { code: 'invalid-response' })
+})

@@ -1,11 +1,15 @@
 import assert from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import test from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
 import { Context } from '@deepseek-ai/cordis'
 import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { createUserMessage, LlmAdapter } from '@deepseek-ai/dsh-llm'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import { installRoomScheduleDelivery } from '../src/host/room-schedule-delivery.js'
+import { createPlaneReviewWakes } from '../src/host/plane-review-wake.js'
 import { openHost } from './inbox-team.js'
 
 const at = '2026-11-19T09:00:00.000Z'
@@ -66,6 +70,31 @@ async function captureTimers(run) {
   try { await run() } finally { globalThis.setTimeout=original }
   return timers
 }
+
+test('a valid due action wake runs the scoped review without opening a native room turn', async t => {
+  const f = fixture()
+  t.after(f.dispose)
+  bindPlane(f)
+  f.room.goal = { status:'active' }
+  const actionWake = { token:'verified', taskId:'task-42', notBefore:Date.parse(at), scheduledAt:at }
+  const binding = { ...f.rt.managedRoomSchedule('managed', 'root'), actionWake }
+  f.rt.managedRoomSchedule = (id, sessionId) => id === 'managed' && sessionId === 'root' ? binding : undefined
+  const agent = await f.target('root')
+  const timers = await captureTimers(async () => {
+    agent.followup(single({ ...entry(), occurrence_at:new Date(Date.parse(at) - 1).toISOString() }))
+    await f.flush()
+    assert.equal(f.room.scheduledPlaneReview, undefined)
+    agent.followup(single(entry()))
+    await f.flush()
+  })
+  assert.equal(f.native.length, 0)
+  assert.equal(timers.length, 1)
+  assert.equal(timers[0].delay, 0)
+  assert.equal(f.room.scheduledPlaneReview.phase, 'pending')
+  timers[0].callback()
+  await settle()
+  assert.deepEqual(f.calls[0].at(-1), { actionWake })
+})
 
 test('a busy group consumes its managed schedule before wake without affecting other reminders',async t=>{
   const f=fixture();t.after(()=>f.dispose());f.state.busy=true
@@ -308,6 +337,49 @@ async function nativePlaneDriver(t, beforeReply = () => {}) {
 
 const user = text => createUserMessage({ source:{ kind:'user' }, content:[{ type:'text', text }] })
 const scheduledMessage = () => createUserMessage({ source:{ kind:'schedule' }, content:single(entry()).content })
+
+test('the pinned Schedule service persists and fires one action wake through the real Session checkpoint', async t => {
+  const home = await mkdtemp(join(tmpdir(), '.dsh-test-plane-wake-'))
+  const { ctx, agent, f, turnCount } = await nativePlaneDriver(t)
+  t.after(() => rm(home, { recursive:true, force:true }))
+  const [{ default:Storage }, json, domain, { default:Schedule }] = await Promise.all([
+    import('@deepseek-ai/dsh-storage'), import('@deepseek-ai/dsh-storage-json'),
+    import('@deepseek-ai/dsh-storage-domain'), import('@deepseek-ai/dsh-schedule'),
+  ])
+  await ctx.plugin(Storage)
+  await ctx.plugin(json, { root:home })
+  await ctx.plugin(domain, { backend:'json' })
+  ctx.provide('sessionPersistence', { stat:async id => id === agent.id ? { header:agent.session.header } : undefined })
+  ctx.provide('sessionController', { resolveAgent:async () => ({ agent }) })
+  await ctx.plugin(Schedule, {})
+  f.state.result = 'no-goal'
+  f.room.members = ['pm']
+  f.rt.botOf = id => ({ id })
+  f.rt.homeLockVersion = () => 1
+  f.rt.onHomeDrain = callback => t.after(callback)
+  const source = ctx.schedule
+  const wakes = createPlaneReviewWakes(f.rt, () => source)
+  Object.assign(f.rt, { isManagedRoomScheduleId:wakes.known, managedRoomSchedule:wakes.lookup, refreshRoomScheduleBindings:wakes.refresh })
+  const notBefore = Date.now() + 4000
+  const args = { roomId:'room', taskId:'fixture-work-item', actionKey:'release', projectKey:f.rt.planeRoomReviewScope(),
+    taskRevision:'r1', evidenceKey:'verified-window', notBefore }
+  assert.deepEqual(await wakes.request(args), { status:'scheduled' })
+  assert.deepEqual(await wakes.request(args), { status:'unchanged' })
+  assert.equal(f.delivered.length, 0)
+  const waitUntil = notBefore + 12_000
+  let row
+  do {
+    row = (await source.catalog())[0]
+    if (row?.status === 'ended' && f.room.scheduledPlaneReview?.phase === 'admitted') break
+    await delay(25)
+  } while (Date.now() < waitUntil)
+  assert.equal(f.delivered.length, 1)
+  assert.match(f.delivered[0].text, /fixture-work-item.*重新核实/u)
+  assert.equal(turnCount(), 0)
+  assert.equal(row?.status, 'ended')
+  assert.ok(Date.parse(row.scheduledAt) >= notBefore)
+  assert.equal(f.room.scheduledPlaneReview.phase, 'admitted')
+})
 
 test('the pinned native loop processes the ordinary message behind a busy Plane reminder', async t => {
   const started = Promise.withResolvers()
@@ -704,7 +776,7 @@ test('a failed Plane read remains unknown and a rebound project invalidates the 
   assert.match(f.delivered[0].text, /本轮 Plane 限流.*保留看板状态未知/)
   assert.doesNotMatch(f.delivered[0].text, /sensitive response/)
   assert.match(diagnostics[0].text, /plane-read-failed code=rate-limited$/)
-  assert.deepEqual(coverage, [['pm-in-room', 'room', f.delivered[0].exchangeId, undefined, { rateLimited:true }]])
+  assert.deepEqual(coverage, [['pm-in-room', 'room', f.delivered[0].exchangeId, undefined, { rateLimited:true, requireProgress:true }]])
 
   f.rt.planeRoomReviewSnapshot = async () => ({ projectId:'project', open:1, items:[{ id:'old-project-item' }] })
   f.rt.deliver = async (args, guards) => {

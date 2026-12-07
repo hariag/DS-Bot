@@ -59,6 +59,7 @@ export function createPlaneBoardClient({ baseUrl, workspace, projectId, getToken
   let workItemRoute
   let routeCheck
   let dependencyRoute
+  let blockerRoute
 
   async function request(parts, { method = 'GET', fields, query, signal, version = 'v1' } = {}) {
     const write = method !== 'GET'
@@ -285,25 +286,52 @@ export function createPlaneBoardClient({ baseUrl, workspace, projectId, getToken
     return request(['modules', moduleId, 'work-items'], { version: 'v2', method: 'POST', fields: { add }, signal })
   }
 
-  async function getRelations(id, signal) {
+  async function getRelations(id, signal, forBlockers = false) {
     segment(id)
     const routes = [
       { version: 'v2', endpoint: 'dependencies' },
       { version: 'v1', endpoint: 'dependencies' },
       { version: 'v1', endpoint: 'relations', deprecated: true },
     ]
+    if (forBlockers) routes.push({ version: 'v1', resource: 'issues', endpoint: 'relations' })
     const lookup = async route => {
-      const { version, endpoint, deprecated } = route
-      const parts = ['work-items', id, endpoint]
+      const { version, endpoint, deprecated, resource = 'work-items' } = route
+      const parts = [resource, id, endpoint]
       const value = await request(parts, { version, signal })
+      if (forBlockers) {
+        const blockers = blockingLinks(value)
+        blockerRoute = route
+        return blockers
+      }
       dependencyRoute = route
       return { version, parts, deprecated, value }
     }
-    if (dependencyRoute !== undefined) return lookup(dependencyRoute)
+    const preferred = forBlockers ? blockerRoute : dependencyRoute
+    if (preferred !== undefined) {
+      try { return await lookup(preferred) } catch (error) {
+        if (!forBlockers || !routeMissing(error)) throw error
+        throw new PlaneBoardError('relation-route-unavailable', 'Plane could not verify work item dependencies.', { status: error.status })
+      }
+    }
     for (const route of routes.slice(0, -1)) {
       try { return await lookup(route) } catch (error) { if (!routeMissing(error)) throw error }
     }
-    return lookup(routes.at(-1))
+    try { return await lookup(routes.at(-1)) } catch (error) {
+      if (!forBlockers || !routeMissing(error)) throw error
+      throw new PlaneBoardError('relation-route-unavailable', 'Plane could not verify work item dependencies.', { status: error.status })
+    }
+  }
+
+  function blockingLinks(value) {
+    if (!value || typeof value !== 'object' || Array.isArray(value) ||
+        Object.entries(value).some(([kind, links]) => !DEPENDENCY_TYPES.has(kind) || !Array.isArray(links))) throw malformed()
+    return (value.blocked_by ?? []).map(link => {
+      const id = link?.issue_id ?? recordId(link)
+      const owner = link?.project_id ?? link?.project
+      const projectId = owner == null ? undefined : recordId(owner)
+      if (!validSegment(id) || (owner != null && !validSegment(projectId))) throw malformed()
+      return { id, ...(projectId === undefined ? {} : { projectId }) }
+    })
   }
 
   function relationMap(value) {
@@ -371,6 +399,7 @@ export function createPlaneBoardClient({ baseUrl, workspace, projectId, getToken
       return request(['cycles', cycleId, 'cycle-issues', id], { method: 'DELETE', signal })
     },
     listWorkItemRelations: readScopedRelations,
+    listWorkItemBlockers: (id, { signal } = {}) => getRelations(id, signal, true),
     async addWorkItemRelations(id, type, values, { signal } = {}) {
       segment(id)
       if (!DEPENDENCY_TYPES.has(type)) throw invalid('Unsupported Plane dependency type.')

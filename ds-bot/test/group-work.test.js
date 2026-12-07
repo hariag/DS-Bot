@@ -8212,6 +8212,38 @@ test('#2551: postToRoom returns exact logged seq so concurrent writes during rt.
   assert.ok(room.seq > res.seq, 'a concurrent message advanced room.seq during rt.save()')
 })
 
+test('a running group request loses admission when scope changes during the ledger write', async t => {
+  const host = await start(t)
+  const room = rt.roomOf('r1')
+  const sender = rt.botOf('a')
+  const round = host.round('guarded-request', host.say('@Chief check the verification queue'))
+  await settle(() => host.agentOf('ga').calls.length === 1)
+  host.begin('ga')
+
+  let allowed = true
+  const written = rt.ledger.written.bind(rt.ledger)
+  const rebind = t.mock.method(rt.ledger, 'written', async book => {
+    await written(book)
+    allowed = false
+  })
+  const opts = { progress: true, explicitDelegate: true, admissionGuard: () => allowed,
+    route: { kind: 'request', to: ['b'], expectsResult: true } }
+  const blocked = await rt.postToRoom(room, sender, '@Writer verify stale evidence', opts)
+  assert.deepEqual(blocked, { notAdmitted: true, visibleOnly: true, seq: room.seq })
+  assert.equal(host.agentOf('gb').calls.length, 0)
+  assert.equal(rt.roomLaterCount(room.id), 0)
+  rebind.mock.restore()
+
+  allowed = true
+  const admitted = await rt.postToRoom(room, sender, '@Writer verify current evidence', opts)
+  assert.equal(admitted.seq, room.seq)
+  host.finish('ga', 'Requested verification.')
+  await settle(() => host.agentOf('gb').calls.length === 1)
+  host.begin('gb')
+  host.finish('gb', 'Verified.')
+  round.cancel()
+})
+
 test('#2551: repeated long Bot-authored group invite without claim refs matches active invite via fullText', async (t) => {
   const host = await start(t)
   const longBrief = `请整理本次发布说明并逐项核对细节：${'核对模块状态与回滚步骤。'.repeat(400)}`

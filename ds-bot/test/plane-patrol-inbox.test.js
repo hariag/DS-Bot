@@ -4,6 +4,7 @@ import { once } from 'node:events'
 import { createServer } from 'node:http'
 import { test } from 'node:test'
 import { installPlanePatrol } from '../src/host/plane-patrol.js'
+import { verifiedExecutionWake } from '../src/host/plane-patrol-timing.js'
 import { openHost } from './inbox-team.js'
 
 const roomId = 'release-room'
@@ -100,6 +101,137 @@ function captureReplies(ctx, rt) {
   })
   return { replies, flushed }
 }
+
+test('the VOINSIGHT-42 pattern advances independent preparation before the cutover window and records its real handoff', async t => {
+  const { rt, exec, room } = await patrolHost(t)
+  let now = Date.parse('2026-12-07T17:29:00+08:00')
+  t.mock.method(Date, 'now', () => now)
+  const task = { ...reviewedTask(), identifier: 'VOINSIGHT-42' }
+  task.description = '负责人：QA。'
+  rt.planeBoardBinding = id => id === roomId ? { id: projectId, roles: { QA: 'Chief' } } : undefined
+  const cutover = 'Start the vi42 cutover only after 2026-12-07 18:00 UTC+08:00.'
+  const preparation = 'QA can prepare the A-class performance comparison in an isolated workspace.'
+  const prepComment = { ...task.commentEvidence.comments[0], id: 'qa-preparation', text: preparation }
+  task.commentEvidence.comments[0].text = cutover
+  task.commentEvidence.comments.push(prepComment)
+  const requests = []
+  rt.requestPlaneReviewWake = async request => {
+    requests.push(request)
+    return { status: 'scheduled' }
+  }
+  const posts = []
+  let admit = false
+  rt.postToRoom = async (group, _actor, text, options) => {
+    if (!admit) return { notAdmitted: true }
+    assert.equal(options.admissionGuard(), true)
+    posts.push({ group, text, options })
+    return { exchangeId: 'p2-preparation-exchange' }
+  }
+  let readiness = 'incomplete'
+  rt.planeProgressReadiness = async () => ({ status: readiness })
+  await rt.beginPlanePatrolCoverage(adminSession, roomId, 'ready-before-window', { items: [{ id: task.id }] }, { requireProgress: true })
+  rt.live.get(adminSession).info = { exchangeId: 'ready-before-window' }
+  rt.notePlaneReviewEvidence(exec, room, task)
+  const step = input => rt.reportPlaneProgress(exec, { roomId, progress: { task_id: task.id, revision: task.revision, ...input } })
+  const wait = { state: 'window', step: 'vi42 cutover', evidence_comment_id: commentId, source_clause: cutover, wake_at: '2026-12-07T18:00:00+08:00' }
+  assert.equal((await step(wait)).status, 'window-armed')
+  assert.equal(requests[0].notBefore, Date.parse(wait.wake_at))
+  assert.deepEqual(posts, [])
+  assert.equal((await report(rt, exec, [])).status, 'progress-incomplete')
+
+  const ready = { state: 'advance', step: 'Prepare A-class comparison', evidence_comment_id: prepComment.id,
+    source_clause: preparation, owner: 'Chief' }
+  assert.equal((await step({ ...ready, source_clause: 'prepare the A-class performance comparison' })).status, 'invalid-preparation')
+  assert.equal((await step({ ...ready, owner: 'Coordinator' })).status, 'owner-unverified')
+  assert.deepEqual(await step(ready), { status: 'prerequisite-unverified', reasonCode: 'incomplete' })
+  assert.deepEqual(posts, [])
+  assert.equal((await step({ state: 'reviewed', step: 'Check the cutover conditions', evidence_comment_id: commentId,
+    source_clause: cutover, reason: 'The operation conditions were verified separately.' })).status, 'reviewed')
+  const assertStillPending = async () => {
+    const result = await report(rt, exec, [])
+    assert.equal(result.status, 'progress-incomplete')
+    assert.deepEqual(result.remaining.map(item => item.id), [task.id])
+  }
+  await assertStillPending()
+  readiness = 'ready'
+  assert.equal((await step(ready)).status, 'handoff-not-admitted')
+  await assertStillPending()
+  admit = true
+  assert.deepEqual(await step(ready), { status: 'queued', receipt: { roomId, exchangeId: 'p2-preparation-exchange', botId: 'chief' } })
+  assert.equal((await step(ready)).status, 'already-queued')
+  assert.equal(posts.length, 1)
+  assert.equal(posts[0].group, room)
+  assert.match(posts[0].text, /VOINSIGHT-42.*[\s\S]*isolated workspace/u)
+  assert.match(posts[0].text, /Leave Plane and the live environment untouched/u)
+  assert.equal(posts[0].options.route.expectsResult, true)
+  assert.equal((await report(rt, exec, [])).status, 'no-decisions')
+
+  now = Date.parse(wait.wake_at)
+  assert.equal((await step(wait)).status, 'window-due')
+  assert.equal(requests.length, 1)
+  assert.equal(posts.length, 1)
+})
+
+test('planning and check times cannot arm an execution wake or close a Plane progress review', async t => {
+  const { rt, exec, room } = await patrolHost(t)
+  const task = reviewedTask()
+  const text = 'The cutoff report is reviewed at 2090-12-07 18:00 UTC+08:00. The cutover time is undecided.'
+  task.commentEvidence.comments[0].text = text
+  rt.requestPlaneReviewWake = async () => assert.fail('A progress check cannot authorize an execution wake')
+  await rt.beginPlanePatrolCoverage(adminSession, roomId, 'check-not-window', { items: [{ id: task.id }] }, { requireProgress: true })
+  rt.live.get(adminSession).info = { exchangeId: 'check-not-window' }
+  rt.notePlaneReviewEvidence(exec, room, task)
+  const step = input => rt.reportPlaneProgress(exec, { roomId, progress: {
+    task_id: task.id, revision: task.revision, step: 'cutover', evidence_comment_id: commentId, source_clause: text, ...input,
+  } })
+  assert.equal((await step({ state: 'window', wake_at: '2090-12-07T18:00:00+08:00' })).status, 'unsupported-window')
+  const timed = await step({ state: 'reviewed', reason: 'All work waits until 18:00.' })
+  assert.equal(timed.status, 'progress-unverified')
+  assert.equal(timed.reasonCode, 'review-reason-timed')
+  assert.match(timed.instruction, /without dates, times or durations/u)
+  assert.match(timed.instruction, /original source clause/u)
+  assert.equal((await report(rt, exec, [])).status, 'progress-incomplete')
+})
+
+async function reviewedProgressFixture(t, exchangeId) {
+  const { rt, exec, room } = await patrolHost(t)
+  const task = reviewedTask()
+  await rt.beginPlanePatrolCoverage(adminSession, roomId, exchangeId, { items: [{ id: task.id }] }, { requireProgress: true })
+  rt.live.get(adminSession).info = { exchangeId }
+  rt.notePlaneReviewEvidence(exec, room, task)
+  const step = progress => rt.reportPlaneProgress(exec, { roomId, progress: {
+    task_id: task.id, revision: task.revision, evidence_comment_id: commentId, source_clause: 'The stage checklist is verified.',
+    state: 'reviewed', step: 'Check the stage checklist', reason: 'The recorded checklist was verified.', ...progress,
+  } })
+  return { step, conclude: () => report(rt, exec, []) }
+}
+
+test('a malformed invented progress step does not keep a later verified Plane review pending', async t => {
+  const { step, conclude } = await reviewedProgressFixture(t, 'invented-progress-step')
+  const invented = await step({ step: 'Invented work', reason: 'Wait until 18:00.' })
+  assert.equal(invented.status, 'progress-unverified')
+  assert.equal(invented.reasonCode, 'review-reason-timed')
+  assert.equal((await conclude()).status, 'progress-incomplete')
+  assert.equal((await step()).status, 'reviewed')
+  assert.equal((await conclude()).status, 'no-decisions')
+})
+
+test('a malformed retry under the same progress step key does not replace a verified Plane review', async t => {
+  const { step, conclude } = await reviewedProgressFixture(t, 'malformed-progress-retry')
+  assert.equal((await step()).status, 'reviewed')
+  for (const [input, reasonCode] of [
+    [{ reason: '   ' }, 'review-reason-missing'],
+    [{ reason: 'x'.repeat(301) }, 'review-reason-too-long'],
+    [{ reason: 'Wait until 18:00.' }, 'review-reason-timed'],
+    [{ state: 'unknown' }, 'evidence-unknown'],
+    [{ state: 'unrecognized-state' }, 'state-unrecognized'],
+  ]) {
+    const retry = await step(input)
+    assert.equal(retry.status, 'progress-unverified')
+    assert.equal(retry.reasonCode, reasonCode)
+  }
+  assert.equal((await conclude()).status, 'no-decisions')
+})
 
 test('reviewed Plane evidence produces one Chief Inbox card and repeated reports reuse it', async t => {
   const { rt, call, exec, room } = await patrolHost(t)
@@ -350,13 +482,14 @@ test('a scheduled Plane decision only uses clock times in its cited evidence', a
   assert.equal(invalid.status, 'unsupported-time')
   assert.deepEqual(invalid.unsupported, ['12:00', '22:00'])
   assert.deepEqual(rt.inboxView().items, [])
-  assert.equal((await report(rt, exec, [decision({ action: 'Approve a window after 09:00' })])).status, 'published')
+  assert.equal((await report(rt, exec, [decision({ action: 'Approve a window after 09:00' })])).status, 'unsupported-time')
+  assert.equal((await report(rt, exec, [decision()])).status, 'published')
 })
 
 for (const [name, evidence, verified] of [
-  ['a soak execution gate is not a reply deadline', 'May we stage? Keep the soak running until 08:00 before execution.', false],
-  ['a separate reply cutoff does not turn the soak gate into a deadline', 'May we stage? Reply by 07:00. Keep the soak running until 08:00 before execution.', false],
-  ['an explicit reply cutoff is preserved', 'May we stage? Reply by 08:00. Keep the soak running until 08:00 before execution.', true],
+  ['a soak execution gate is not a reply deadline', 'May we stage? Start staging only after 08:00.', false],
+  ['a separate reply cutoff does not turn the soak gate into a deadline', 'May we stage? Reply by 07:00. Start staging only after 08:00.', false],
+  ['an explicit reply cutoff is preserved', 'May we stage? Reply by 08:00. Start staging only after 08:00.', true],
 ]) {
   test(`scheduled Plane review: ${name}`, async t => {
     const { rt, call, exec, room } = await patrolHost(t)
@@ -369,7 +502,8 @@ for (const [name, evidence, verified] of [
     rt.live.get(adminSession).info = { exchangeId }
     rt.notePlaneReviewEvidence(exec, room, task)
 
-    const requested = decision({ deadline: '08:00', condition: 'Execute only after the soak ends at 08:00.' })
+    const sourceClause = 'Start staging only after 08:00.'
+    const requested = decision({ deadline: '08:00', timing: [{ kind: 'execution_not_before', source_clause: sourceClause }] })
     const published = await report(rt, exec, [requested])
     assert.equal(published.status, 'published')
     assert.equal(rt.state.views[chiefSession].planePatrol.decisions[0].deadline ?? '', verified ? '08:00' : '')
@@ -378,13 +512,13 @@ for (const [name, evidence, verified] of [
     assert.deepEqual(live.value.inbox.items.map(item => item.ref), [published.viewId])
     const description = live.value.views[chiefSession].view.children.find(child => child.type === 'text').text
     assert.ok(description.includes(requested.action))
-    assert.ok(description.includes(`Before execution  ${requested.condition}`))
+    assert.ok(description.includes('Earliest execution (Plane source)  Start staging only after 08:00'))
     if (verified) assert.match(description, /Reply by\s+08:00/)
     else assert.doesNotMatch(description, /Reply by/)
   })
 }
 
-test('a persisted Plane patrol v1 card hides an unverified deadline and keeps its original reply action', async t => {
+test('a persisted Plane patrol v1 card hides unverified timing and keeps its original reply action', async t => {
   const task = reviewedTask()
   const { action, reason, condition } = decision({ condition: 'Execute only after the soak ends at 08:00.' })
   const deadline = '08:00'
@@ -413,8 +547,8 @@ test('a persisted Plane patrol v1 card hides an unverified deadline and keeps it
   const display = live.value.views[chiefSession]
   assert.equal(display.id, viewId)
   const description = display.view.children.find(child => child.type === 'text').text
-  assert.ok(description.includes(`Before execution  ${condition}`))
-  assert.doesNotMatch(description, /Reply by/)
+  assert.ok(description.includes(action))
+  assert.doesNotMatch(description, /Reply by|Before execution|08:00/)
   const replyForm = display.view.children.find(child => child.type === 'form')
   assert.equal(replyForm.id, actionId)
   assert.deepEqual(replyForm.fields.map(field => field.id), ['answer_1'])
@@ -469,8 +603,117 @@ test('a scheduled review cannot move an execution gate to a different date with 
   assert.equal(rt.inboxView().items.length, 0)
 
   const correct = await report(rt, exec, [decision({ deadline: '', condition: '只可在 2026-12-05 23:23 之后执行。' })])
-  assert.equal(correct.status, 'published')
+  assert.equal(correct.status, 'unsupported-time')
+  assert.deepEqual(correct.unsupported, ['condition'])
+  const observation = await report(rt, exec, [decision({ deadline: '', timing: [
+    { kind: 'observation', source_clause: '采样结束是2026年12月5日23:23。' },
+  ] })])
+  assert.equal(observation.status, 'published')
   assert.equal(rt.inboxView().items.length, 1)
+})
+
+
+test('scheduled and private Chief reports preserve a sourced operation, direction and purpose', async t => {
+  const { rt, exec, room } = await patrolHost(t)
+  const observation = 'The phase B status check is scheduled for 2026-12-07 17:30 UTC+08:00'
+  const lower = 'Start the phase B cutover only after 2026-12-08 17:30 UTC+08:00 with user approval'
+  const reply = 'Reply by 2026-12-08 16:00 UTC+08:00'
+  const task = reviewedTask()
+  task.commentEvidence.comments[0].text = [observation, lower, reply].join('. ') + '.'
+  const exchangeId = 'scheduled-scoped-execution'
+  await rt.beginPlanePatrolCoverage(adminSession, roomId, exchangeId, { items: [{ id: task.id }] })
+  rt.live.get(adminSession).info = { exchangeId }
+  const privateChief = { agent: { id: chiefSession, session: { id: chiefSession } }, signal: exec.signal }
+  rt.live.set(chiefSession, { turn: 13 })
+  for (const current of [exec, privateChief]) {
+    rt.notePlaneReviewEvidence(current, room, task)
+    for (const rejected of [
+      { condition: 'Start the phase B cutover only after 2026-12-07 17:30 UTC+08:00.' },
+      { condition: 'Start the phase B cutover no later than 2026-12-08 17:30 UTC+08:00.' },
+      { condition: 'Start the entire release only after 2026-12-08 17:30 UTC+08:00.' },
+      { reason: 'Execution is forbidden until 2026-12-12 23:57.' },
+      { action: 'Approve cutover at 2026-12-12 23:57.' },
+      { timing: [{ kind: 'execution_not_before', source_clause: observation }] },
+      { timing: [{ kind: 'execution_not_after', source_clause: lower }] },
+      { timing: [{ kind: 'reply_by', source_clause: lower }] },
+      { timing: [{ kind: 'execution_not_before', source_clause: lower.replace('phase B', 'whole release') }] },
+    ]) {
+      assert.equal((await report(rt, current, [decision({ deadline: '', ...rejected })])).status, 'unsupported-time')
+      assert.deepEqual(rt.inboxView().items, [])
+    }
+  }
+  const typed = [
+    { kind: 'observation', source_clause: observation },
+    { kind: 'execution_not_before', source_clause: lower },
+    { kind: 'reply_by', source_clause: reply },
+  ]
+  const published = await report(rt, privateChief, [decision({ deadline: '2026-12-08 16:00 UTC', timing: typed })])
+  assert.equal(published.status, 'published')
+  const view = rt.state.views[chiefSession]
+  assert.deepEqual(view.planePatrol.decisions[0].timing, typed)
+  assert.equal(view.planePatrol.decisions[0].deadline, '')
+  assert.match(view.view.children[0].text, /Observation or recheck \(Plane source\).*phase B status check/)
+  assert.match(view.view.children[0].text, /Earliest execution \(Plane source\).*phase B cutover.*with user approval/)
+  assert.match(view.view.children[0].text, /Reply by \(Plane source\).*UTC\+08:00/)
+  assert.equal((await report(rt, exec, [decision({ deadline: '', timing: [...typed].reverse() })])).status, 'unchanged')
+})
+
+test('an execution wake requires a sourced absolute lower bound with an explicit timezone', () => {
+  const expected = '2026-12-08T09:30:00.000Z'
+  const lower = 'Start the phase B cutover only after 2026-12-08 17:30 UTC+08:00 with user approval'
+  const chinese = '只能在北京时间 2026年12月8日17:30之后执行 P2② 切换'
+  const status = 'The phase B status check is scheduled for 2026-12-08 17:30 UTC+08:00'
+  const upper = 'The phase B cutover must start no later than 2026-12-08 17:30 UTC+08:00'
+  const reply = 'Reply by 2026-12-08 17:30 UTC+08:00'
+  const ambiguous = lower.replace(' UTC+08:00', '')
+  const badCalendar = lower.replace('12-08', '02-31')
+  const unrelated = 'Start the phase B cutover only after user approval, the nightly support shift begins at 2026-12-08 17:30 UTC+08:00'
+  const ambiguousClock = 'Start the phase B cutover only after 2026-12-08 UTC 09:30 PM'
+  const conflictingZone = '只能在北京时间 2026年12月8日17:30 UTC 之后执行 P2② 切换'
+  assert.equal(verifiedExecutionWake(lower, lower, expected), expected)
+  assert.equal(verifiedExecutionWake(lower, lower, '2026-12-08T17:30:00+08:00'), expected)
+  assert.equal(verifiedExecutionWake(chinese, chinese, expected), expected)
+  const utc = 'Start the phase B cutover only after 2026-12-08 09:30 UTC with user approval'
+  assert.equal(verifiedExecutionWake(utc, utc, expected), expected)
+  for (const clause of [status, upper, reply, ambiguous, badCalendar, unrelated, ambiguousClock, conflictingZone]) {
+    assert.equal(verifiedExecutionWake(clause, clause, expected), undefined, clause)
+  }
+  assert.equal(verifiedExecutionWake(lower, lower, '2026-12-08T17:30:00Z'), undefined)
+  assert.equal(verifiedExecutionWake(lower, lower, '2026-12-08T09:30:00-00:00'), undefined)
+  assert.equal(verifiedExecutionWake(lower, lower.replace('phase B', 'full release'), expected), undefined)
+})
+
+test('a pending legacy timing error can be corrected without reopening its settled receipt', async t => {
+  const { ctx, rt, call, exec, room } = await patrolHost(t)
+  const task = reviewedTask()
+  task.commentEvidence.comments[0].text = 'The phase B status check is scheduled for 2026-12-07 17:30.'
+  rt.notePlaneReviewEvidence(exec, room, task)
+  const valid = decision({ deadline: '' })
+  assert.equal((await report(rt, exec, [valid])).status, 'published')
+  const original = rt.state.views[chiefSession]
+  const record = original.planePatrol.decisions[0]
+  const { key } = record
+  delete record.timingVersion
+  record.condition = 'Execute only after 2026-12-07 17:30.'
+  original.view.children[0].text += '\nBefore execution  ' + record.condition
+
+  assert.doesNotMatch(rt.planePatrolDisplayCard(original).view.children[0].text, /17:30/)
+  const corrected = await report(rt, exec, [valid])
+  assert.equal(corrected.status, 'published')
+  assert.notEqual(corrected.viewId, original.id)
+  const current = rt.state.views[chiefSession]
+  assert.equal(current.planePatrol.decisions[0].key, key)
+  assert.equal(current.askedAt, original.askedAt)
+  assert.doesNotMatch(current.view.children[0].text, /17:30/)
+  assert.equal((await report(rt, exec, [valid])).status, 'unchanged')
+
+  captureReplies(ctx, rt)
+  assert.equal((await call('view-reply', { sessionId: chiefSession, viewId: current.id, action: 'plane_decisions',
+    values: { fields: { answer_1: 'User response recorded.' } },
+  })).ok, true)
+  assert.deepEqual(room.planePatrolReceipts, [key])
+  assert.equal((await report(rt, exec, [valid])).status, 'unchanged')
+  assert.deepEqual(rt.inboxView().items, [])
 })
 
 test('only a recorded answer settles a Plane decision and the reply reaches the Chief session', async t => {
