@@ -35,6 +35,7 @@ const PRIORITY_WEIGHT = { urgent: 400, high: 300, medium: 200, low: 100, none: 0
 const MAX_PLANE_PAGES = 10
 const MAX_DEPENDENCY_CHECKS = 12
 const DEPENDENCY_SCAN_MS = 18_000
+const DEPENDENCY_MIN_REMAINING_MS = 3_000
 const REFRESH_PLANE_TIMEOUT_MS = 25_000
 const DISPATCH_LOG_LIMIT = 32 * 1024 * 1024
 const FETCH_ERROR_LIMIT = 16
@@ -540,9 +541,19 @@ export function install(rt) {
 
   function followupDestination(project) {
     const rooms = rt.state?.rooms ?? {}
-    const room = project.followup.roomId ? rooms[project.followup.roomId]
+    let room = project.followup.roomId ? rooms[project.followup.roomId]
       : project.followup.roomName ? Object.values(rooms).find(r => r?.name === project.followup.roomName) : undefined
-    const sender = project.followup.sender ? rt.findBot?.(project.followup.sender) : undefined
+    if (!room && !project.followup.roomId && !project.followup.roomName && typeof rt.planeRoomProjectId === 'function') {
+      const bound = Object.values(rooms).filter(r => r?.id && rt.planeRoomProjectId(r.id) === project.projectId)
+      if (bound.length === 1) room = bound[0]
+    }
+    let sender = project.followup.sender ? rt.findBot?.(project.followup.sender) : undefined
+    if (!sender && !project.followup.sender && room) {
+      const candidateId = typeof room.admin === 'string' && (!Array.isArray(room.members) || room.members.includes(room.admin))
+        ? room.admin
+        : (rt.state?.mainBotIds ?? []).find(id => !Array.isArray(room.members) || room.members.includes(id))
+      if (candidateId) sender = rt.botOf?.(candidateId) ?? { id: candidateId }
+    }
     const blocked = !room ? 'room-not-found' : !sender?.id ? 'sender-not-found'
       : Array.isArray(room.members) && !room.members.includes(sender.id) ? 'sender-not-in-room'
         : typeof rt.postToRoom !== 'function' ? 'post-unavailable' : null
@@ -647,6 +658,7 @@ export function install(rt) {
       state.relationsClient = { tokenName: project.tokenName, client }
     }
     const itemById = new Map(state.cache.items.map(item => [item.id, item]))
+    const scanDeadline = Date.now() + DEPENDENCY_SCAN_MS
     const signal = AbortSignal.timeout(DEPENDENCY_SCAN_MS)
     let checks = 0
     let deferred
@@ -657,7 +669,7 @@ export function install(rt) {
         const now = Date.now()
         if (state.relationRetryAt > now) return { status: 'unavailable', reason: 'rate-limited', blockers: [],
           retryAfter: Math.ceil((state.relationRetryAt - now) / 1000) }
-        if (checks >= MAX_DEPENDENCY_CHECKS || signal.aborted) {
+        if (checks >= MAX_DEPENDENCY_CHECKS || signal.aborted || scanDeadline - now < DEPENDENCY_MIN_REMAINING_MS) {
           deferred ??= card.item.id
           return { status: 'unavailable', reason: 'check-deferred', blockers: [] }
         }
@@ -666,7 +678,7 @@ export function install(rt) {
           projectId: project.projectId, itemById, stateGroupOf: item => stateGroup(state.cache.states, item),
           readBlockedBy: state.relationsClient.client.listWorkItemBlockers, signal,
         })
-        if (result.reason === 'cancelled' && signal.aborted) deferred ??= card.item.id
+        if ((result.reason === 'cancelled' && signal.aborted) || result.reason === 'request-failed') deferred ??= card.item.id
         if (result.reason === 'rate-limited') {
           state.relationRetryAt = Date.now() + Math.max(1_000, (result.retryAfter ?? config.planePollMs / 1000) * 1000)
         }

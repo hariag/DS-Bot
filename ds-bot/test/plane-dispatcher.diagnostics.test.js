@@ -302,3 +302,165 @@ test('unreachable owners do not consume the per-tick follow-up limit', async t =
   assert.equal(remaining.followupChecks.find(({ id }) => id === 'PROJ-3').outcome, 'cooldown')
   assert.deepEqual(invited, [owner.id])
 })
+
+test('managed Plane project without explicit follow-up room resolves unique bound room and admin sender, failing closed on 0 or >1 rooms', async t => {
+  const admin = { id: 'admin-bot', name: '项目经理' }
+  const owner = { id: 'owner-bot', name: 'Engineering Bot' }
+  const posted = []
+  const makeManagedRuntime = (rooms, boundProjectIds) => {
+    const home = mkdtempSync(join(tmpdir(), 'plane-managed-followup-'))
+    mkdirSync(join(home, 'plane-dispatcher'))
+    let stop
+    t.after(() => {
+      stop?.()
+      rmSync(home, { recursive: true, force: true })
+    })
+    const bots = { [admin.id]: admin, [admin.name]: admin, [owner.id]: owner, [owner.name]: owner }
+    const rt = {
+      home,
+      secretValue: () => 'mock-placeholder',
+      onHomeDrain: callback => { stop = callback },
+      state: { rooms, mainBotIds: [admin.id] },
+      botOf: id => bots[id],
+      findBot: q => bots[q],
+      planeRoomProjectId: roomId => boundProjectIds[roomId],
+      planeSettings: {
+        runtimeConfig: () => ({
+          enabled: true,
+          mode: 'live',
+          tickMs: 100_000,
+          planePollMs: 100_000,
+          projects: [{
+            id: 'proj-1',
+            projectId: 'proj-1',
+            projectIdentifier: 'TOKENFACT',
+            name: 'TokenFactory',
+            baseUrl: 'https://mock.example',
+            workspace: 'workspace',
+            tokenName: 'MOCK_TOKEN',
+          }],
+        }),
+      },
+      postToRoom: async (room, sender, text, options) => {
+        posted.push({ roomId: room.id, senderId: sender.id, text, options })
+        return { seq: 12 }
+      },
+    }
+    install(rt)
+    const log = () => readFileSync(join(home, 'plane-dispatcher', 'dispatcher.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l))
+    return { tick: rt.planeDispatcherTick, log }
+  }
+
+  const originalFetch = globalThis.fetch
+  const states = [{ id: 'doing', group: 'started' }]
+  const items = [makeItem(10, 'doing', { updated_at: new Date(0).toISOString(), description_html: '<p>负责人：Engineering Bot</p>' })]
+  globalThis.fetch = async url => ({
+    ok: true,
+    json: async () => ({ results: String(url).includes('/states/') ? states : items }),
+  })
+  t.after(() => { globalThis.fetch = originalFetch })
+
+  // 0 bound rooms -> fail closed with room-not-found
+  const none = makeManagedRuntime({ r1: { id: 'r1', admin: admin.id, members: [admin.id, owner.id] } }, {})
+  await none.tick()
+  assert.deepEqual(none.log()[0].nudgeAttempts, [{ id: 'TOKENFACT-10', outcome: 'room-not-found' }])
+
+  // 2 bound rooms -> fail closed with room-not-found (ambiguous)
+  const two = makeManagedRuntime({
+    r1: { id: 'r1', admin: admin.id, members: [admin.id, owner.id] },
+    r2: { id: 'r2', admin: admin.id, members: [admin.id, owner.id] },
+  }, { r1: 'proj-1', r2: 'proj-1' })
+  await two.tick()
+  assert.deepEqual(two.log()[0].nudgeAttempts, [{ id: 'TOKENFACT-10', outcome: 'room-not-found' }])
+
+  // Unique bound room -> resolves room + room.admin sender and posts
+  const unique = makeManagedRuntime({
+    r1: { id: 'r1', admin: admin.id, members: [admin.id, owner.id] },
+    r2: { id: 'r2', admin: admin.id, members: [admin.id, owner.id] },
+  }, { r1: 'proj-1', r2: 'other-proj' })
+  await unique.tick()
+  assert.deepEqual(unique.log()[0].nudgeAttempts, [{ id: 'TOKENFACT-10', route: 'invite', botId: owner.id, outcome: 'posted', seq: 12 }])
+  assert.deepEqual(posted, [{
+    roomId: 'r1',
+    senderId: admin.id,
+    text: '@Engineering Bot 请为 TOKENFACT-10 回一行进展（下一步或阻塞）。不要重开工作或更改任务状态。',
+    options: { route: { kind: 'invite', to: [owner.id], reason: 'plane_followup' } },
+  }])
+})
+
+test('dependency scan defers before launching a doomed request near deadline and preserves cursor on request-failed', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-12-08T00:00:00Z') })
+  const home = mkdtempSync(join(tmpdir(), 'plane-scan-budget-'))
+  mkdirSync(join(home, 'plane-dispatcher'))
+  let stop
+  const originalFetch = globalThis.fetch
+  t.after(() => {
+    stop?.()
+    globalThis.fetch = originalFetch
+    rmSync(home, { recursive: true, force: true })
+  })
+
+  const states = [{ id: 'todo', group: 'unstarted' }]
+  const items = [
+    makeItem(1, 'todo', { id: 'c1', description_html: '<p>负责人：Engineering Bot</p>' }),
+    makeItem(2, 'todo', { id: 'c2', description_html: '<p>负责人：Engineering Bot</p>' }),
+  ]
+  let failRelations = true
+  const relationRequests = []
+  globalThis.fetch = async url => {
+    const s = String(url)
+    if (s.includes('/states/')) return { ok: true, json: async () => ({ results: states }) }
+    if (s.includes('/labels/')) return { ok: true, json: async () => ({ results: [] }) }
+    if (/\/(?:work-items|issues)\/(?:\?|$)/.test(s)) return { ok: true, json: async () => ({ results: items }) }
+    relationRequests.push(s)
+    if (failRelations) {
+      t.mock.timers.tick(16_000)
+      throw new TypeError('offline')
+    }
+    return { ok: true, json: async () => ({ blocked_by: [] }) }
+  }
+
+  const rt = {
+    home,
+    secretValue: () => 'mock-placeholder',
+    onHomeDrain: callback => { stop = callback },
+    findBot: () => ({ id: 'engineering' }),
+    planeSettings: {
+      runtimeConfig: () => ({
+        enabled: true,
+        mode: 'shadow',
+        tickMs: 100_000,
+        planePollMs: 100_000,
+        projects: [{
+          id: 'proj-1',
+          projectId: 'proj-1',
+          projectIdentifier: 'PROJ',
+          name: 'Proj',
+          baseUrl: 'https://mock.example',
+          workspace: 'workspace',
+          tokenName: 'MOCK_TOKEN',
+          roles: { 'Engineering Bot': 'Engineering Bot' },
+        }],
+      }),
+    },
+  }
+  install(rt)
+
+  await rt.planeDispatcherTick()
+  const entries = readFileSync(join(home, 'plane-dispatcher', 'dispatcher.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l))
+  assert.equal(entries.length, 1)
+  const ready = entries[0].ready
+  assert.equal(ready[0].id, 'PROJ-1')
+  assert.equal(ready[0].reason, 'request-failed')
+  assert.equal(ready[1].id, 'PROJ-2')
+  assert.equal(ready[1].reason, 'check-deferred', 'second card must defer instead of launching a doomed cancelled call')
+  assert.equal(relationRequests.some(u => u.includes('/c2/')), false)
+
+  // Next tick retries c1 first (preserved cursor on request-failed) and then proceeds to c2
+  relationRequests.length = 0
+  failRelations = false
+  await rt.planeDispatcherTick()
+  assert.ok(relationRequests.length >= 2)
+  assert.ok(relationRequests[0].includes('/c1/'))
+  assert.ok(relationRequests.some(u => u.includes('/c2/')))
+})

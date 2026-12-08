@@ -97,6 +97,8 @@ const WIN_VAR_STICKY_RE = /%([A-Za-z_][A-Za-z0-9_]*)%/y
 const CD_COMMANDS = new Set(['cd', 'pushd', 'chdir', 'set-location', 'sl'])
 const MAX_EXPAND_DEPTH = 8
 const MAX_EXPAND_VARIANTS = 32
+const MAX_SINGLE_VAR_BASENAMES = 128
+const SAFE_BASENAME_RE = /^[A-Za-z0-9_][A-Za-z0-9_.+-]*$/
 const MAX_GLOB_CELLS = 4096
 const MAX_GLOB_WALK_DIRS = 128
 const MAX_GLOB_WALK_ENTRIES = 2048
@@ -134,6 +136,7 @@ const EXPLICIT_ABS_FILE_COMMANDS = new Set([
 const HEAD_TAIL_VALUE_FLAGS = new Set(['-n', '-c', '--lines', '--bytes'])
 const GREP_PATH_VALUE_FLAGS = new Set(['-f', '--file', '--exclude-from', '--ignore-file'])
 const FIND_EXEC_FLAGS = new Set(['-exec', '-execdir', '-ok', '-okdir'])
+const FIND_PATTERN_FLAGS = new Set(['-name', '-iname', '-lname', '-ilname', '-path', '-ipath', '-wholename', '-iwholename', '-regex', '-iregex', '-printf'])
 
 function shellExecutableText(toolName, args) {
   if (!args || typeof args !== 'object') return ''
@@ -756,6 +759,11 @@ function expandShellExprVariantsWithMeta(text, vars, pwd, localVars, depth = 0, 
       }
       return
     }
+    const singleSafeBasenames = acc.length === 1
+      && choices.length > MAX_EXPAND_VARIANTS
+      && choices.length <= MAX_SINGLE_VAR_BASENAMES + 1
+      && choices.every(c => c === '' || SAFE_BASENAME_RE.test(c))
+    const variantLimit = singleSafeBasenames ? MAX_SINGLE_VAR_BASENAMES + 1 : MAX_EXPAND_VARIANTS
     const next = []
     const seenNext = new Set()
     let overflowed = false
@@ -778,14 +786,14 @@ function expandShellExprVariantsWithMeta(text, vars, pwd, localVars, depth = 0, 
           ? combined
           : `${combined}\0${[...nextBound.entries()].map(([k, v]) => `${k}=${v}`).join('\0')}`
         if (seenNext.has(dedupKey)) continue
-        if (next.length >= MAX_EXPAND_VARIANTS) {
+        if (next.length >= variantLimit) {
           overflowed = true
           break
         }
         seenNext.add(dedupKey)
         next.push({ text: combined, bound: nextBound })
       }
-      if (overflowed && next.length >= MAX_EXPAND_VARIANTS) break
+      if (overflowed && next.length >= variantLimit) break
     }
     if (overflowed) {
       indeterminate = true
@@ -904,8 +912,9 @@ function expandShellTokenVariantsWithMeta(token, vars, pwd, localVars, depth = 0
       if (wildcard === undefined) wildcard = tildeMeta.indeterminateWildcard
       else if (tildeMeta.indeterminateWildcard !== wildcard) wildcard = '/**'
     }
+    const maxOut = Math.max(MAX_EXPAND_VARIANTS * 2, exprMeta.values.length)
     for (const tilde of tildeMeta.values) {
-      if (out.length >= MAX_EXPAND_VARIANTS * 2) {
+      if (out.length >= maxOut) {
         indeterminate = true
         wildcard = '/**'
         break
@@ -2135,6 +2144,7 @@ function parseShellFlow(text) {
   let tokenRedir = false
   let tokenQuoted = false
   let tokenUnquotedHash = false
+  let tokenUnquotedGlob = false
   let tokenHeredoc = null
   let awaitingHeredocDelim = null
   let nextRedir = false
@@ -2143,7 +2153,7 @@ function parseShellFlow(text) {
 
   const flushToken = () => {
     if (!hasToken) return
-    current.push({ value: buf, redir: tokenRedir, quoted: tokenQuoted, unquotedHash: tokenUnquotedHash })
+    current.push({ value: buf, redir: tokenRedir, quoted: tokenQuoted, unquotedHash: tokenUnquotedHash, hasUnquotedGlob: tokenUnquotedGlob })
     if (tokenHeredoc !== null && buf !== '') {
       const hd = { delimiter: buf, quoted: tokenQuoted, stripTabs: tokenHeredoc.stripTabs, body: '' }
       currentHeredocs.push(hd)
@@ -2154,6 +2164,7 @@ function parseShellFlow(text) {
     tokenRedir = false
     tokenQuoted = false
     tokenUnquotedHash = false
+    tokenUnquotedGlob = false
     tokenHeredoc = null
   }
   const flushSegment = (nextSep = '') => {
@@ -2177,6 +2188,7 @@ function parseShellFlow(text) {
       tokenRedir = nextRedir
       tokenQuoted = false
       tokenUnquotedHash = false
+      tokenUnquotedGlob = false
       tokenHeredoc = awaitingHeredocDelim
       awaitingHeredocDelim = null
       nextRedir = false
@@ -2340,6 +2352,7 @@ function parseShellFlow(text) {
     }
     startToken()
     if (ch === '#') tokenUnquotedHash = true
+    if (SHELL_GLOB_RE.test(ch)) tokenUnquotedGlob = true
     buf += ch
   }
   flushSegment('')
@@ -2482,8 +2495,13 @@ function recordLocalVar(map, name, values, { append = false, conditional = false
 
   const uniqueStrs = [...new Set(nextStrs)]
   const allPureDigits = uniqueStrs.length > MAX_EXPAND_VARIANTS && uniqueStrs.every(s => /^\d+$/.test(s))
-  if (uniqueStrs.length > MAX_EXPAND_VARIANTS && !allPureDigits) hasIndeterminate = true
-  const maxKeep = allPureDigits && hasUnset ? MAX_EXPAND_VARIANTS - 1 : MAX_EXPAND_VARIANTS
+  const allSafeBasenames = uniqueStrs.length > MAX_EXPAND_VARIANTS
+    && uniqueStrs.length <= MAX_SINGLE_VAR_BASENAMES
+    && uniqueStrs.every(s => SAFE_BASENAME_RE.test(s))
+  if (uniqueStrs.length > MAX_EXPAND_VARIANTS && !allPureDigits && !allSafeBasenames) hasIndeterminate = true
+  const maxKeep = allSafeBasenames
+    ? uniqueStrs.length
+    : (allPureDigits && hasUnset ? MAX_EXPAND_VARIANTS - 1 : MAX_EXPAND_VARIANTS)
   const packed = uniqueStrs.slice(0, maxKeep)
   if (hasUnset) packed.push(SHELL_VAR_UNSET)
   if (hasIndeterminate) packed.push(SHELL_VAR_INDETERMINATE)
@@ -2682,39 +2700,58 @@ function applyShellAssignments(tokens, vars, bases, localVars, { conditional = f
 
 const INLINE_SHELL_CMDS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'ash', 'fish', 'pwsh', 'powershell', 'cmd'])
 const INLINE_INTERPRETER_RE = /^(?:python(?:2|3(?:\.\d+)?)?|py|node|nodejs|deno|bun|ruby|perl|php|pwsh|powershell|osascript|lua)$/i
+const DECL_ASSIGN_COMMANDS = new Set(['export', 'local', 'readonly', 'declare', 'typeset'])
+const AWK_CMDS = new Set(['awk', 'gawk', 'mawk', 'nawk'])
+const SED_CMDS = new Set(['sed', 'gsed'])
+const SED_FILE_OR_EXEC_RE = /(?:^|[;\n}])\s*(?:[0-9$,/\\!+-]+\s*)*[rwRWeE](?:\s|$)|s([^\s\\])(?:\\.|(?!\1).)*\1(?:\\.|(?!\1).)*\1[a-zA-Z0-9]*[wWeE]/
 
-function extractInlineShellScripts(tokens) {
+function extractInlineShellScriptEntries(tokens) {
   const cmdIdx = skipCommandWrappers(tokens)
   if (cmdIdx === -1) return []
   const cmd = normalizeCommandName(tokens[cmdIdx].value)
   if (!INLINE_SHELL_CMDS.has(cmd)) return []
-  const scripts = []
+  const entries = []
   for (let i = cmdIdx + 1; i < tokens.length; i += 1) {
     const tok = tokens[i]
     if (tok.redir) continue
     const lower = tok.value.toLowerCase()
     if (cmd === 'cmd' && (lower === '/c' || lower === '/k')) {
-      if (i + 1 < tokens.length) scripts.push(tokens.slice(i + 1).filter(t => !t.redir).map(t => t.value).join(' '))
+      const rest = []
+      const indices = []
+      for (let j = i + 1; j < tokens.length; j += 1) {
+        if (tokens[j].redir) continue
+        rest.push(tokens[j].value)
+        if (!tokens[j].hasUnquotedGlob) indices.push(j)
+      }
+      if (rest.length > 0) entries.push({ script: rest.join(' '), indices })
       break
     }
     if ((cmd === 'pwsh' || cmd === 'powershell') && (lower === '-c' || lower === '-command')) {
-      if (i + 1 < tokens.length) scripts.push(tokens[i + 1].value)
+      if (i + 1 < tokens.length) {
+        entries.push({ script: tokens[i + 1].value, indices: tokens[i + 1].hasUnquotedGlob ? [] : [i + 1] })
+      }
       break
     }
     if (/^-[a-z]*c[a-z]*$/i.test(tok.value) && tok.value.length <= 4) {
-      if (i + 1 < tokens.length && !tokens[i + 1].redir) scripts.push(tokens[i + 1].value)
+      if (i + 1 < tokens.length && !tokens[i + 1].redir) {
+        entries.push({ script: tokens[i + 1].value, indices: tokens[i + 1].hasUnquotedGlob ? [] : [i + 1] })
+      }
       break
     }
   }
-  return scripts
+  return entries
 }
 
-function extractInlineInterpreterScripts(tokens) {
+function extractInlineShellScripts(tokens) {
+  return extractInlineShellScriptEntries(tokens).map(entry => entry.script)
+}
+
+function extractInlineInterpreterScriptEntries(tokens) {
   const cmdIdx = skipCommandWrappers(tokens)
   if (cmdIdx === -1) return []
   const cmd = normalizeCommandName(tokens[cmdIdx].value)
   if (!INLINE_INTERPRETER_RE.test(cmd)) return []
-  const scripts = []
+  const entries = []
   for (let i = cmdIdx + 1; i < tokens.length; i += 1) {
     const tok = tokens[i]
     if (tok.redir) continue
@@ -2723,40 +2760,52 @@ function extractInlineInterpreterScripts(tokens) {
     if (val === '--') break
     if (/^python|^py$/i.test(cmd)) {
       if (val === '-c' && i + 1 < tokens.length && !tokens[i + 1].redir) {
-        scripts.push(tokens[i + 1].value)
+        entries.push({ script: tokens[i + 1].value, indices: tokens[i + 1].hasUnquotedGlob ? [] : [i + 1] })
         break
       }
       if (val.startsWith('-c') && val.length > 2) {
-        scripts.push(val.slice(2))
+        entries.push({ script: val.slice(2), indices: tok.hasUnquotedGlob ? [] : [i] })
         break
       }
     } else if (cmd === 'node' || cmd === 'nodejs' || cmd === 'deno' || cmd === 'bun') {
       if ((val === '-e' || val === '--eval' || val === '-p' || val === '--print') && i + 1 < tokens.length && !tokens[i + 1].redir) {
-        scripts.push(tokens[i + 1].value)
+        entries.push({ script: tokens[i + 1].value, indices: tokens[i + 1].hasUnquotedGlob ? [] : [i + 1] })
         i += 1
       } else if (val.startsWith('--eval=')) {
-        scripts.push(val.slice('--eval='.length))
+        entries.push({ script: val.slice('--eval='.length), indices: tok.hasUnquotedGlob ? [] : [i] })
       }
     } else if (cmd === 'ruby' || cmd === 'perl' || cmd === 'osascript' || cmd === 'lua') {
       if ((val === '-e' || (cmd === 'perl' && val === '-E')) && i + 1 < tokens.length && !tokens[i + 1].redir) {
-        scripts.push(tokens[i + 1].value)
+        entries.push({ script: tokens[i + 1].value, indices: tokens[i + 1].hasUnquotedGlob ? [] : [i + 1] })
         i += 1
       } else if ((val.startsWith('-e') || (cmd === 'perl' && val.startsWith('-E'))) && val.length > 2) {
-        scripts.push(val.slice(2))
+        entries.push({ script: val.slice(2), indices: tok.hasUnquotedGlob ? [] : [i] })
       }
     } else if (cmd === 'php') {
       if (val === '-r' && i + 1 < tokens.length && !tokens[i + 1].redir) {
-        scripts.push(tokens[i + 1].value)
+        entries.push({ script: tokens[i + 1].value, indices: tokens[i + 1].hasUnquotedGlob ? [] : [i + 1] })
         i += 1
       }
     } else if (cmd === 'pwsh' || cmd === 'powershell') {
       if ((lower === '-c' || lower === '-command') && i + 1 < tokens.length && !tokens[i + 1].redir) {
-        scripts.push(tokens[i + 1].value)
+        entries.push({ script: tokens[i + 1].value, indices: tokens[i + 1].hasUnquotedGlob ? [] : [i + 1] })
         break
       }
     }
   }
-  return scripts
+  return entries
+}
+
+function extractInlineInterpreterScripts(tokens) {
+  return extractInlineInterpreterScriptEntries(tokens).map(entry => entry.script)
+}
+
+function extractInlineInterpreterScriptIndices(tokens) {
+  const indices = new Set()
+  for (const entry of extractInlineInterpreterScriptEntries(tokens)) {
+    for (const idx of entry.indices) indices.add(idx)
+  }
+  return indices
 }
 
 const ALWAYS_RECURSIVE_CMDS = new Set(['rg', 'ag', 'ack', 'fd', 'fdfind', 'find', 'tree', 'du', 'tar', 'rsync'])
@@ -3560,7 +3609,7 @@ function analyzeShellFlow(rawText, initialBase, vars, {
     andFallback = null
   }
 
-  const pushSubCands = (rawVal, baseDir, activeVars, search = false, skipIndeterminateGlob = false, skipUnexpandedBareVar = false) => {
+  const pushSubCands = (rawVal, baseDir, activeVars, search = false, skipIndeterminateGlob = false, skipUnexpandedBareVar = false, skipGlob = false) => {
     if (!rawVal || rawVal.length > 4096) return
     if (/^[a-z][a-z0-9+.-]*:\/\//i.test(rawVal)) return
     if (/^-[A-Za-z0-9-]+$/.test(rawVal)) return
@@ -3571,12 +3620,13 @@ function analyzeShellFlow(rawText, initialBase, vars, {
       if (/^https?:\/\//i.test(expanded)) continue
       if (skipUnexpandedBareVar && expanded === rawVal && /^\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*(?::?[-+?].*)?\})$/.test(expanded)) continue
       const isGlob = SHELL_GLOB_RE.test(expanded)
+      if (isGlob && skipGlob) continue
       addCandidate(expanded, baseDir, isGlob, false, search)
-      if (search && !skipIndeterminateGlob && /^~[A-Za-z_][A-Za-z0-9_.-]*$/.test(expanded)) {
+      if (search && !skipIndeterminateGlob && !skipGlob && /^~[A-Za-z_][A-Za-z0-9_.-]*$/.test(expanded)) {
         addCandidate('/**', baseDir, true, false, true)
       }
     }
-    if (meta.indeterminate && !skipIndeterminateGlob && !allHttpUrl) {
+    if (meta.indeterminate && !skipIndeterminateGlob && !skipGlob && !allHttpUrl) {
       addCandidate(meta.indeterminateWildcard ?? '/**', baseDir, true, false, search)
     }
   }
@@ -3745,8 +3795,10 @@ function analyzeShellFlow(rawText, initialBase, vars, {
       }
     }
 
+    const inlineShellScriptIndices = new Set()
     if (depth < 3) {
-      for (const nestedScript of extractInlineShellScripts(tokens)) {
+      for (const { script: nestedScript, indices } of extractInlineShellScriptEntries(tokens)) {
+        for (const idx of indices) inlineShellScriptIndices.add(idx)
         for (const baseDir of bases) {
           for (const nested of collectShellPathCandidates(nestedScript, baseDir, vars, { initialLocalVars: cmdVars, depth: depth + 1 })) {
             addCandidate(nested.raw, nested.baseDir, nested.isGlob, nested.isCdTarget, nested.search)
@@ -3789,16 +3841,151 @@ function analyzeShellFlow(rawText, initialBase, vars, {
       const body = testArgs[0] === '!' ? testArgs.slice(1) : testArgs
       if (body.length === 2 && (body[0] === '-n' || body[0] === '-z')) isStringTestCmd = true
     }
-    const curlNonFileIndices = new Set()
+
+    const nonFileIndices = new Set()
+    const wrapperNonFileIndices = new Set()
+    if (cmdIdx > 0) {
+      for (let w = 0; w < cmdIdx; w += 1) {
+        if (tokens[w].redir || normalizeCommandName(tokens[w].value) !== 'xargs') continue
+        for (let j = w + 1; j < cmdIdx; j += 1) {
+          if (tokens[j].redir) continue
+          const v = tokens[j].value
+          if (v === '-I' || v === '-J' || v === '-E' || v === '-d') {
+            wrapperNonFileIndices.add(j)
+            if (j + 1 < cmdIdx && !tokens[j + 1].redir) {
+              const nextVal = tokens[j + 1].value
+              if (!nextVal.includes('/') && !nextVal.includes('..') && !/[*?[$`]/.test(nextVal)) {
+                wrapperNonFileIndices.add(j + 1)
+              }
+              j += 1
+            }
+          } else if ((v.startsWith('-I') || v.startsWith('-J') || v.startsWith('-E') || v.startsWith('-d')) && v.length > 2) {
+            if (!v.includes('/') && !v.includes('..') && !/[*?[$`]/.test(v)) {
+              wrapperNonFileIndices.add(j)
+            }
+          }
+        }
+      }
+    }
+
     if (cmdIdx !== -1 && cmdName === 'curl') {
       for (let j = cmdIdx + 1; j < tokens.length; j += 1) {
         if (tokens[j].redir) continue
         const flag = tokens[j].value
-        if (flag === '-H' || flag === '--header' || flag === '-w' || flag === '--write-out') {
-          if (j + 1 < tokens.length && !tokens[j + 1].redir && !tokens[j + 1].value.startsWith('@')) {
-            curlNonFileIndices.add(j + 1)
-            j += 1
+        const isAtHeaderOrWrite = flag === '-H' || flag === '--header' || flag === '-w' || flag === '--write-out'
+        const isAlwaysInline = flag === '--data-raw' || flag === '-X' || flag === '--request'
+          || flag === '-u' || flag === '--user' || flag === '-A' || flag === '--user-agent'
+          || flag === '-e' || flag === '--referer'
+        const isInlineData = flag === '-d' || flag === '--data' || flag === '--data-ascii' || flag === '--data-binary'
+        const isUrlEncodeData = flag === '--data-urlencode'
+        if (isAtHeaderOrWrite || isAlwaysInline || isInlineData || isUrlEncodeData) {
+          if (j + 1 < tokens.length && !tokens[j + 1].redir && !tokens[j + 1].hasUnquotedGlob) {
+            const nextVal = tokens[j + 1].value
+            const safe = isAlwaysInline
+              || (isAtHeaderOrWrite && !nextVal.startsWith('@'))
+              || (isInlineData && !nextVal.startsWith('@') && !nextVal.startsWith('$') && !nextVal.startsWith('~'))
+              || (isUrlEncodeData && !nextVal.includes('@') && !nextVal.includes('$'))
+            if (safe) nonFileIndices.add(j + 1)
           }
+          if (j + 1 < tokens.length && !tokens[j + 1].redir) j += 1
+        }
+      }
+    }
+
+    const nonFileGlobIndices = new Set()
+    const awkAssignIndices = new Set()
+    const codeOnlyIndices = extractInlineInterpreterScriptIndices(tokens)
+    if (cmdIdx !== -1 && AWK_CMDS.has(cmdName)) {
+      let sawFileProg = false
+      let sawProgram = false
+      let sawDoubleDash = false
+      for (let j = cmdIdx + 1; j < tokens.length; j += 1) {
+        const t = tokens[j]
+        if (t.redir) continue
+        const v = t.value
+        if (!sawDoubleDash && v === '--') { sawDoubleDash = true; continue }
+        if (!sawDoubleDash && v.startsWith('-') && v.length > 1) {
+          if (v === '-f' || v === '--file') {
+            sawFileProg = true
+            if (j + 1 < tokens.length && !tokens[j + 1].redir) j += 1
+          } else if (v.startsWith('-f') || v.startsWith('--file=')) {
+            sawFileProg = true
+          } else if (v === '-F' || v === '--field-separator') {
+            if (j + 1 < tokens.length && !tokens[j + 1].redir) {
+              if (!tokens[j + 1].hasUnquotedGlob) nonFileGlobIndices.add(j + 1)
+              j += 1
+            }
+          } else if (v === '-v' || v === '--assign') {
+            if (j + 1 < tokens.length && !tokens[j + 1].redir) {
+              if (!tokens[j + 1].hasUnquotedGlob || !/[*?[{`]/.test(tokens[j + 1].value)) awkAssignIndices.add(j + 1)
+              j += 1
+            }
+          } else if (v.startsWith('-v') && v.length > 2) {
+            if (!t.hasUnquotedGlob || !/[*?[{`]/.test(v)) awkAssignIndices.add(j)
+          } else if (v === '-e' || v === '--source') {
+            sawProgram = true
+            if (j + 1 < tokens.length && !tokens[j + 1].redir) {
+              if (!tokens[j + 1].hasUnquotedGlob) codeOnlyIndices.add(j + 1)
+              j += 1
+            }
+          }
+          continue
+        }
+        if (!sawFileProg && !sawProgram) {
+          sawProgram = true
+          if (!t.hasUnquotedGlob) codeOnlyIndices.add(j)
+        }
+      }
+    }
+
+    if (cmdIdx !== -1 && SED_CMDS.has(cmdName)) {
+      let sawExprOrFile = false
+      let sawDoubleDash = false
+      const sedScriptIndices = []
+      for (let j = cmdIdx + 1; j < tokens.length; j += 1) {
+        const t = tokens[j]
+        if (t.redir) continue
+        const v = t.value
+        if (!sawDoubleDash && v === '--') { sawDoubleDash = true; continue }
+        if (!sawDoubleDash && v.startsWith('-') && v.length > 1) {
+          if (v === '-e' || v === '--expression') {
+            sawExprOrFile = true
+            if (j + 1 < tokens.length && !tokens[j + 1].redir) {
+              sedScriptIndices.push(j + 1)
+              j += 1
+            }
+          } else if (v.startsWith('-e') || v.startsWith('--expression=')) {
+            sawExprOrFile = true
+            sedScriptIndices.push(j)
+          } else if (v === '-f' || v === '--file') {
+            sawExprOrFile = true
+            if (j + 1 < tokens.length && !tokens[j + 1].redir) j += 1
+          } else if (v.startsWith('-f') || v.startsWith('--file=')) {
+            sawExprOrFile = true
+          }
+          continue
+        }
+        if (!sawExprOrFile) {
+          sawExprOrFile = true
+          sedScriptIndices.push(j)
+        }
+      }
+      for (const sIdx of sedScriptIndices) {
+        const tok = tokens[sIdx]
+        if (!tok.hasUnquotedGlob && !SED_FILE_OR_EXEC_RE.test(tok.value)) {
+          codeOnlyIndices.add(sIdx)
+        }
+      }
+    }
+
+    if (cmdIdx !== -1 && cmdName === 'find') {
+      for (let j = cmdIdx + 1; j < tokens.length; j += 1) {
+        const t = tokens[j]
+        if (t.redir) continue
+        if (FIND_EXEC_FLAGS.has(t.value)) break
+        if (FIND_PATTERN_FLAGS.has(t.value) && j + 1 < tokens.length && !tokens[j + 1].redir) {
+          if (!tokens[j + 1].hasUnquotedGlob) nonFileGlobIndices.add(j + 1)
+          j += 1
         }
       }
     }
@@ -3806,33 +3993,46 @@ function analyzeShellFlow(rawText, initialBase, vars, {
     for (let i = 0; i < tokens.length; i += 1) {
       const tok = tokens[i]
       if (cdInfo !== null && !tok.redir) continue
-      if ((isStringTestCmd || curlNonFileIndices.has(i)) && !tok.redir) continue
+      if ((isStringTestCmd || nonFileIndices.has(i) || wrapperNonFileIndices.has(i) || inlineShellScriptIndices.has(i)) && !tok.redir) continue
       const val = tok.value
       if (!val || val.length > 4096) continue
       const isCmdVerb = i === 0 && !tok.redir
       if (isCmdVerb && !/[/\\~%$=]|\.\./.test(val)) continue
       if (exempt.has(i) && !tok.redir && !/[/\\~%$]|\.\./.test(val)) continue
       const isRecursiveTarget = recursiveInfo.recursive && recursiveInfo.targetIndices.has(i)
-      const skipIndeterminateGlob = isNonFileCmd && !tok.redir
+      const isAwkAssign = awkAssignIndices.has(i) && !tok.redir
+      const isCodeOnly = codeOnlyIndices.has(i) && !tok.redir
+      const skipIndeterminateGlob = (isNonFileCmd || isAwkAssign) && !tok.redir
+      const skipQuotedGlob = ((isNonFileCmd || nonFileGlobIndices.has(i)) && !tok.redir && !tok.hasUnquotedGlob)
 
       const isLeadingAssign = !tok.redir && (cmdIdx === -1 || i < cmdIdx) && /^[A-Za-z_][A-Za-z0-9_]*\+?=/.test(val)
-      const pieces = isLeadingAssign ? [] : [val]
-      const eqAt = val.indexOf('=')
-      if (eqAt !== -1 && eqAt + 1 < val.length) pieces.push(val.slice(eqAt + 1))
-      if (/^-(?:literal)?path:/i.test(val)) pieces.push(val.slice(val.indexOf(':') + 1))
-      if (val.includes(',')) {
-        for (const part of val.split(',')) {
-          if (part !== '') pieces.push(part)
+      const isDeclAssign = !tok.redir && cmdIdx !== -1 && i > cmdIdx && DECL_ASSIGN_COMMANDS.has(cmdName) && /^[A-Za-z_][A-Za-z0-9_]*\+?=/.test(val)
+      const isAssignTok = isLeadingAssign || isDeclAssign
+      const rawAssignVal = isAwkAssign && val.startsWith('-v') && !val.startsWith('-v=') ? val.slice(2) : val
+      let pieces
+      if (isCodeOnly) {
+        pieces = codePathCandidates(val, vars, { includeBareFilenames: false })
+      } else {
+        pieces = (isAssignTok || isAwkAssign) ? [] : [val]
+        const eqAt = rawAssignVal.indexOf('=')
+        if (eqAt !== -1 && eqAt + 1 < rawAssignVal.length) pieces.push(rawAssignVal.slice(eqAt + 1))
+        if (!isAssignTok && !isAwkAssign) {
+          if (/^-(?:literal)?path:/i.test(val)) pieces.push(val.slice(val.indexOf(':') + 1))
+          if (val.includes(',')) {
+            for (const part of val.split(',')) {
+              if (part !== '') pieces.push(part)
+            }
+          }
+          if (/^-[A-Za-z][^A-Za-z0-9-]/.test(val) && /[/\\~%$.]/.test(val.slice(2))) {
+            pieces.push(val.slice(2))
+          }
+        }
+        for (const inlinePath of codePathCandidates(val, vars, { includeBareFilenames: false })) {
+          pieces.push(inlinePath)
         }
       }
-      if (/^-[A-Za-z][^A-Za-z0-9-]/.test(val) && /[/\\~%$.]/.test(val.slice(2))) {
-        pieces.push(val.slice(2))
-      }
-      for (const inlinePath of codePathCandidates(val, vars, { includeBareFilenames: false })) {
-        pieces.push(inlinePath)
-      }
       for (const baseDir of bases) {
-        for (const piece of pieces) pushSubCands(piece, baseDir, cmdVars, isRecursiveTarget, skipIndeterminateGlob, isLeadingAssign)
+        for (const piece of pieces) pushSubCands(piece, baseDir, cmdVars, isRecursiveTarget, skipIndeterminateGlob, isAssignTok || isAwkAssign, skipQuotedGlob)
       }
     }
     if (!openedAndChainCd && nextSep !== '&&') {
