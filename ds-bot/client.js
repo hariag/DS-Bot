@@ -2220,6 +2220,11 @@ var init_zh = __esm({
       "Leaving a note for {name}": "正在给 {name} 静默留言",
       "Leaving a note": "正在静默留言",
       "Couldn't delegate to {name}": "没能派活给 {name}",
+      "Couldn't delegate to {name} (missing follow_up_to: {ref})": "没能派活给 {name}（需注明 follow_up_to: {ref}）",
+      "Couldn't delegate to {name} (follow_up_to must be {ref})": "没能派活给 {name}（follow_up_to 须为 {ref}）",
+      "Couldn't delegate to {name} (overlapping active work)": "没能派活给 {name}（已有同主题在途任务）",
+      "Merged into {ref} for": "已并入原任务 {ref}：",
+      "Merged into active work for": "已并入在途任务：",
       "Paused delegation to": "已暂停派活给",
       "Delegated to": "已派活给",
       "Couldn't leave a note for {name}": "没能给 {name} 留言",
@@ -6710,6 +6715,11 @@ var init_ja = __esm({
       "Leaving a note for {name}": "{name} にメモを残しています",
       "Leaving a note": "メモを残しています",
       "Couldn't delegate to {name}": "{name} に依頼できませんでした",
+      "Couldn't delegate to {name} (missing follow_up_to: {ref})": "{name} に依頼できませんでした（follow_up_to: {ref} が未指定）",
+      "Couldn't delegate to {name} (follow_up_to must be {ref})": "{name} に依頼できませんでした（follow_up_to は {ref} を指定）",
+      "Couldn't delegate to {name} (overlapping active work)": "{name} に依頼できませんでした（重複する進行中タスクあり）",
+      "Merged into {ref} for": "{ref} に統合：",
+      "Merged into active work for": "進行中のタスクに統合：",
       "Paused delegation to": "依頼を一時停止：",
       "Delegated to": "依頼先：",
       "Couldn't leave a note for {name}": "{name} にメモを残せませんでした",
@@ -11805,6 +11815,11 @@ var init_ko = __esm({
       "Leaving a note for {name}": "{name}에게 메모 남기는 중",
       "Leaving a note": "메모 남기는 중",
       "Couldn't delegate to {name}": "{name}에게 위임하지 못했습니다",
+      "Couldn't delegate to {name} (missing follow_up_to: {ref})": "{name}에게 위임하지 못했습니다 (follow_up_to: {ref} 필요)",
+      "Couldn't delegate to {name} (follow_up_to must be {ref})": "{name}에게 위임하지 못했습니다 (follow_up_to는 {ref}여야 함)",
+      "Couldn't delegate to {name} (overlapping active work)": "{name}에게 위임하지 못했습니다 (중복된 진행 중 작업)",
+      "Merged into {ref} for": "{ref}에 병합됨:",
+      "Merged into active work for": "진행 중인 작업에 병합됨:",
       "Paused delegation to": "위임 일시 중지됨:",
       "Delegated to": "작업 위임함:",
       "Couldn't leave a note for {name}": "{name}에게 메모를 남기지 못했습니다",
@@ -16918,6 +16933,11 @@ var init_es = __esm({
       "Leaving a note for {name}": "Dejando una nota a {name}",
       "Leaving a note": "Dejando una nota",
       "Couldn't delegate to {name}": "No se pudo delegar a {name}",
+      "Couldn't delegate to {name} (missing follow_up_to: {ref})": "No se pudo delegar a {name} (falta follow_up_to: {ref})",
+      "Couldn't delegate to {name} (follow_up_to must be {ref})": "No se pudo delegar a {name} (follow_up_to debe ser {ref})",
+      "Couldn't delegate to {name} (overlapping active work)": "No se pudo delegar a {name} (tarea activa superpuesta)",
+      "Merged into {ref} for": "Combinado en {ref} para",
+      "Merged into active work for": "Combinado en tarea activa para",
       "Paused delegation to": "Delegación pausada para",
       "Delegated to": "Delegado a",
       "Couldn't leave a note for {name}": "No se pudo dejar nota a {name}",
@@ -22004,6 +22024,11 @@ var init_fr = __esm({
       "Leaving a note for {name}": "Dépôt d’une note pour {name}",
       "Leaving a note": "Dépôt d’une note",
       "Couldn't delegate to {name}": "Impossible de déléguer à {name}",
+      "Couldn't delegate to {name} (missing follow_up_to: {ref})": "Impossible de déléguer à {name} (follow_up_to : {ref} manquant)",
+      "Couldn't delegate to {name} (follow_up_to must be {ref})": "Impossible de déléguer à {name} (follow_up_to doit être {ref})",
+      "Couldn't delegate to {name} (overlapping active work)": "Impossible de déléguer à {name} (tâche active en chevauchement)",
+      "Merged into {ref} for": "Fusionné dans {ref} pour",
+      "Merged into active work for": "Fusionné dans la tâche active pour",
       "Paused delegation to": "Délégation en pause vers",
       "Delegated to": "Délégué à",
       "Couldn't leave a note for {name}": "Impossible de laisser une note à {name}",
@@ -27099,6 +27124,11 @@ var init_de = __esm({
       "Leaving a note for {name}": "Notiz für {name} wird hinterlassen",
       "Leaving a note": "Notiz wird hinterlassen",
       "Couldn't delegate to {name}": "Konnte Aufgabe nicht an {name} übergeben",
+      "Couldn't delegate to {name} (missing follow_up_to: {ref})": "Konnte Aufgabe nicht an {name} übergeben (follow_up_to: {ref} fehlt)",
+      "Couldn't delegate to {name} (follow_up_to must be {ref})": "Konnte Aufgabe nicht an {name} übergeben (follow_up_to muss {ref} sein)",
+      "Couldn't delegate to {name} (overlapping active work)": "Konnte Aufgabe nicht an {name} übergeben (überschneidende laufende Aufgabe)",
+      "Merged into {ref} for": "In {ref} zusammengeführt für",
+      "Merged into active work for": "In laufende Aufgabe zusammengeführt für",
       "Paused delegation to": "Aufgabe pausiert für",
       "Delegated to": "Übergeben an",
       "Couldn't leave a note for {name}": "Konnte keine Notiz für {name} hinterlassen",
@@ -63085,14 +63115,14 @@ function senderOf(roster, source, seq) {
 function scheduleLine(text, key) {
   return (0, import_react51.createElement)("div", { key, className: "bt-event" }, text ? t("Scheduled task: {text}", { text }) : t("Routine started"));
 }
-function EventLine({ prefix, bots, joiner = t("and"), onOpen, whole: whole2 = false }) {
+function EventLine({ prefix, bots, joiner = t("and"), onOpen, whole: whole2 = false, title }) {
   if (whole2 && bots.length === 1) {
     return (0, import_react51.createElement)(
       "div",
       { className: "bt-event" },
       (0, import_react51.createElement)(
         onOpen ? "button" : "span",
-        { ...onOpen ? { type: "button", onClick: () => onOpen(bots[0]) } : {}, className: "bt-event-whole", title: [bots[0].name, bots[0].reference].filter(Boolean).join(" · ") },
+        { ...onOpen ? { type: "button", onClick: () => onOpen(bots[0]) } : {}, className: "bt-event-whole", title: title ?? [bots[0].name, bots[0].reference].filter(Boolean).join(" · ") },
         (0, import_react51.createElement)("span", null, prefix),
         (0, import_react51.createElement)(BotMark, { bot: bots[0], size: 16 }),
         (0, import_react51.createElement)("span", { className: "bt-event-name" }, bots[0].name)
@@ -64688,7 +64718,26 @@ function renderCall(call2, { sessionId, turn, roster, actions, useRoster, useUi,
     }
     case "delegate_work": {
       const target = findBot(arg("to")) ?? { name: arg("to") ?? "…", color: "gray" };
-      if (done && call2.isError) return (0, import_react51.createElement)("div", { className: "bt-event" }, t("Couldn't delegate to {name}", { name: target.name }));
+      if (done && call2.isError) {
+        const errText = contentText(call2.content).trim();
+        if (/added as a revision to that work/i.test(errText)) {
+          const refMatch = /#(W\d+)\b/.exec(errText);
+          const prefix = refMatch ? t("Merged into {ref} for", { ref: `#${refMatch[1]}` }) : t("Merged into active work for");
+          return (0, import_react51.createElement)(EventLine, { prefix, bots: [target], onOpen: (bot) => bot.id && actions.openExchange(self?.id ?? sessionId, bot.id), whole: true, title: errText });
+        }
+        const needFollowUp = /\bcite\s+(W\d+)\s+in\s+follow_up_to\b/i.exec(errText);
+        if (needFollowUp) {
+          return (0, import_react51.createElement)("div", { className: "bt-event", title: errText }, t("Couldn't delegate to {name} (missing follow_up_to: {ref})", { name: target.name, ref: needFollowUp[1] }));
+        }
+        const wrongFollowUp = /follow_up_to must identify.*?\((W\d+)\)/i.exec(errText);
+        if (wrongFollowUp) {
+          return (0, import_react51.createElement)("div", { className: "bt-event", title: errText }, t("Couldn't delegate to {name} (follow_up_to must be {ref})", { name: target.name, ref: wrongFollowUp[1] }));
+        }
+        if (/already claimed|already (?:executing|has) this exact task/i.test(errText)) {
+          return (0, import_react51.createElement)("div", { className: "bt-event", title: errText }, t("Couldn't delegate to {name} (overlapping active work)", { name: target.name }));
+        }
+        return (0, import_react51.createElement)("div", { className: "bt-event", ...errText ? { title: errText } : {} }, t("Couldn't delegate to {name}", { name: target.name }));
+      }
       const result = done ? contentText(call2.content) : "";
       const paused = /^Paused work\b/.test(result);
       return (0, import_react51.createElement)(EventLine, { prefix: paused ? t("Paused delegation to") : t("Delegated to"), bots: [target], onOpen: (bot) => bot.id && actions.openExchange(self?.id ?? sessionId, bot.id), whole: true });

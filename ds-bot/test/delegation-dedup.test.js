@@ -1287,3 +1287,62 @@ test('long deliver_to: "user" request without claim keys deduplicates via persis
   assert.equal(fgInboxAfter.filter(row => row.kind === 'request').length, 1, 'no duplicate foreground request row enqueued')
   assert.equal(fgInboxAfter.filter(row => row.kind === 'revise').length, 1, 'merged cleanly as a revision on the foreground work')
 })
+
+test('extractClaimKeys ignores ordering and non-interference clauses and prioritizes subject line over body background refs', () => {
+  assert.deepEqual(
+    extractClaimKeys('【#511 / R4-132-14 改号裁定 · 在你当前 #472/#512 之后执行，不要打断它们】\n\n详情见 #472'),
+    ['#511'],
+  )
+  assert.deepEqual(
+    extractClaimKeys('【#511 返工清单 · 排在 #472、#512 之后】'),
+    ['#511'],
+  )
+  assert.deepEqual(
+    extractClaimKeys('Fix #511 after #472 and #512'),
+    ['#511'],
+  )
+  assert.deepEqual(
+    extractClaimKeys('【#511 增量】\n不改动 #472'),
+    ['#511'],
+  )
+  assert.deepEqual(
+    extractClaimKeys('User approved.\nFix #2359'),
+    ['#2359'],
+  )
+  assert.deepEqual(
+    extractClaimKeys('Batch:\n- #101\n- #102'),
+    ['#101', '#102'],
+  )
+  assert.deepEqual(
+    extractClaimKeys('不要打断 #472'),
+    ['#472'],
+  )
+})
+
+test('delegating a new issue that mentions waiting behind another active issue opens a distinct work', async (t) => {
+  const env = await startEnv()
+  t.after(env.stop)
+  const dmA = env.agentMap.get('dm-a')
+  await makeHelperBusy(env)
+
+  const first = await env.tool('delegate_work').execute(
+    { to: 'Helper', goal: 'Fix #472 login redirect bug' },
+    execOf(dmA, 'c-472'),
+  )
+  assert.match(first, /Delegated work #W1 to Helper/)
+
+  const second = await env.tool('delegate_work').execute(
+    { to: 'Helper', goal: '【#511 返工清单 · 排在 #472 之后，不要打断】\n请修改 #511 页面文案' },
+    execOf(dmA, 'c-511'),
+  )
+  assert.match(second, /Delegated work #W2 to Helper/)
+  assert.equal(activeNonFgWorks(env.rt).filter(w => w.botId === 'b').length, 2)
+
+  await assert.rejects(
+    () => env.tool('delegate_work').execute(
+      { to: 'Helper', goal: '补充 #472 登录重定向回归检查' },
+      execOf(dmA, 'c-472-rev'),
+    ),
+    (error) => error.code === 'coordination/duplicate_goal' && error.details?.merged === true,
+  )
+})

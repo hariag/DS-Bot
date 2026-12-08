@@ -1504,3 +1504,73 @@ test('a group post trigger and ChatRows earlier part pass openFile through to pr
   await Promise.resolve()
   assert.deepEqual(opened, ['/work/plan.pdf', '/work/old.pdf'])
 })
+
+test('delegate_work error cells distinguish merged revisions from real failures and preserve full error tooltip', () => {
+  const opened = []
+  const actions = { openExchange: (selfId, botId) => opened.push([selfId, botId]) }
+
+  const mergedWithRefMsg = 'Helper is already executing this exact task under #W355.\nWhat you sent was added as a revision to that work.'
+  const mergedWithRefOut = show(call('delegate_work', 'c1', {
+    args: { to: 'Writer' },
+    content: mergedWithRefMsg,
+    isError: true,
+  }), { actions })
+  const mergedWithRefBtn = find(mergedWithRefOut, node => node.type === 'button')
+  assert.ok(mergedWithRefBtn, 'merged revision renders clickable EventLine button')
+  assert.equal(mergedWithRefBtn.props.title, mergedWithRefMsg)
+  assert.match(text(mergedWithRefOut), /^Merged into #W355 forWriter$/)
+  assert.doesNotMatch(text(mergedWithRefOut), /Couldn't delegate/)
+  mergedWithRefBtn.props.onClick()
+  assert.deepEqual(opened, [[chief.id, writer.id]])
+
+  const mergedNoRefMsg = 'Helper is already executing this exact task.\nWhat you sent was added as a revision to that work.'
+  const mergedNoRefOut = show(call('delegate_work', 'c2', {
+    args: { to: 'Writer' },
+    content: mergedNoRefMsg,
+    isError: true,
+  }), { actions })
+  const mergedNoRefBtn = find(mergedNoRefOut, node => node.type === 'button')
+  assert.ok(mergedNoRefBtn)
+  assert.equal(mergedNoRefBtn.props.title, mergedNoRefMsg)
+  assert.match(text(mergedNoRefOut), /^Merged into active work forWriter$/)
+
+  const missingFollowUpMsg = 'Your work cannot return yet. Either cite W360 in follow_up_to if this delegation is part of it.'
+  const missingOut = show(call('delegate_work', 'c3', {
+    args: { to: 'Writer' },
+    content: missingFollowUpMsg,
+    isError: true,
+  }))
+  const missingDiv = find(missingOut, node => node.props?.className === 'bt-event')
+  assert.equal(text(missingDiv), "Couldn't delegate to Writer (missing follow_up_to: W360)")
+  assert.equal(missingDiv.props.title, missingFollowUpMsg)
+
+  const wrongFollowUpMsg = 'follow_up_to must identify a waiting delegation (W360).'
+  const wrongOut = show(call('delegate_work', 'c4', {
+    args: { to: 'Writer' },
+    content: wrongFollowUpMsg,
+    isError: true,
+  }))
+  const wrongDiv = find(wrongOut, node => node.props?.className === 'bt-event')
+  assert.equal(text(wrongDiv), "Couldn't delegate to Writer (follow_up_to must be W360)")
+  assert.equal(wrongDiv.props.title, wrongFollowUpMsg)
+
+  const overlapMsg = 'Helper already claimed this scope under another active work.'
+  const overlapOut = show(call('delegate_work', 'c5', {
+    args: { to: 'Writer' },
+    content: overlapMsg,
+    isError: true,
+  }))
+  const overlapDiv = find(overlapOut, node => node.props?.className === 'bt-event')
+  assert.equal(text(overlapDiv), "Couldn't delegate to Writer (overlapping active work)")
+  assert.equal(overlapDiv.props.title, overlapMsg)
+
+  const genericMsg = 'Target bot is currently paused by user.'
+  const genericOut = show(call('delegate_work', 'c6', {
+    args: { to: 'Writer' },
+    content: genericMsg,
+    isError: true,
+  }))
+  const genericDiv = find(genericOut, node => node.props?.className === 'bt-event')
+  assert.equal(text(genericDiv), "Couldn't delegate to Writer")
+  assert.equal(genericDiv.props.title, genericMsg)
+})

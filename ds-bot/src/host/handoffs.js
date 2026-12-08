@@ -56,7 +56,7 @@ const isQualifiedClaim = (qualifier) => {
   if (dot <= 0) return true
   return !FILE_EXTENSIONS.has(repo.slice(dot + 1).toLowerCase())
 }
-export function extractClaimKeys(text) {
+function scanClaimKeys(text) {
   if (typeof text !== 'string' || text === '') return []
   const keys = new Set()
   for (const match of text.matchAll(/github\.com\/([\w.-]+\/[\w.-]+)\/(?:issues|pull)s?\/(\d+)/gi)) {
@@ -85,6 +85,28 @@ export function extractClaimKeys(text) {
     keys.add(`#${match[1]}`)
   }
   return [...keys]
+}
+
+function stripNonTargetClaimClauses(text) {
+  return text
+    // Chinese ordering clauses naming other work to wait behind (e.g. "排在 #472、#512 之后", "在你当前 #472/#512 之后执行").
+    .replace(/(?:排在|接在|放在|等(?:待)?(?:你)?(?:当前)?|待(?:你)?(?:当前)?|在(?:你)?当前)[^。\n】）)]*?(?:之后|后执行|后再|完成后|做完后)/gu, ' ')
+    // Chinese non-interference / exclusion clauses (e.g. "不要打断 #472", "独立于 #472", "而非 #472").
+    .replace(/(?:不要打断|不打断|勿打断|别打断|不要影响|不影响|不要动|不动|区别于|不同于|独立于|而非|不是)[^，,。\n】）)]*/gu, ' ')
+    // English ordering / exclusion clauses naming other work references.
+    .replace(/(?:^|[\s,.;:(（【])(?:after|following|behind|separate from|distinct from|instead of|not|do not interrupt|don't interrupt)\s+(?:your\s+)?(?:current\s+)?(?:(?:issues?|pulls?|prs?|gh)\s*-?\s*)?(?:[\w.-]+\/[\w.-]+)?#\d+(?:(?:[\s,/、和与&]+|(?:\s+and\s+))(?:(?:issues?|pulls?|prs?|gh)\s*-?\s*)?(?:[\w.-]+\/[\w.-]+)?#\d+)*/gi, ' ')
+}
+
+export function extractClaimKeys(text) {
+  if (typeof text !== 'string' || text === '') return []
+  const lines = text.split(/\r?\n/).map(line => line.trim()).filter(Boolean)
+  if (lines.length > 1) {
+    const subjectKeys = scanClaimKeys(stripNonTargetClaimClauses(lines[0]))
+    if (subjectKeys.length > 0) return subjectKeys
+  }
+  const strippedKeys = scanClaimKeys(stripNonTargetClaimClauses(text))
+  if (strippedKeys.length > 0) return strippedKeys
+  return scanClaimKeys(text)
 }
 
 // Two claim keys name the same reference when they are identical, or when one is the bare

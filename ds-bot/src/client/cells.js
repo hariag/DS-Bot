@@ -614,10 +614,10 @@ function scheduleLine(text, key) {
   return h('div', { key, className: 'bt-event' }, text ? t('Scheduled task: {text}', { text }) : t('Routine started'))
 }
 
-function EventLine({ prefix, bots, joiner = t('and'), onOpen, whole = false }) {
+function EventLine({ prefix, bots, joiner = t('and'), onOpen, whole = false, title }) {
   if (whole && bots.length === 1) {
     return h('div', { className: 'bt-event' },
-      h(onOpen ? 'button' : 'span', { ...(onOpen ? { type: 'button', onClick: () => onOpen(bots[0]) } : {}), className: 'bt-event-whole', title: [bots[0].name, bots[0].reference].filter(Boolean).join(' · ') },
+      h(onOpen ? 'button' : 'span', { ...(onOpen ? { type: 'button', onClick: () => onOpen(bots[0]) } : {}), className: 'bt-event-whole', title: title ?? [bots[0].name, bots[0].reference].filter(Boolean).join(' · ') },
         h('span', null, prefix), h(BotMark, { bot: bots[0], size: 16 }), h('span', { className: 'bt-event-name' }, bots[0].name)))
   }
   const parts = []
@@ -2241,7 +2241,26 @@ function renderCall(call, { sessionId, turn, roster, actions, useRoster, useUi, 
     }
     case 'delegate_work': {
       const target = findBot(arg('to')) ?? { name: arg('to') ?? '…', color: 'gray' }
-      if (done && call.isError) return h('div', { className: 'bt-event' }, t("Couldn't delegate to {name}", { name: target.name }))
+      if (done && call.isError) {
+        const errText = contentText(call.content).trim()
+        if (/added as a revision to that work/i.test(errText)) {
+          const refMatch = /#(W\d+)\b/.exec(errText)
+          const prefix = refMatch ? t('Merged into {ref} for', { ref: `#${refMatch[1]}` }) : t('Merged into active work for')
+          return h(EventLine, { prefix, bots: [target], onOpen: bot => bot.id && actions.openExchange(self?.id ?? sessionId, bot.id), whole: true, title: errText })
+        }
+        const needFollowUp = /\bcite\s+(W\d+)\s+in\s+follow_up_to\b/i.exec(errText)
+        if (needFollowUp) {
+          return h('div', { className: 'bt-event', title: errText }, t("Couldn't delegate to {name} (missing follow_up_to: {ref})", { name: target.name, ref: needFollowUp[1] }))
+        }
+        const wrongFollowUp = /follow_up_to must identify.*?\((W\d+)\)/i.exec(errText)
+        if (wrongFollowUp) {
+          return h('div', { className: 'bt-event', title: errText }, t("Couldn't delegate to {name} (follow_up_to must be {ref})", { name: target.name, ref: wrongFollowUp[1] }))
+        }
+        if (/already claimed|already (?:executing|has) this exact task/i.test(errText)) {
+          return h('div', { className: 'bt-event', title: errText }, t("Couldn't delegate to {name} (overlapping active work)", { name: target.name }))
+        }
+        return h('div', { className: 'bt-event', ...(errText ? { title: errText } : {}) }, t("Couldn't delegate to {name}", { name: target.name }))
+      }
       const result = done ? contentText(call.content) : ''
       const paused = /^Paused work\b/.test(result)
       return h(EventLine, { prefix: paused ? t('Paused delegation to') : t('Delegated to'), bots: [target], onOpen: bot => bot.id && actions.openExchange(self?.id ?? sessionId, bot.id), whole: true })
