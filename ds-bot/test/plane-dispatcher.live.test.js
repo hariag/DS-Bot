@@ -529,3 +529,47 @@ test('only a fresh successful live project inventory wakes a remembered active p
   assert.ok(Number.isSafeInteger(notBefore) && notBefore <= Date.now() + 1_000)
   assert.equal(db.listWorks().length, 0, 'the observer requests a review rather than executing work')
 })
+
+test('managed dispatch resolves roles via Plane module membership and re-dispatches cards updated after terminal work', async t => {
+  const project = boundProject('one', 'ONE', 'MOCK_ONLY')
+  let cardUpdatedAt = '2026-01-01T00:00:00.000Z'
+  const { rt, db, log } = createDispatcher(t, {
+    planeSettings: { runtimeConfig: () => ({ projects: [project], planePollMs: 0 }) },
+    resolvePlaneDispatchTarget: (_project, candidate) => ({ bot: { id: 'builder', name: candidate.target }, sessionId: 'session-one' }),
+  })
+  globalThis.fetch = async request => {
+    const { pathname } = new URL(request)
+    if (pathname.endsWith('/states/')) return Response.json({ results: [{ id: 'todo', group: 'unstarted' }] })
+    if (pathname.endsWith('/work-items/')) return Response.json({ results: [
+      { id: 'mod-card', identifier: 'ONE-99', name: 'Module-assigned task', state: 'todo', priority: 'high', revision: 1, updated_at: cardUpdatedAt, description_html: '<p>无负责人段落</p>' },
+    ] })
+    if (pathname.endsWith('/modules/')) return Response.json({ results: [
+      { id: 'mod-be', name: 'BE｜平台后端' },
+    ] })
+    if (pathname.endsWith('/modules/mod-be/module-issues/')) return Response.json({ results: [{ id: 'mod-card' }] })
+    if (pathname.endsWith('/dependencies/')) return Response.json({ blocked_by: [] })
+    return new Response(null, { status: 404 })
+  }
+  installPlane(rt)
+  await rt.planeDispatcherTick()
+  assert.equal(log().ready.length, 1)
+  assert.equal(log().ready[0].outcome, 'queued')
+  const firstWorkId = log().ready[0].workId
+  assert.match(firstWorkId, /^plane-[0-9a-f]{24}-mod-card-r1$/)
+
+  // Unchanged updated_at stays deduplicated even after the work finishes.
+  db.settleWork({ workId: firstWorkId, outcome: 'done', force: true, summary: 'completed' })
+  await rt.planeDispatcherTick()
+  assert.equal(log().ready[0].outcome, 'deduplicated')
+  assert.equal(db.listWorks().length, 1)
+
+  // Advancing updated_at > 60s past finishedAt dispatches once under -u<sec>, then deduplicates again.
+  const settledAt = db.getWork(firstWorkId).finishedAt
+  cardUpdatedAt = new Date(settledAt + 120_000).toISOString()
+  await rt.planeDispatcherTick()
+  assert.equal(log().ready[0].outcome, 'queued')
+  assert.equal(db.listWorks().length, 2)
+  await rt.planeDispatcherTick()
+  assert.equal(log().ready[0].outcome, 'deduplicated')
+  assert.equal(db.listWorks().length, 2)
+})

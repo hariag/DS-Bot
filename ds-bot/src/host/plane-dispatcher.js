@@ -21,7 +21,7 @@ export const DEFAULTS = Object.freeze({
   maxDispatchPerMin: 3,
   busySkipTtlMs: 5 * 60_000,
   roles: {},
-  gates: { skipText: ['需用户', '授权', '决策', 'release'], blockedCards: [] },
+  gates: { skipText: ['需用户', '等用户授权', '待用户授权', '需用户授权', '等用户决策', '待用户决策', '需用户决策', '未获用户授权'], blockedCards: [] },
   followup: {
     enabled: true,
     idleMinutes: 10,
@@ -32,6 +32,23 @@ export const DEFAULTS = Object.freeze({
 
 const MODES = new Set(['shadow', 'dry-run', 'live'])
 const PRIORITY_WEIGHT = { urgent: 400, high: 300, medium: 200, low: 100, none: 0 }
+const DEFAULT_ROLE_CODES = Object.freeze({
+  BE: '后端开发',
+  FE: '前端开发',
+  DATA: '数据库管理员',
+  QA: '测试工程师',
+  SRE: '运维工程师',
+  INF: '运维工程师',
+  ARCH: '架构师',
+  SEC: '架构师',
+  DES: 'UX设计师',
+  PROD: '产品经理',
+  PO: '产品经理',
+  PMO: '项目经理',
+  推理负责人: '运维工程师',
+})
+const MODULE_POLL_MS = 5 * 60_000
+const REDISPATCH_GRACE_MS = 60_000
 const MAX_PLANE_PAGES = 10
 const MAX_DEPENDENCY_CHECKS = 12
 const DEPENDENCY_SCAN_MS = 18_000
@@ -155,9 +172,36 @@ export function roleFromLabels(item, labelNames = {}) {
   return ''
 }
 
-// Owner clause wins; a role label is used only when the description names no owner.
-export function resolveRole(item, labelNames = {}) {
-  return parseRole(descriptionOf(item)) || roleFromLabels(item, labelNames)
+// Fallback for cards without an explicit owner clause or role label: read the cached role resolved
+// from Plane module membership (`moduleRoles[item.id]`).
+export function roleFromModules(item, moduleRoles = {}) {
+  return typeof item?.id === 'string' && item.id !== '' ? (moduleRoles?.[item.id] ?? '') : ''
+}
+
+function roleFromModuleName(name) {
+  const trimmed = String(name ?? '').trim()
+  if (!trimmed) return ''
+  const labelRole = ROLE_LABEL.exec(trimmed)?.[1]?.trim()
+  if (labelRole) return labelRole
+  const code = trimmed.split(/[｜|]/u)[0].trim()
+  if (Object.hasOwn(DEFAULT_ROLE_CODES, code)) return DEFAULT_ROLE_CODES[code]
+  const upper = code.toUpperCase()
+  return Object.hasOwn(DEFAULT_ROLE_CODES, upper) ? DEFAULT_ROLE_CODES[upper] : ''
+}
+
+function mapRoleTarget(role, config) {
+  if (!role) return undefined
+  const roles = config?.roles ?? {}
+  if (Object.hasOwn(roles, role)) return roles[role]
+  if (Object.hasOwn(DEFAULT_ROLE_CODES, role)) return DEFAULT_ROLE_CODES[role]
+  const upper = role.toUpperCase()
+  if (Object.hasOwn(DEFAULT_ROLE_CODES, upper)) return DEFAULT_ROLE_CODES[upper]
+  return config?.legacy === false ? role : undefined
+}
+
+// Owner clause wins; a role label beats module fallback when the description names no owner.
+export function resolveRole(item, labelNames = {}, moduleRoles = {}) {
+  return parseRole(descriptionOf(item)) || roleFromLabels(item, labelNames) || roleFromModules(item, moduleRoles)
 }
 
 function dependencyClause(html) {
@@ -204,7 +248,7 @@ export function score(item, today = new Date()) {
 
 // ready = unstarted cards whose role maps and dependencies are satisfied (no due-date gate).
 // active = In Progress / In Review cards, used only for owner-idle follow-ups, never re-dispatched.
-export function computeReady(items, states, config, today = new Date(), labelNames = {}) {
+export function computeReady(items, states, config, today = new Date(), labelNames = {}, moduleRoles = {}) {
   const parentIds = new Set(items.map(i => referenceId(i.parent)).filter(Boolean))
   const bySeq = new Map()
   for (const item of items) {
@@ -219,8 +263,10 @@ export function computeReady(items, states, config, today = new Date(), labelNam
     const state = states[referenceId(item.state)]
     const description = descriptionOf(item)
     const ownerRole = parseRole(description)
-    const role = ownerRole || roleFromLabels(item, labelNames)
-    const roleSource = ownerRole !== '' ? 'owner' : (role !== '' ? 'label' : undefined)
+    const labelRole = ownerRole !== '' ? '' : roleFromLabels(item, labelNames)
+    const moduleRole = ownerRole !== '' || labelRole !== '' ? '' : roleFromModules(item, moduleRoles)
+    const role = ownerRole || labelRole || moduleRole
+    const roleSource = ownerRole !== '' ? 'owner' : labelRole !== '' ? 'label' : moduleRole !== '' ? 'module' : undefined
     const group = stateGroup(states, item)
     const projectIdentifier = config.projectIdentifier ?? 'PLANE'
     const id = item.identifier ?? (item.sequence_id != null ? `${projectIdentifier}-${item.sequence_id}` : String(item.id).slice(0, 8))
@@ -235,7 +281,7 @@ export function computeReady(items, states, config, today = new Date(), labelNam
       continue
     }
     if (!role) { skipped.push({ id, reason: 'no-role' }); continue }
-    const target = Object.hasOwn(config.roles ?? {}, role) ? config.roles[role] : (config.legacy === false ? role : undefined)
+    const target = mapRoleTarget(role, config)
     if (!target) { skipped.push({ id, reason: 'role-unmapped:' + role }); continue }
     const gate = gateReason(item, config, id)
     if (gate) { skipped.push({ id, reason: gate }); continue }
@@ -326,6 +372,28 @@ function admittedPlaneRequest(db, project, card, bot, identity) {
   const [opening] = db.listInbox(identity.workId, { limit: 1 })
   if (opening?.kind !== 'request' || opening.dedupKey !== identity.dedupKey) return undefined
   return { workId: identity.workId, inboxSeq: opening.seq, ...workProgress(work, opening.seq) }
+}
+
+function resolveDispatchIdentity(db, project, card, bot, base) {
+  const work = db?.getWork(base.workId)
+  if (!matchesPlaneDispatch(work, bot, project, card.item, base)) return { identity: base, admitted: undefined }
+  const admitted = admittedPlaneRequest(db, project, card, bot, base)
+  if (!admitted) return { identity: base, admitted: undefined }
+  if (['done', 'failed', 'stopped'].includes(admitted.workStatus)) {
+    const cardUpdatedAt = Date.parse(card.item?.updated_at ?? '')
+    const endedAt = Math.max(work?.finishedAt ?? 0, work?.updatedAt ?? 0)
+    if (Number.isFinite(cardUpdatedAt) && endedAt > 0 && cardUpdatedAt > endedAt + REDISPATCH_GRACE_MS) {
+      const stamp = Math.floor(cardUpdatedAt / 1000)
+      const revised = {
+        workId: `${base.workId}-u${stamp}`,
+        revision: base.revision,
+        apiIdempotencyKey: `${base.apiIdempotencyKey}:u${stamp}`,
+        dedupKey: `${base.apiIdempotencyKey}:u${stamp}:request`,
+      }
+      return { identity: revised, admitted: admittedPlaneRequest(db, project, card, bot, revised) }
+    }
+  }
+  return { identity: base, admitted }
 }
 
 function admitPlaneWork(db, { card, bot, project, identity, sessionId, executionKind, workspaceDir }) {
@@ -625,6 +693,8 @@ export function install(rt) {
     const tokenHash = credentialHash(token)
     if (state.tokenHash !== tokenHash) {
       state.lastPollAt = 0
+      state.lastModulePollAt = 0
+      state.moduleRoles = undefined
       state.relationRetryAt = undefined
       state.relationsClient = undefined
     }
@@ -649,8 +719,7 @@ export function install(rt) {
     return { state, source }
   }
 
-  function startDependencyScan(project, state) {
-    if (project.legacy) return undefined
+  function relationsClientOf(project, state) {
     if (state.relationsClient?.tokenName !== project.tokenName) {
       const client = createPlaneBoardClient({ ...project, getToken: () => {
         const token = rt.secretValue?.(project.tokenName)
@@ -658,6 +727,37 @@ export function install(rt) {
       } })
       state.relationsClient = { tokenName: project.tokenName, client }
     }
+    return state.relationsClient.client
+  }
+
+  async function refreshModuleRoles(project, state) {
+    try {
+      const client = relationsClientOf(project, state)
+      const signal = AbortSignal.timeout(8_000)
+      const modules = await client.listModules({}, { signal })
+      const next = {}
+      for (const mod of modules) {
+        if (signal.aborted || state.relationRetryAt > Date.now()) return
+        const role = roleFromModuleName(mod?.name)
+        if (!role || !mod?.id) continue
+        const items = await client.listModuleWorkItems(mod.id, { signal })
+        for (const row of items) {
+          const id = referenceId(row?.issue_id ?? row?.issue ?? row?.work_item_id ?? row?.work_item ?? row?.id)
+          if (id && !Object.hasOwn(next, id)) next[id] = role
+        }
+      }
+      state.moduleRoles = next
+      state.lastModulePollAt = Date.now()
+    } catch (error) {
+      if (error?.code === 'rate-limited') {
+        state.relationRetryAt = Date.now() + Math.max(1_000, (error.retryAfter ?? config.planePollMs / 1000) * 1000)
+      }
+    }
+  }
+
+  function startDependencyScan(project, state) {
+    if (project.legacy) return undefined
+    const client = relationsClientOf(project, state)
     const itemById = new Map(state.cache.items.map(item => [item.id, item]))
     const scanDeadline = Date.now() + DEPENDENCY_SCAN_MS
     const signal = AbortSignal.timeout(DEPENDENCY_SCAN_MS)
@@ -677,7 +777,7 @@ export function install(rt) {
         checks++
         const result = await checkPlaneReadiness(card.item.id, {
           projectId: project.projectId, itemById, stateGroupOf: item => stateGroup(state.cache.states, item),
-          readBlockedBy: state.relationsClient.client.listWorkItemBlockers, signal,
+          readBlockedBy: client.listWorkItemBlockers, signal,
         })
         if ((result.reason === 'cancelled' && signal.aborted) || result.reason === 'request-failed') deferred ??= card.item.id
         if (result.reason === 'rate-limited') {
@@ -744,7 +844,17 @@ export function install(rt) {
       })
     }
     try {
-      const { ready, skipped, active, excluded, terminal } = computeReady(cache.items, cache.states, project, todayUtc(), cache.labels)
+      const needsModules = !project.legacy && state.tokenHash !== null
+        && cache.items.some(item => {
+          const group = stateGroup(cache.states, item)
+          if (!['backlog', 'unstarted', 'started', 'in_review'].includes(group)) return false
+          const desc = descriptionOf(item)
+          return parseRole(desc) === '' && roleFromLabels(item, cache.labels) === ''
+        })
+      if (needsModules && !(state.relationRetryAt > Date.now()) && Date.now() - (state.lastModulePollAt ?? 0) >= MODULE_POLL_MS) {
+        await refreshModuleRoles(project, state)
+      }
+      const { ready, skipped, active, excluded, terminal } = computeReady(cache.items, cache.states, project, todayUtc(), cache.labels, state.moduleRoles ?? {})
       projectStatus.open = cache.items.length - terminal
       projectStatus.ready = ready.length
       projectStatus.skipped = skipped.slice(0, 20)
@@ -759,7 +869,7 @@ export function install(rt) {
           if (a.gate) { check.outcome = 'blocked'; check.reason = a.gate; continue }
           if (ignore.includes(a.id)) { check.outcome = 'ignored'; continue }
           if (!a.role) { check.outcome = 'no-role'; continue }
-          const target = Object.hasOwn(project.roles, a.role) ? project.roles[a.role] : (project.legacy ? undefined : a.role)
+          const target = mapRoleTarget(a.role, project)
           if (!target) { check.outcome = 'role-unmapped'; continue }
           check.target = target
           const { bot, reason } = resolveTarget(project, { ...a, target })
@@ -869,32 +979,34 @@ export function install(rt) {
         if (!bot?.id) { attempt.outcome = 'missing-bot'; continue }
         attempt.botId = bot.id
         const validCardId = typeof card.item.id === 'string' && card.item.id !== ''
-        const identity = validCardId ? dispatchIdentity(project, card.item) : undefined
+        let identity = validCardId ? dispatchIdentity(project, card.item) : undefined
+        let preAdmitted
+        let preReadUnavailable = false
+        if (identity) {
+          try {
+            const db = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
+            const resolved = resolveDispatchIdentity(db, project, card, bot, identity)
+            identity = resolved.identity
+            preAdmitted = resolved.admitted
+          } catch { preReadUnavailable = true }
+        }
         const busy = rt.workView?.()?.[bot.id]
         if (busy !== undefined) {
           attempt.outcome = 'busy-bot'
           attempt.busy = busyDetails(busy)
-          if (identity) {
-            try {
-              const db = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
-              const admitted = admittedPlaneRequest(db, project, card, bot, identity)
-              if (admitted) Object.assign(attempt, { outcome: 'already-admitted', ...admitted })
-            } catch { attempt.readback = 'unavailable' }
-          }
+          if (preReadUnavailable) attempt.readback = 'unavailable'
+          else if (preAdmitted) Object.assign(attempt, { outcome: 'already-admitted', ...preAdmitted })
           continue
         }
         if (!sessionId) { attempt.outcome = 'missing-session'; continue }
         if (!identity) { attempt.outcome = 'invalid-card-id'; continue }
         const { workId } = identity
         if (scan !== undefined) {
-          try {
-            const existing = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
-            const admitted = admittedPlaneRequest(existing, project, card, bot, identity)
-            if (admitted) {
-              Object.assign(attempt, { outcome: 'deduplicated', ...admitted })
-              continue
-            }
-          } catch { attempt.readback = 'unavailable' }
+          if (preReadUnavailable) attempt.readback = 'unavailable'
+          else if (preAdmitted) {
+            Object.assign(attempt, { outcome: 'deduplicated', ...preAdmitted })
+            continue
+          }
           if (!await checkDependency(card, attempt)) continue
           if (!mayDispatch(project, state.tokenHash)) { attempt.outcome = 'binding-changed'; continue }
           const target = resolveTarget(project, card)

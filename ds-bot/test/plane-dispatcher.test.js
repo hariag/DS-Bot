@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { parseRole, roleFromLabels, resolveRole, gateReason, computeReady, score, loadConfig, dependencyRefs, DEFAULTS } from '../src/host/plane-dispatcher.js'
+import { parseRole, roleFromLabels, roleFromModules, resolveRole, gateReason, computeReady, score, loadConfig, dependencyRefs, DEFAULTS } from '../src/host/plane-dispatcher.js'
 
 const states = {
   todo: { id: 'todo', group: 'unstarted', name: 'Todo' },
@@ -136,5 +136,45 @@ test('computeReady falls back to role labels for ready and active cards', () => 
   ])
   assert.deepEqual(active.map(a => [a.id, a.role, a.roleSource]), [
     ['VOINSIGHT-3', '运维工程师', 'label'],
+  ])
+})
+
+test('DEFAULTS.gates.skipText ignores RBAC/release prose while still blocking explicit user gates', () => {
+  const defaultConfig = { ...DEFAULTS, projectIdentifier: 'TOKENFACT', legacy: false }
+  assert.equal(gateReason(item({ description_html: '<p>授权和拒绝各留样例；未授权账户应拒绝访问。</p>' }), defaultConfig), '')
+  assert.equal(gateReason(item({ description_html: '<p>验收：有权限的发布决策人签收并附 release notes。</p>' }), defaultConfig), '')
+  assert.equal(gateReason(item({ description_html: '<p>需用户确认后再启动真实集群探测。</p>' }), defaultConfig), 'blocked:text:需用户')
+  assert.equal(gateReason(item({ description_html: '<p>当前卡待用户授权后才可操作。</p>' }), defaultConfig), 'blocked:text:待用户授权')
+  assert.equal(gateReason(item({ description_html: '<p>此项等用户决策后推进。</p>' }), defaultConfig), 'blocked:text:等用户决策')
+})
+
+test('parseRole supports 主责 clauses while ignoring headings like 主责与复核 and 主责模块', () => {
+  assert.equal(parseRole('<p>主责与复核</p><p>主责 DES；复核 FE</p>'), 'DES')
+  assert.equal(parseRole('<p>主责模块：认证</p><p>主责 SEC；复核 架构师</p>'), 'SEC')
+  assert.equal(parseRole('<p>主责为QA</p>'), 'QA')
+  assert.equal(parseRole('<p>主责与复核</p><p>无明确角色段落</p>'), '')
+})
+
+test('computeReady falls back to moduleRoles and maps stream codes to Bot targets', () => {
+  const labelNames = { l1: '角色：后端开发' }
+  const moduleRoles = { m1: '运维工程师', m2: 'UX设计师', i1: '架构师' }
+  const items = [
+    item({ id: 'i1', identifier: 'TOKENFACT-1', sequence_id: 1, description_html: '<p>主责 DES；复核 FE</p>' }),
+    item({ id: 'l1', identifier: 'TOKENFACT-2', sequence_id: 2, description_html: '<p>无段落</p>', labels: ['l1'] }),
+    item({ id: 'm1', identifier: 'TOKENFACT-3', sequence_id: 3, description_html: '<p>仅模块归属 SRE｜SRE</p>' }),
+    item({ id: 'm2', identifier: 'TOKENFACT-4', sequence_id: 4, state: 'doing', description_html: '<p>无段落</p>' }),
+  ]
+  const managedConfig = { ...DEFAULTS, projectIdentifier: 'TOKENFACT', legacy: false }
+  const { ready, skipped, active } = computeReady(items, states, managedConfig, new Date('2026-12-03T00:00:00Z'), labelNames, moduleRoles)
+  assert.deepEqual(skipped, [])
+  assert.equal(roleFromModules({ id: 'm1' }, moduleRoles), '运维工程师')
+  assert.equal(resolveRole({ id: 'm1', description_html: '<p>无</p>' }, labelNames, moduleRoles), '运维工程师')
+  assert.deepEqual(ready.map(r => [r.id, r.role, r.roleSource, r.target]), [
+    ['TOKENFACT-1', 'DES', 'owner', 'UX设计师'],
+    ['TOKENFACT-2', '后端开发', 'label', '后端开发'],
+    ['TOKENFACT-3', '运维工程师', 'module', '运维工程师'],
+  ])
+  assert.deepEqual(active.map(a => [a.id, a.role, a.roleSource]), [
+    ['TOKENFACT-4', 'UX设计师', 'module'],
   ])
 })

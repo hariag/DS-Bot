@@ -10,7 +10,9 @@ const projectOf = value => referenceId(value?.projectId ?? value?.project_id ?? 
 
 export function planeOwnerRoles(description) {
   const plain = String(description ?? '').replace(/<[^>]+>/g, ' ')
-  const field = /负责人\s*[：:]\s*([^，,；;。<\n]+)/u.exec(plain)?.[1] ?? ''
+  const field = /负责人\s*[：:]\s*([^，,；;。<\n]+)/u.exec(plain)?.[1]
+    ?? /主责(?:为|\s*[：:]|\s+)(?!\s*(?:与复核|与归档|模块))([^，,；;。<\n]+)/u.exec(plain)?.[1]
+    ?? ''
   return field.trim().split(/依赖|\s{2,}/u)[0].split(/[/／、]/u)
     .map(role => role.split(/[（(]/u)[0].trim()).filter(Boolean)
 }
