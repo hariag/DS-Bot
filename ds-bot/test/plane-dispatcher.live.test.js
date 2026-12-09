@@ -531,6 +531,8 @@ test('only a fresh successful live project inventory wakes a remembered active p
 })
 
 test('managed dispatch resolves roles via Plane module membership and re-dispatches cards updated after terminal work', async t => {
+  const baseMs = Date.parse('2026-01-01T01:00:00.000Z')
+  t.mock.timers.enable({ apis: ['Date'], now: baseMs })
   const project = boundProject('one', 'ONE', 'MOCK_ONLY')
   let cardUpdatedAt = '2026-01-01T00:00:00.000Z'
   const { rt, db, log } = createDispatcher(t, {
@@ -552,8 +554,13 @@ test('managed dispatch resolves roles via Plane module membership and re-dispatc
   }
   installPlane(rt)
   await rt.planeDispatcherTick()
+  assert.deepEqual(log().ready, [], 'the first tick never waits for the module refresh')
+  assert.equal(log().roleViolations[0].reason, 'no-role')
+  await new Promise(resolve => setTimeout(resolve, 200))
+  await rt.planeDispatcherTick()
   assert.equal(log().ready.length, 1)
   assert.equal(log().ready[0].outcome, 'queued')
+  assert.equal(log().roleViolations.length, 0)
   const firstWorkId = log().ready[0].workId
   assert.match(firstWorkId, /^plane-[0-9a-f]{24}-mod-card-r1$/)
 
@@ -565,11 +572,72 @@ test('managed dispatch resolves roles via Plane module membership and re-dispatc
 
   // Advancing updated_at > 60s past finishedAt dispatches once under -u<sec>, then deduplicates again.
   const settledAt = db.getWork(firstWorkId).finishedAt
+  t.mock.timers.tick(130_000)
   cardUpdatedAt = new Date(settledAt + 120_000).toISOString()
   await rt.planeDispatcherTick()
   assert.equal(log().ready[0].outcome, 'queued')
+  const secondWorkId = log().ready[0].workId
   assert.equal(db.listWorks().length, 2)
   await rt.planeDispatcherTick()
   assert.equal(log().ready[0].outcome, 'deduplicated')
   assert.equal(db.listWorks().length, 2)
+
+  // Updating the card while -u<sec> is still running stays deduplicated, and finishing later never re-triggers from that in-flight comment.
+  t.mock.timers.tick(60_000)
+  cardUpdatedAt = new Date(settledAt + 180_000).toISOString()
+  await rt.planeDispatcherTick()
+  assert.equal(log().ready[0].outcome, 'deduplicated')
+  assert.equal(db.listWorks().length, 2)
+
+  t.mock.timers.tick(110_000)
+  db.settleWork({ workId: secondWorkId, outcome: 'done', force: true, summary: 'completed u1' })
+  await rt.planeDispatcherTick()
+  assert.equal(log().ready[0].outcome, 'deduplicated')
+  assert.equal(db.listWorks().length, 2)
+
+  // Advancing cardUpdatedAt > 60s past secondWork.finishedAt dispatches a 3rd work cleanly.
+  const secondSettledAt = db.getWork(secondWorkId).finishedAt
+  t.mock.timers.tick(130_000)
+  cardUpdatedAt = new Date(secondSettledAt + 120_000).toISOString()
+  await rt.planeDispatcherTick()
+  assert.equal(log().ready[0].outcome, 'queued')
+  assert.equal(db.listWorks().length, 3)
+  await rt.planeDispatcherTick()
+  assert.equal(log().ready[0].outcome, 'deduplicated')
+  assert.equal(db.listWorks().length, 3)
+})
+
+test('a failed module refresh keeps the last roles, backs off, and a role gap is announced once per cooldown', async t => {
+  const project = { ...boundProject('one', 'ONE', 'MOCK_ONLY'), followup: { enabled: true, cooldownMinutes: 120, idleMinutes: 10, roomName: 'Room', sender: 'PM' } }
+  const posts = []
+  const { rt } = createDispatcher(t, {
+    planeSettings: { runtimeConfig: () => ({ projects: [project], planePollMs: 0 }) },
+    resolvePlaneDispatchTarget: () => ({ bot: { id: 'builder' }, sessionId: 'session-one' }),
+  })
+  rt.state.rooms = { r1: { id: 'r1', name: 'Room', members: ['pm', 'builder'], admin: 'pm' } }
+  rt.findBot = name => (name === 'PM' ? { id: 'pm', name: 'PM' } : undefined)
+  rt.postToRoom = async (room, sender, text, extra) => { posts.push({ room: room.id, sender: sender.id, text, extra }); return { seq: posts.length } }
+  let moduleCalls = 0
+  globalThis.fetch = async request => {
+    const { pathname } = new URL(request)
+    if (pathname.endsWith('/states/')) return Response.json({ results: [{ id: 'todo', group: 'unstarted' }] })
+    if (pathname.endsWith('/work-items/')) return Response.json({ results: [
+      { id: 'parent', identifier: 'ONE-1', name: 'Parent', state: 'todo', description_html: '<p>无角色</p>' },
+      { id: 'child', identifier: 'ONE-2', name: 'Child', parent: 'parent', state: 'todo', description_html: '<p>负责人：Developer</p>' },
+    ] })
+    if (pathname.endsWith('/modules/')) { moduleCalls++; return new Response(null, { status: 503 }) }
+    if (pathname.endsWith('/dependencies/')) return Response.json({ blocked_by: [] })
+    return new Response(null, { status: 404 })
+  }
+  installPlane(rt)
+  await rt.planeDispatcherTick()
+  await new Promise(resolve => setTimeout(resolve, 100))
+  await rt.planeDispatcherTick()
+  await rt.planeDispatcherTick()
+  assert.equal(moduleCalls, 1, 'a failed refresh backs off instead of retrying on every tick')
+  assert.equal(posts.length, 1, 'the role gap is announced once per cooldown')
+  assert.equal(posts[0].extra.quiet, true)
+  assert.match(posts[0].text, /ONE-1/)
+  assert.doesNotMatch(posts[0].text, /ONE-2/)
+  assert.equal(rt.planeDispatcherStatus().projects[0].roleViolations, 1)
 })

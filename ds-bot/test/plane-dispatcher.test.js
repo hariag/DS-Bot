@@ -178,3 +178,20 @@ test('computeReady falls back to moduleRoles and maps stream codes to Bot target
     ['TOKENFACT-4', 'UX设计师', 'module'],
   ])
 })
+
+test('computeReady reports every open work item without a mapped role, parents included, and keeps parents out of dispatch', () => {
+  const managedConfig = { ...DEFAULTS, projectIdentifier: 'TOKENFACT', legacy: false, roles: { 前端开发: '前端开发' } }
+  const items = [
+    item({ id: 'p1', identifier: 'TOKENFACT-1', sequence_id: 1, description_html: '<p>无角色</p>' }),
+    item({ id: 'p2', identifier: 'TOKENFACT-2', sequence_id: 2, description_html: '<p>负责人：前端开发</p>' }),
+    item({ id: 'c1', identifier: 'TOKENFACT-3', sequence_id: 3, parent: 'p1', description_html: '<p>负责人：前端开发</p>' }),
+    item({ id: 'c2', identifier: 'TOKENFACT-4', sequence_id: 4, parent: 'p2', description_html: '<p>负责人：神秘角色</p>' }),
+    item({ id: 'c3', identifier: 'TOKENFACT-5', sequence_id: 5, state: 'done', description_html: '<p>无角色</p>' }),
+  ]
+  const { ready, excluded, roleViolations } = computeReady(items, states, { ...managedConfig, roles: { 前端开发: '前端开发', 神秘角色: '' } }, new Date('2026-12-03T00:00:00Z'), {}, { p1: '' })
+  assert.deepEqual(ready.map(r => r.id), ['TOKENFACT-3'])
+  assert.deepEqual(excluded.map(e => [e.id, e.reason]), [['TOKENFACT-1', 'parent-card'], ['TOKENFACT-2', 'parent-card']])
+  assert.deepEqual(roleViolations.map(v => [v.id, v.parent, v.reason]), [['TOKENFACT-1', true, 'no-role'], ['TOKENFACT-4', false, 'role-unmapped:神秘角色']])
+  const withModule = computeReady(items, states, { ...managedConfig, roles: { 前端开发: '前端开发', 神秘角色: '' } }, new Date('2026-12-03T00:00:00Z'), {}, { p1: '后端开发' })
+  assert.deepEqual(withModule.roleViolations.map(v => v.id), ['TOKENFACT-4'])
+})
