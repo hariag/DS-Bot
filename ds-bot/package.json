@@ -1,6 +1,6 @@
 {
   "name": "ds-bot",
-  "version": "0.4.7+aios.20261209.29",
+  "version": "0.4.8+aios.20261209.1",
   "description": "DS Bot: a team of long-lived Bots for DeepSeek Harness, with Main Bots, Bot-to-Bot messages and group chats",
   "keywords": [
     "dsh-plugin",
@@ -71,7 +71,7 @@
   "peerDependencies": {
     "@deepseek-ai/cordis": "*",
     "@deepseek-ai/dsh-fs-patch": "*",
-    "@deepseek-ai/dsh-llm": "*",
+    "@deepseek-ai/dsh-llm": ">=0.2.3-alpha.4",
     "@deepseek-ai/dsh-ptc-runtime": "*",
     "@deepseek-ai/dsh-sandbox": "*",
     "@deepseek-ai/dsh-sandbox-policy": "*",
@@ -79,8 +79,10 @@
     "@deepseek-ai/dsh-session": "*",
     "@deepseek-ai/dsh-session-data": "^0.2.3-alpha.4",
     "@deepseek-ai/dsh-session-store": "^0.2.3-alpha.4",
-    "@deepseek-ai/dsh-tools": "*",
-    "@deepseek-ai/dsh-typert-protocol": "*",
+    "@deepseek-ai/dsh-tools": ">=0.2.3-alpha.4",
+    "@deepseek-ai/dsh-tool-executor-native": "*",
+    "@deepseek-ai/dsh-tool-executor-ptc": "*",
+    "@deepseek-ai/dsh-typert-protocol": ">=0.2.3-alpha.4",
     "@deepseek-ai/dsh-web": "*",
     "@deepseek-ai/schemastery": "*"
   },
@@ -89,6 +91,12 @@
       "optional": true
     },
     "@deepseek-ai/dsh-ptc-runtime": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-tool-executor-native": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-tool-executor-ptc": {
       "optional": true
     },
     "@deepseek-ai/schemastery": {
@@ -129,9 +137,9 @@
     "ds-bot-mcp": "./bin/ds-bot-mcp.mjs"
   },
   "dsBot": {
-    "build": "aios-20261205.1",
+    "build": "aios-20261209.1",
     "fork": "hariag/DS-Bot",
-    "upstreamCommit": "75ad7f7bd45573c1ed2c9b58dcd41f790c9eb104",
+    "upstreamCommit": "910097d5dd79a6fc3e0f7b8cdc599bf54115d2b3",
     "changes": [
       "upstream-v0.4.3",
       "upstream-v0.4.3-board-adaptation",
@@ -184,7 +192,8 @@
       "upstream-v0.4.5",
       "turn-rail-and-board-e2e",
       "upstream-v0.4.6",
-      "upstream-v0.4.7"
+      "upstream-v0.4.7",
+      "upstream-v0.4.8"
     ],
     "forkCommit": "cf181a7c46326142edb503800c4a310d9620d746"
   }

@@ -119,7 +119,7 @@ const oneOf = (value, allowed, field) => {
 const rankOf = priority => PRIORITY_RANK[oneOf(priority, PRIORITIES, 'priority')]
 
 // Canonicalizes a workspace path so equivalent paths (relative segments, trailing slashes,
-// symlinks like `/var` vs `/private/var` on macOS) serialize on the same write lock key.
+// symlinks like `/var` vs `/private/var` on macOS) store and compare identically.
 export function canonicalizeWorkspaceDir(dir) {
   if (typeof dir !== 'string') return null
   const trimmed = dir.trim()
@@ -912,6 +912,20 @@ export function openCoordinationDb({
   const hasInboxArchived = db.prepare('PRAGMA table_info(inbox)').all().some(col => col.name === 'archived')
   let closed = false
   let txDepth = 0
+  const MAX_PREPARED_CACHE = 128
+  const preparedCache = new Map()
+  const prepareCached = (sql) => {
+    let cached = preparedCache.get(sql)
+    if (cached === undefined) {
+      cached = db.prepare(sql)
+      if (preparedCache.size >= MAX_PREPARED_CACHE) {
+        const oldest = preparedCache.keys().next().value
+        if (oldest !== undefined) preparedCache.delete(oldest)
+      }
+      preparedCache.set(sql, cached)
+    }
+    return cached
+  }
 
   const ensureOpen = () => {
     if (closed) throw new CoordinationError('coordination/closed', 'Coordination database is closed')
@@ -1783,6 +1797,18 @@ export function openCoordinationDb({
       if (TERMINAL_WORK_STATUSES.has(work.status)) {
         throw new CoordinationError('coordination/work_terminal', `Cannot add wait to terminal work ${workId}`)
       }
+      if (waitId !== undefined) {
+        const existingById = stmt.getWait.get(waitId)
+        if (existingById) {
+          if (existingById.work_id === workId && existingById.kind === kind && existingById.target_id === targetId) {
+            return { wait: mapWait(existingById), created: false }
+          }
+          throw new CoordinationError(
+            'coordination/conflict',
+            `Wait ${waitId} already exists for ${existingById.work_id} (${existingById.kind}:${existingById.target_id})`,
+          )
+        }
+      }
       const existing = stmt.getOpenWaitByTarget.get(workId, kind, targetId)
       if (existing) return { wait: mapWait(existing), created: false }
 
@@ -2157,6 +2183,7 @@ export function openCoordinationDb({
     owner,
     excludeWorkIds,
     excludeSessionIds,
+    candidateFilter,
   } = {}) {
     const excluded = excludeWorkIds instanceof Set
       ? excludeWorkIds
@@ -2179,6 +2206,7 @@ export function openCoordinationDb({
           continue
         }
         if (excludedSessions && work.kind !== 'foreground' && work.session_id && excludedSessions.has(work.session_id)) continue
+        if (typeof candidateFilter === 'function' && candidateFilter(mapWork(work)) !== true) continue
 
         const ts = now()
         const claimToken = `clm_${idGenerator()}`
@@ -3498,19 +3526,23 @@ export function openCoordinationDb({
     })
   }
 
-  function stopWork(workId, { reason = 'Stopped', by, cascadeChildren = false, summary, resultMeta, notifyParents = true, suppressParentBotId } = {}) {
+  function stopWork(workId, { reason = 'Stopped', by, cascadeChildren = false, summary, resultMeta, notifyParents = true, suppressParentBotId, captureExecution = false } = {}) {
     nonEmptyString(workId, 'workId')
     return transaction(() => {
       const work = stmt.getWork.get(workId)
       if (!work) throw new CoordinationError('coordination/not_found', `Work ${workId} not found`)
       const stoppedChildren = []
+      const executionSnapshots = []
       if (cascadeChildren) {
         const outgoing = stmt.openCallsForParent.all(workId)
         for (const call of outgoing) {
           const child = stmt.getWork.get(call.child_work_id)
           if (child && !TERMINAL_WORK_STATUSES.has(child.status)) {
-            const childRes = stopWork(child.work_id, { reason, by, cascadeChildren: true, notifyParents: false })
+            const childRes = stopWork(child.work_id, { reason, by, cascadeChildren: true, notifyParents: false, captureExecution })
             if (childRes.settled) stoppedChildren.push(child.work_id, ...childRes.stoppedChildren)
+            if (captureExecution) {
+              executionSnapshots.push(...childRes.executionSnapshots)
+            }
           }
         }
       }
@@ -3524,7 +3556,8 @@ export function openCoordinationDb({
         ...(suppressParentBotId !== undefined ? { suppressParentBotId } : {}),
         error: { code: 'work/stopped', message: reason, ...(by ? { by } : {}) },
       })
-      return { ...res, stoppedChildren }
+      if (captureExecution && res.settled) executionSnapshots.unshift(mapWork(work))
+      return { ...res, stoppedChildren, ...(captureExecution ? { executionSnapshots } : {}) }
     })
   }
 
@@ -4174,15 +4207,20 @@ export function openCoordinationDb({
           taskToWorkId.set(task.id, tWorkId)
           if (tRes.created && mappedStatus === 'queued') imported.ready += 1
           if (task.status === 'waiting_approval' && !TERMINAL_WORK_STATUSES.has(tRes.work.status)) {
-            const wRes = addWait({
-              waitId: `wt_legacy_appr_task_${task.id}`,
-              workId: tWorkId,
-              kind: 'approval',
-              targetId: `legacy_task_approval:${task.id}`,
-              meta: { migratedFrom: 'bot.tasks' },
-            })
-            if (wRes.created) imported.waits += 1
-            else skipped.waits += 1
+            const legacyApprWaitId = `wt_legacy_appr_task_${task.id}`
+            if (stmt.getWait.get(legacyApprWaitId)) {
+              skipped.waits += 1
+            } else {
+              const wRes = addWait({
+                waitId: legacyApprWaitId,
+                workId: tWorkId,
+                kind: 'approval',
+                targetId: `legacy_task_approval:${task.id}`,
+                meta: { migratedFrom: 'bot.tasks' },
+              })
+              if (wRes.created) imported.waits += 1
+              else skipped.waits += 1
+            }
           }
         }
       }
@@ -4304,7 +4342,8 @@ export function openCoordinationDb({
         }
 
         const callId = `call:${id}`
-        if (stmt.getCall.get(callId)) {
+        const legacyCallWaitId = `wt_legacy_call_${id}`
+        if (stmt.getCall.get(callId) || stmt.getWait.get(legacyCallWaitId)) {
           skipped.calls += 1
         } else {
           const check = detectWaitCycle(parentWorkId, childWorkId, { kinds: ['call'] })
@@ -4319,7 +4358,7 @@ export function openCoordinationDb({
               returnAddress: parent.logical_address,
               visibleScope,
               roomId: lw.room ?? lw.fromRoom,
-              waitId: `wt_legacy_call_${id}`,
+              waitId: legacyCallWaitId,
               meta: { migratedFrom: 'state.works' },
             })
             if (callRes.created) {
@@ -4331,16 +4370,21 @@ export function openCoordinationDb({
           }
         }
         if (lw.state === 'need_input') {
-          const askWait = addWait({
-            waitId: `wt_legacy_ask_${id}`,
-            workId: childWorkId,
-            kind: 'ask',
-            targetId: `legacy_ask:${id}`,
-            targetWorkId: parentWorkId,
-            meta: { question: lw.question ?? null, migratedFrom: 'state.works' },
-          })
-          if (askWait.created) imported.waits += 1
-          else skipped.waits += 1
+          const legacyAskWaitId = `wt_legacy_ask_${id}`
+          if (stmt.getWait.get(legacyAskWaitId)) {
+            skipped.waits += 1
+          } else {
+            const askWait = addWait({
+              waitId: legacyAskWaitId,
+              workId: childWorkId,
+              kind: 'ask',
+              targetId: `legacy_ask:${id}`,
+              targetWorkId: parentWorkId,
+              meta: { question: lw.question ?? null, migratedFrom: 'state.works' },
+            })
+            if (askWait.created) imported.waits += 1
+            else skipped.waits += 1
+          }
         }
       }
 
@@ -4433,7 +4477,8 @@ export function openCoordinationDb({
           trackWork(mRes)
           if (mRes.created) imported.ready += 1
           const cId = `call_batch:${key}:${memberBotId}`
-          if (stmt.getCall.get(cId) || TERMINAL_WORK_STATUSES.has(bRes.work.status) || TERMINAL_WORK_STATUSES.has(mRes.work.status)) {
+          const batchWaitId = `wt_batch_${key}_${memberBotId}`
+          if (stmt.getCall.get(cId) || stmt.getWait.get(batchWaitId) || TERMINAL_WORK_STATUSES.has(bRes.work.status) || TERMINAL_WORK_STATUSES.has(mRes.work.status)) {
             skipped.calls += 1
           } else {
             const cRes = createCall({
@@ -4444,7 +4489,7 @@ export function openCoordinationDb({
               calleeBotId: memberBotId,
               visibleScope: bots[memberBotId]?.privacy === true ? 'private' : 'room',
               roomId,
-              waitId: `wt_batch_${key}_${memberBotId}`,
+              waitId: batchWaitId,
               meta: { migratedFrom: 'state.roomBatches' },
             })
             if (cRes.created) {
@@ -4466,8 +4511,40 @@ export function openCoordinationDb({
           skipped.waits += 1
           continue
         }
+        const questionId = typeof q?.id === 'string' && q.id !== '' ? q.id : undefined
+        if (questionId !== undefined) {
+          // Modern ask_user cards carry a UUID `id` and already manage `question:${id}` waits in
+          // coord-db; skip if this card already has any wait (open or closed) and otherwise key by
+          // `questionId` so a later question on the same session never collides on `wt_legacy_q_${sid}`.
+          const existingCardWaits = findUserQuestionWaitsByCard({
+            cardKind: 'question',
+            cardId: questionId,
+            includeClosed: true,
+            exactCardOnly: true,
+          })
+          const legacyQuestionWaitId = `wt_legacy_q_${questionId}`
+          if (existingCardWaits.length > 0 || stmt.getWait.get(legacyQuestionWaitId)) {
+            skipped.waits += 1
+            continue
+          }
+          const wRes = addWait({
+            waitId: legacyQuestionWaitId,
+            workId: wId,
+            kind: 'user_question',
+            targetId: `question:${questionId}`,
+            meta: { migratedFrom: 'state.questions', questionId, question: q ?? null },
+          })
+          if (wRes.created) imported.waits += 1
+          else skipped.waits += 1
+          continue
+        }
+        const legacyQuestionWaitId = `wt_legacy_q_${sid}`
+        if (stmt.getWait.get(legacyQuestionWaitId)) {
+          skipped.waits += 1
+          continue
+        }
         const wRes = addWait({
-          waitId: `wt_legacy_q_${sid}`,
+          waitId: legacyQuestionWaitId,
           workId: wId,
           kind: 'user_question',
           targetId: `question:${sid}`,
@@ -4478,10 +4555,13 @@ export function openCoordinationDb({
       }
 
       const secretReqs = legacyState?.secretRequests && typeof legacyState.secretRequests === 'object' ? legacyState.secretRequests : {}
+      const existingSecretWaitByTargetStmt = db.prepare("SELECT 1 FROM waits WHERE kind = 'secret' AND target_id = ? LIMIT 1")
+      const existingSecretWaitByWorkTargetStmt = db.prepare("SELECT 1 FROM waits WHERE work_id = ? AND kind = 'secret' AND target_id = ? LIMIT 1")
       for (const [botId, list] of Object.entries(secretReqs)) {
         for (const req of Array.isArray(list) ? list : []) {
           if (!req || req.status !== 'pending' || req.roomId !== undefined) continue
-          const reqId = String(req.id ?? req.name ?? '')
+          const hasExplicitReqId = typeof req.id === 'string' && req.id !== ''
+          const reqId = hasExplicitReqId ? req.id : String(req.name ?? '')
           if (!reqId) continue
           const wId = (req.sessionId && (sessionToWorkId.get(req.sessionId) ?? stmt.getWorkBySession.get(req.sessionId)?.work_id))
             ?? ensureForegroundWork({ botId }).work.workId
@@ -4490,11 +4570,20 @@ export function openCoordinationDb({
             skipped.waits += 1
             continue
           }
+          const legacySecretWaitId = `wt_legacy_sec_${botId}_${reqId}`
+          const secretTargetId = `secret:${reqId}`
+          const alreadyTracked = hasExplicitReqId
+            ? existingSecretWaitByTargetStmt.get(secretTargetId)
+            : existingSecretWaitByWorkTargetStmt.get(wId, secretTargetId)
+          if (stmt.getWait.get(legacySecretWaitId) || alreadyTracked) {
+            skipped.waits += 1
+            continue
+          }
           const wRes = addWait({
-            waitId: `wt_legacy_sec_${botId}_${reqId}`,
+            waitId: legacySecretWaitId,
             workId: wId,
             kind: 'secret',
-            targetId: `secret:${reqId}`,
+            targetId: secretTargetId,
             meta: { migratedFrom: 'state.secretRequests', name: req.name ?? null },
           })
           if (wRes.created) imported.waits += 1
@@ -4774,7 +4863,7 @@ export function openCoordinationDb({
     const bounded = typeof limit === 'number' && Number.isFinite(limit)
     const sql = `SELECT * FROM works${where.length > 0 ? ` WHERE ${where.join(' AND ')}` : ''} ORDER BY updated_at DESC, work_id ASC${bounded ? ' LIMIT ?' : ''}`
     if (bounded) args.push(limit)
-    return db.prepare(sql).all(...args).map(mapWork)
+    return prepareCached(sql).all(...args).map(mapWork)
   }
   function getCall(callId) {
     ensureOpen()
@@ -4791,7 +4880,7 @@ export function openCoordinationDb({
     const bounded = typeof limit === 'number' && Number.isFinite(limit)
     const sql = `SELECT * FROM calls${where.length > 0 ? ` WHERE ${where.join(' AND ')}` : ''} ORDER BY created_at ASC${bounded ? ' LIMIT ?' : ''}`
     if (bounded) args.push(limit)
-    return db.prepare(sql).all(...args).map(mapCall)
+    return prepareCached(sql).all(...args).map(mapCall)
   }
   function listInbox(workId, { afterSeq = 0, unreadOnly = false, includeNotes = true, noteGeneration, limit = 200 } = {}) {
     ensureOpen()
@@ -4806,7 +4895,7 @@ export function openCoordinationDb({
     const bounded = typeof limit === 'number' && Number.isFinite(limit)
     const sql = `SELECT * FROM inbox WHERE ${where.join(' AND ')} ORDER BY seq ASC${bounded ? ' LIMIT ?' : ''}`
     if (bounded) args.push(limit)
-    return db.prepare(sql).all(...args).map(mapInbox)
+    return prepareCached(sql).all(...args).map(mapInbox)
   }
   function listWaits({ workId, kind, status, targetId, targetWorkId, limit = 200 } = {}) {
     ensureOpen()
@@ -4820,7 +4909,7 @@ export function openCoordinationDb({
     const bounded = typeof limit === 'number' && Number.isFinite(limit)
     const sql = `SELECT * FROM waits${where.length > 0 ? ` WHERE ${where.join(' AND ')}` : ''} ORDER BY created_at ASC${bounded ? ' LIMIT ?' : ''}`
     if (bounded) args.push(limit)
-    return db.prepare(sql).all(...args).map(mapWait)
+    return prepareCached(sql).all(...args).map(mapWait)
   }
 
   // Finds card waits by identity in SQLite itself. Closed waits can be arbitrarily far back in
@@ -4903,6 +4992,7 @@ export function openCoordinationDb({
   function close() {
     if (closed) return
     closed = true
+    preparedCache.clear()
     db.close()
     workSettledListeners.clear()
   }

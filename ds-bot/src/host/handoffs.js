@@ -1366,6 +1366,7 @@ export function install(rt) {
       reason: cleanReason,
       by,
       cascadeChildren,
+      captureExecution: true,
       summary: cleanReason,
       ...(typeof by === 'string' && by !== '' && by !== 'user' && by !== 'system' ? { suppressParentBotId: by } : {}),
       resultMeta: {
@@ -1403,6 +1404,7 @@ export function install(rt) {
       wokenParents: res.wokenParents,
       wokenAskers: res.wokenAskers,
       stoppedChildren: res.stoppedChildren,
+      executionSnapshots: res.executionSnapshots,
     }
   }
 
@@ -1601,7 +1603,7 @@ export function install(rt) {
       },
       error: { code: 'work/abandoned', message: reason, abandoned: true },
     })
-    void rt.abortWorkExecution?.(work.workId, { reason: `abandoned:${reason}`, by: reason }).catch(() => {})
+    if (res.settled) void rt.abortWorkExecution?.(work, { reason: `abandoned:${reason}`, by: reason }).catch(() => {})
     const woke = res.wokenParents?.length > 0 || res.wokenAskers?.length > 0
     if (woke) {
       onWake?.()

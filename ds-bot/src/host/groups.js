@@ -84,10 +84,12 @@ const memberLine = record => record !== undefined && !SHOWN_ONLY.has(record.kind
 
 const unseenWindow = (room, memberId) => {
   const log = Array.isArray(room.log) ? room.log : []
-  const since = room.seen?.[memberId]
-  if (since === undefined) {
+  const seen = Number.isInteger(room.seen?.[memberId]) ? room.seen[memberId] : undefined
+  const floor = Number.isInteger(room.cleanFloor?.[memberId]) ? room.cleanFloor[memberId] : undefined
+  if (seen === undefined && floor === undefined) {
     return { all: log, lines: log.slice(-ROOM_FIRST_LOOK) }
   }
+  const since = Math.max(seen ?? 0, floor ?? 0)
   const all = log.filter(line => line.seq > since && line.botId !== memberId)
   return { all, lines: all.slice(-ROOM_DELTA_MAX) }
 }
@@ -522,6 +524,17 @@ export function install(rt) {
     roomBusyForPatrol(rt, room, ignoreMessageId, openingSessionId, onBlocked)
 
   const bookOf = roomId => `group-${roomId}`
+  const activityContexts = new Map()
+  rt.groupActivityContext = (room, sessionId, turn) => {
+    const context = activityContexts.get(`${sessionId}:${turn}`)
+    if (context === undefined || context.roomId !== room.id) return {}
+    const line = rt.ledger.record(bookOf(room.id), context.seq)
+      ?? room.log.find(item => item.seq === context.seq)
+    const trigger = line !== undefined && line.kind === undefined
+      ? projectRoomLine(room, line).text : undefined
+    const work = context.workId ? existingDb()?.getWork(context.workId) : undefined
+    return { trigger, goal: context.goal, workStatus: work?.status }
+  }
   const writes = () => rt.readOnly?.() === undefined
   const db = () => rt.coordDb ?? null
   const existingDb = () => (typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : db())
@@ -576,6 +589,7 @@ export function install(rt) {
       }
     }
   }
+  rt.ensureRoomLog = ensureRoomLog
 
   const memberText = room => (line) => {
     const source = line.length === undefined ? line : rt.ledger.record(bookOf(room.id), line.seq)
@@ -1087,40 +1101,76 @@ export function install(rt) {
   }
   rt.roomFolderNotice = roomFolderNotice
 
+  const activeGroupDeliveries = new Map()
+  const pendingRoomPosts = new Map()
+  const enterPendingRoomPost = (roomId) => {
+    pendingRoomPosts.set(roomId, (pendingRoomPosts.get(roomId) ?? 0) + 1)
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      const next = (pendingRoomPosts.get(roomId) ?? 1) - 1
+      if (next <= 0) pendingRoomPosts.delete(roomId)
+      else pendingRoomPosts.set(roomId, next)
+    }
+  }
+  const enterActiveGroupMember = (roomId, botId) => {
+    const key = `${roomId}:${botId}`
+    activeGroupDeliveries.set(key, (activeGroupDeliveries.get(key) ?? 0) + 1)
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      const next = (activeGroupDeliveries.get(key) ?? 1) - 1
+      if (next <= 0) activeGroupDeliveries.delete(key)
+      else activeGroupDeliveries.set(key, next)
+    }
+  }
+  async function withActiveGroupMember(roomId, botId, fn) {
+    const release = enterActiveGroupMember(roomId, botId)
+    try {
+      return await fn()
+    } finally {
+      release()
+    }
+  }
+
   async function groupSessionFor(room, member) {
-    if (rt.deletingRooms?.has(room.id)) return undefined
-    room.sessions ??= {}
-    room.seen ??= {}
-    const known = room.sessions[member.id]
-    if (known !== undefined) {
-      await rt.ensureCapabilities(known)
-      return { id: known, brief: undefined }
-    }
-    const dir = rt.workDirOf({ botId: member.id, roomId: room.id })
-    const id = await rt.createSession(`${member.name} · ${room.name}`, { dir, bot: member })
-    const gone = rt.roomOf(room.id) !== room || rt.deletingRooms?.has(room.id) || !room.members.includes(member.id) || rt.botOf(member.id) === undefined
-    if (gone || room.sessions?.[member.id] !== undefined) {
-      void ctx.workspaceRegistry.archiveSession(id, { stopActivity: true })
-        .catch(error => rt.warn('ds-bot: unused group Session of %s in %s not archived: %s', member.name, room.name, error))
-      return gone ? undefined : groupSessionFor(room, member)
-    }
-    room.sessions[member.id] = id
-    rt.groupOwners.set(id, { botId: member.id, roomId: room.id })
-    delete room.seen[member.id]
-    const ref = await rt.desiredModel(member)
-    if (ref !== undefined) {
-      const modelScope = await rt.sessionModelScope?.(id, { cwd: dir }, ref) ?? { cwd: dir }
-      const effort = await rt.desiredEffort(member, ref, modelScope)
-      await rt.selectSessionModel(id, { ...splitRef(ref), ...(effort === undefined ? {} : { reasoningEffort: effort }) }, { modelScope })
-        .catch(error => rt.warn('ds-bot: model for %s in %s not applied: %s', member.name, room.name, error))
-    }
-    await rt.applyPermission(member, id, room)
-      .catch(error => rt.warn('ds-bot: permission for %s in %s not applied: %s', member.name, room.name, error))
-    await rt.save()
-    await rt.resolveAgent(id)
-      .catch(error => rt.warn('ds-bot: scoped tools for %s in %s not applied: %s', member.name, room.name, error))
-    await rt.ensureCapabilities(id)
-    return { id, brief: await rt.ownChatBrief(member) }
+    return withActiveGroupMember(room.id, member.id, async () => {
+      await rt.waitForGroupNewPart?.(room.id, member.id)
+      if (rt.roomOf(room.id) !== room || rt.deletingRooms?.has(room.id) || !room.members.includes(member.id) || rt.botOf(member.id) === undefined) return undefined
+      room.sessions ??= {}
+      const known = room.sessions[member.id]
+      if (known !== undefined) {
+        await rt.ensureCapabilities(known)
+        return { id: known, brief: undefined }
+      }
+      const dir = rt.workDirOf({ botId: member.id, roomId: room.id })
+      const id = await rt.createSession(`${member.name} · ${room.name}`, { dir, bot: member })
+      const gone = rt.roomOf(room.id) !== room || rt.deletingRooms?.has(room.id) || !room.members.includes(member.id) || rt.botOf(member.id) === undefined
+      if (gone || room.sessions?.[member.id] !== undefined) {
+        void ctx.workspaceRegistry.archiveSession(id, { stopActivity: true })
+          .catch(error => rt.warn('ds-bot: unused group Session of %s in %s not archived: %s', member.name, room.name, error))
+        return gone ? undefined : groupSessionFor(room, member)
+      }
+      room.sessions[member.id] = id
+      rt.groupOwners.set(id, { botId: member.id, roomId: room.id })
+      const hadAnchoredSeen = Number.isInteger(room.seen?.[member.id]) || Number.isInteger(room.cleanFloor?.[member.id])
+      const ref = await rt.desiredModel(member)
+      if (ref !== undefined) {
+        const modelScope = await rt.sessionModelScope?.(id, { cwd: dir }, ref) ?? { cwd: dir }
+        const effort = await rt.desiredEffort(member, ref, modelScope)
+        await rt.selectSessionModel(id, { ...splitRef(ref), ...(effort === undefined ? {} : { reasoningEffort: effort }) }, { modelScope })
+          .catch(error => rt.warn('ds-bot: model for %s in %s not applied: %s', member.name, room.name, error))
+      }
+      await rt.applyPermission(member, id, room)
+        .catch(error => rt.warn('ds-bot: permission for %s in %s not applied: %s', member.name, room.name, error))
+      await rt.save()
+      await rt.resolveAgent(id)
+        .catch(error => rt.warn('ds-bot: scoped tools for %s in %s not applied: %s', member.name, room.name, error))
+      await rt.ensureCapabilities(id)
+      return { id, brief: hadAnchoredSeen ? undefined : await rt.ownChatBrief(member) }
+    })
   }
 
   // A durable board or schedule action runs in the member's group Session, never
@@ -1183,6 +1233,7 @@ export function install(rt) {
     }
     let exchangeId = restartKey ?? key
     let answerAttempt
+    const releaseActiveMember = enterActiveGroupMember(room.id, member.id)
     try {
       const session = await groupSessionFor(room, member)
       if (session === undefined) return true
@@ -1254,6 +1305,8 @@ export function install(rt) {
     } catch (error) {
       if (answerAttempt && !error?.delivered && activeRoom() && currentRoomDelivery(handle, answerAttempt)) handle.parkWaiting(workId)
       rt.warn('ds-bot: group clarification for %s failed: %s', member.name, error)
+    } finally {
+      releaseActiveMember()
     }
     return true
   }
@@ -1341,7 +1394,6 @@ export function install(rt) {
     if (work.visibility !== 'room' || work.privacyScoped === true) return false
     if (isPrivateBot(rt.botOf(work.botId))) return false
     if (isPrivateBot(rt.botOf(work.meta?.callerBotId))) return false
-    if (rt.privacy?.isPrivacyScopedWork?.(work) === true) return false
     return true
   }
 
@@ -2427,6 +2479,85 @@ export function install(rt) {
     return false
   }
 
+  // A user retry starts a fresh turn in the member's group Session. The failed
+  // work and its waiter have already settled, so do not reuse their exchange.
+  const retryingRoomSessions = new Set()
+
+  const isRoomMemberActive = (roomId, botId) => {
+    const room = rt.roomOf(roomId)
+    if (room === undefined || !room.members.includes(botId)) return false
+    const memberSid = room.sessions?.[botId]
+    if (memberSid !== undefined && retryingRoomSessions.has(memberSid)) return true
+    if ((activeGroupDeliveries.get(`${room.id}:${botId}`) ?? 0) > 0) return true
+    if ((pendingRoomPosts.get(room.id) ?? 0) > 0) return true
+    if (finalizing.has(room.id)) return true
+    if ((rt.roomInbox?.get(room.id)?.length ?? 0) > 0 || (laterPosts.get(room.id)?.length ?? 0) > 0) return true
+    for (const byRoom of inflightDequeuedPosts.values()) {
+      if ((byRoom.get(room.id)?.length ?? 0) > 0) return true
+    }
+    const roomSid = rt.sessionOfRoom?.(room)
+    if (typeof roomSid === 'string' && roomSid !== '') {
+      if (rt.live.get(roomSid)?.turn !== undefined) return true
+      const roomAgent = ctx.get?.('agents')?.get?.(roomSid)
+      if ((roomAgent?.status !== undefined && roomAgent.status !== 'idle')
+        || (roomAgent?.inbox?.nextTurn?.length ?? 0) > 0
+        || (roomAgent?.inbox?.nextStep?.length ?? 0) > 0) {
+        return true
+      }
+    }
+    if ([...rt.roomProgress.values()].some(round => round.roomId === room.id && round.starting === true)) return true
+    if (activeInRoom(room, botId)) return true
+    for (const waiter of rt.roomWaiters.values()) {
+      if (waiter.roomId === room.id && waiter.botId === botId) return true
+    }
+    const handle = existingDb()
+    if (handle === null) {
+      if (rt.hasExistingCoordDb?.() === true || rt.coordDbError?.() != null) {
+        // Fail closed when a coordination DB exists on disk (or failed to open) so we
+        // never rotate a member whose active group work could not be verified.
+        rt.warn('ds-bot: coordination database unavailable while checking active group work for %s in %s', botId, room.id)
+        return true
+      }
+    } else {
+      try {
+        const works = handle.listWorks({ botId, kind: 'room_work', roomId: room.id, activeOnly: true, limit: null })
+        if (works.some(work => isDelegationWork(work) && !isHeldRoomStatus(work.status))) {
+          return true
+        }
+      } catch (error) {
+        // Fail closed on unexpected coordination DB errors so we never rotate a member
+        // whose active group work status could not be verified.
+        rt.warn('ds-bot: could not check active group work for %s in %s: %s', botId, room.id, error)
+        return true
+      }
+    }
+    return false
+  }
+  rt.isRoomMemberActive = isRoomMemberActive
+
+  async function retryRoomMember(room, member, sessionId) {
+    const canRetry = () => rt.roomOf(room.id) === room && !rt.deletingRooms?.has(room.id)
+      && room.members.includes(member.id) && room.sessions?.[member.id] === sessionId
+      && !activeInRoom(room, member.id) && rt.isSwitchingPart?.(sessionId) !== true
+      && rt.isGroupNewPartActive?.(room.id, member.id) !== true
+    if (retryingRoomSessions.has(sessionId) || !canRetry()) return
+    retryingRoomSessions.add(sessionId)
+    try {
+      rt.clearRunawayGuard?.(sessionId)
+      rt.clearAutoSwitchChain?.(sessionId)
+      rt.clearToolHistoryRecovery?.(sessionId)
+      await rt.deliver({
+        toId: member.id, sessionId, roomId: room.id, role: 'room', userOriginated: true,
+        note: 'the user retried your failed turn',
+        text: 'Continue from the group conversation.',
+        shouldEnqueue: canRetry,
+      })
+    } finally {
+      retryingRoomSessions.delete(sessionId)
+    }
+  }
+  rt.retryRoomMember = retryRoomMember
+
   const unreadCount = (room, botId) => unseenLines(room, botId).length
   const minutesSince = at => Math.max(1, Math.round((Date.now() - at) / 60000))
   const nextRoomSeq = room => (typeof room?.seq === 'number' ? room.seq + 1 : 1)
@@ -3064,6 +3195,7 @@ export function install(rt) {
       }
       if (await applyRoomDeliveryStatus(room, member, work, sessionId, rechecked) || !currentRoomDelivery(handle, work)) return
       if (rechecked?.status === 'running' && agent.status === 'running') {
+        rt.seedAdoptedLiveTurnEvidence?.(sessionId, key, rechecked)
         watchAdoptedRoomTurn(room, member, work, sessionId, key, rechecked.turn)
         return
       }
@@ -3077,6 +3209,7 @@ export function install(rt) {
 
     if (deliveryStatus?.status === 'running') {
       if (agent.status === 'running') {
+        rt.seedAdoptedLiveTurnEvidence?.(sessionId, work.activeDeliveryKey, deliveryStatus)
         watchAdoptedRoomTurn(room, member, work, sessionId, work.activeDeliveryKey, deliveryStatus.turn)
         return
       }
@@ -3453,6 +3586,10 @@ export function install(rt) {
     slot.exchangeId = exchangeId
     slot.explicitCalls = explicitCalls
     const turn = { botId: member.id, sessionId, exchangeId }
+    const activity = {
+      roomId: room.id, seq: slot.activitySeq ?? round.startSeq, workId: slot.workId,
+      goal: rt.redactGroupVault?.(sessionId, slot.activityGoal ?? ((round.goalNudge || round.goalResume) ? room.goal?.title : undefined), { storage: true }),
+    }
     const { started } = round
     started.push(turn)
     const seenAt = room.seq
@@ -3526,6 +3663,13 @@ export function install(rt) {
         explicitCalls: slot.explicitCalls,
         resolve: finish,
         fail: failure => finish({ failure }),
+        recordActivity: (turnNumber) => {
+          if (!Number.isInteger(turnNumber)) return
+          const key = `${sessionId}:${turnNumber}`
+          if (activityContexts.has(key)) return
+          activityContexts.set(key, activity)
+          if (activityContexts.size > 100) activityContexts.delete(activityContexts.keys().next().value)
+        },
         setTurn: (turnNumber) => {
           if (Number.isInteger(turnNumber)) {
             if (slot.workId !== undefined) {
@@ -3561,7 +3705,8 @@ export function install(rt) {
         ...(slot.userOriginated ? { userOriginated: true } : {}),
         ...(slot.roomReportIds ? { roomReportIds: slot.roomReportIds } : {}),
       })
-      room.seen[member.id] = seenAt
+      // An in-flight delivery can finish flushing after a clean part advances the cursor.
+      room.seen[member.id] = Math.max(room.seen[member.id] ?? 0, seenAt)
       if (meta !== undefined) rt.contextRuntime?.setGroupMeta?.(sessionId, meta, { persist: false })
       onDelivered()
       if (rt.state.questions[sessionId] !== undefined || rt.state.views[sessionId] !== undefined) rt.roomWaiters.get(exchangeId)?.resolve({ answer: true })
@@ -3607,6 +3752,17 @@ export function install(rt) {
     for (const waiter of waiters) waiter.fail(failure)
     return waiters.length > 0
   }
+  rt.settleUnadmittedRoomCall = (sessionId, source, failure) => {
+    if (typeof source.work !== 'string' || typeof source.idempotencyKey !== 'string') return false
+    const owner = rt.groupOwners.get(sessionId)
+    const room = owner === undefined ? undefined : rt.roomOf(owner.roomId)
+    if (room === undefined) return false
+    const work = writableDb()?.getWork(source.work)
+    if (work?.sessionId !== sessionId || work.activeDeliveryKey !== source.idempotencyKey) return false
+    void settleRoomCallWork(room, work.workId, failure === undefined ? 'stopped' : 'failed', { error: failure })
+      .catch(error => rt.warn('ds-bot: group recovery for %s failed to settle: %s', work.workId, error))
+    return true
+  }
   rt.yieldRoomTurn = (sessionId) => { for (const waiter of waitersOf(sessionId)) waiter.approval() }
   // Starting a slow work tool arms the 15s grace timer without clearing idle streaks;
   // only a successful tool result (`workRoomTurn`) proves real progress.
@@ -3643,6 +3799,7 @@ export function install(rt) {
     existingChildren,
     goalText,
     inviteText,
+    activitySeq,
     invitePosterId,
     inviteReportId,
     dedupExcludeExchangeId,
@@ -3702,6 +3859,8 @@ export function install(rt) {
       }
       if (moves && waiting !== -1) round.slots.splice(waiting, 1)
       slot.note = note
+      slot.activityGoal = goalText
+      slot.activitySeq = activitySeq
       slot.batch = round.batches
       if (userOriginated === true) slot.userOriginated = true
       // Distinct invites can share a waiting slot. Replies belong to every invite that slot received.
@@ -3935,93 +4094,95 @@ export function install(rt) {
       await exitMemberRoomCalls(room, slot.id, { round, signal })
       return
     }
-    slot.status = 'speaking'
-    let session
+    const releaseActiveMember = enterActiveGroupMember(room.id, member.id)
     try {
-      session = await groupSessionFor(room, member)
-    } catch (error) {
-      rt.warn('ds-bot: group Session for %s in %s failed: %s', member.name, room.name, error)
-      slot.status = 'failed'
-      if (slot.workId !== undefined) {
-        await settleRoomCallWork(room, slot.workId, 'failed', { round, signal, member, error: { code: 'SESSION', message: String(error?.message ?? error).slice(0, 300) } })
-      }
-      round.failed.push(member.name)
-      noteFailure(room, member, { code: 'SESSION', message: String(error?.message ?? error).slice(0, 300) })
-      return
-    }
-    if (session === undefined) {
-      slot.status = 'left'
-      await exitMemberRoomCalls(room, member.id, { round, signal })
-      return
-    }
-    if (slot.resultOnly) slot.resultRef = `G${slot.finished?.results?.at(-1)?.seq ?? room.seq}`
-    // Bind consumption strictly to the generation presented in `slot.finished` (`slot.throughSeq`)
-    // so newer child results arriving after this slot started `speaking` are NEVER prematurely acked.
-    const isSynthesisSlot = slot.workId !== undefined && (slot.resumedUpstream === true || slot.finished !== undefined)
-    let consumedResultSeq = 0
-    if (isSynthesisSlot) {
-      if (Number.isInteger(slot.throughSeq) && slot.throughSeq > 0) {
-        consumedResultSeq = slot.throughSeq
-      } else {
-        const liveWake = wakeSnapshotOfParent(slot.workId)
-        if (liveWake !== undefined) mergeWakeIntoSlot(slot, liveWake)
-        consumedResultSeq = maxUnreadResultSeq(slot.workId)
-      }
-    }
-    const consumedFinished = slot.finished
-      ? { names: [...(slot.finished.names ?? [])], results: [...(slot.finished.results ?? [])] }
-      : undefined
-    const prompt = await roomPrompt(room, member, round, slot, await finishedLines(room, slot), session.id)
-    round.shown?.push(member.id)
-    const text = session.brief === undefined ? prompt.text : `${session.brief}\n\n${prompt.text}`
-    const said = []
-    const posted = []
-    const startedAt = Date.now()
-    const priorSecretRequests = new Set((rt.state.secretRequests?.[member.id] ?? []).map(request => request.id))
-    let worked = false
-    const onWork = () => {
-      worked = true
-      slot.worked = true
-    }
-    let finishedTurn
-    // Strictly zero-echo publishing: a Bot's speech body NEVER spawns new `call` edges
-    // from `@Name` text. Delegations only enter via explicit `delegate_work` / `post_to_group`.
-    const publish = (body, completedSession, changes, { interim = false, presented = [] } = {}) => {
-      const holdsResult = interim || hasPendingChildWork(slot.workId) || unreadChildResultsOf(slot.workId).length > 0
-      const route = holdsResult
-        ? roomVisible()
-        : classifyBotGroupSpeech({ resultRef: slot.resultRef, activeCallId: slot.workId, askedBy: slot.by })
-      const claims = body !== '' && completedSession ? claimsOf(completedSession, body, worked, (slot.explicitCalls?.size ?? 0) > 0) : undefined
-      posted.push(postInRound(room, member, body, Date.now() - startedAt, claims, changes, route, presented, slot.roomReportIds, slot.explicitCalls))
-    }
-    // Snapshot the invites THIS turn is taking up before it starts: exactly these entries
-    // retire when the turn ends. Invites posted during the turn arm the next turn, which
-    // has not consumed them yet, so they must keep their visibility until then.
-    const turnInvites = inviteSnapshot(room.id, member.id)
-    const reply = await roomTurn(
-      room, member, session.id, { text, images: prompt.images, files: prompt.files, meta: prompt.meta }, slot.note ?? 'your turn', signal, round, slot, said,
-      line => publish(line, undefined, undefined, { interim: true }),
-      onWork,
-      (turnNumber) => { finishedTurn = turnNumber },
-      () => {
-        slot.deliveredResultWake = true
-        consumeParentResults(slot.workId, consumedResultSeq, consumedFinished)
-        if (slot.workId !== undefined && consumedResultSeq > 0) {
-          rt.markWorkDeliveredPairs?.(slot.workId, consumedResultSeq, session.id)
+      slot.status = 'speaking'
+      let session
+      try {
+        session = await groupSessionFor(room, member)
+      } catch (error) {
+        rt.warn('ds-bot: group Session for %s in %s failed: %s', member.name, room.name, error)
+        slot.status = 'failed'
+        if (slot.workId !== undefined) {
+          await settleRoomCallWork(room, slot.workId, 'failed', { round, signal, member, error: { code: 'SESSION', message: String(error?.message ?? error).slice(0, 300) } })
         }
-        if (slot.resultWorkIds !== undefined) {
-          const handle = existingDb()
-          for (const rwId of slot.resultWorkIds) {
-            markResultWakeDelivered(rwId)
-            const maxSeq = handle && !handle.isClosed?.()
-              ? (handle.listInbox(rwId, { unreadOnly: false, includeNotes: false, limit: 500 }).at(-1)?.seq ?? 0)
-              : 0
-            if (maxSeq > 0) rt.markWorkDeliveredPairs?.(rwId, maxSeq, session.id)
+        round.failed.push(member.name)
+        noteFailure(room, member, { code: 'SESSION', message: String(error?.message ?? error).slice(0, 300) })
+        return
+      }
+      if (session === undefined) {
+        slot.status = 'left'
+        await exitMemberRoomCalls(room, member.id, { round, signal })
+        return
+      }
+      if (slot.resultOnly) slot.resultRef = `G${slot.finished?.results?.at(-1)?.seq ?? room.seq}`
+      // Bind consumption strictly to the generation presented in `slot.finished` (`slot.throughSeq`)
+      // so newer child results arriving after this slot started `speaking` are NEVER prematurely acked.
+      const isSynthesisSlot = slot.workId !== undefined && (slot.resumedUpstream === true || slot.finished !== undefined)
+      let consumedResultSeq = 0
+      if (isSynthesisSlot) {
+        if (Number.isInteger(slot.throughSeq) && slot.throughSeq > 0) {
+          consumedResultSeq = slot.throughSeq
+        } else {
+          const liveWake = wakeSnapshotOfParent(slot.workId)
+          if (liveWake !== undefined) mergeWakeIntoSlot(slot, liveWake)
+          consumedResultSeq = maxUnreadResultSeq(slot.workId)
+        }
+      }
+      const consumedFinished = slot.finished
+        ? { names: [...(slot.finished.names ?? [])], results: [...(slot.finished.results ?? [])] }
+        : undefined
+      const prompt = await roomPrompt(room, member, round, slot, await finishedLines(room, slot), session.id)
+      round.shown?.push(member.id)
+      const text = session.brief === undefined ? prompt.text : `${session.brief}\n\n${prompt.text}`
+      const said = []
+      const posted = []
+      const startedAt = Date.now()
+      const priorSecretRequests = new Set((rt.state.secretRequests?.[member.id] ?? []).map(request => request.id))
+      let worked = false
+      const onWork = () => {
+        worked = true
+        slot.worked = true
+      }
+      let finishedTurn
+      // Strictly zero-echo publishing: a Bot's speech body NEVER spawns new `call` edges
+      // from `@Name` text. Delegations only enter via explicit `delegate_work` / `post_to_group`.
+      const publish = (body, completedSession, changes, { interim = false, presented = [] } = {}) => {
+        const holdsResult = interim || hasPendingChildWork(slot.workId) || unreadChildResultsOf(slot.workId).length > 0
+        const route = holdsResult
+          ? roomVisible()
+          : classifyBotGroupSpeech({ resultRef: slot.resultRef, activeCallId: slot.workId, askedBy: slot.by })
+        const claims = body !== '' && completedSession ? claimsOf(completedSession, body, worked, (slot.explicitCalls?.size ?? 0) > 0) : undefined
+        posted.push(postInRound(room, member, body, Date.now() - startedAt, claims, changes, route, presented, slot.roomReportIds, slot.explicitCalls))
+      }
+      // Snapshot the invites THIS turn is taking up before it starts: exactly these entries
+      // retire when the turn ends. Invites posted during the turn arm the next turn, which
+      // has not consumed them yet, so they must keep their visibility until then.
+      const turnInvites = inviteSnapshot(room.id, member.id)
+      const reply = await roomTurn(
+        room, member, session.id, { text, images: prompt.images, files: prompt.files, meta: prompt.meta }, slot.note ?? 'your turn', signal, round, slot, said,
+        line => publish(line, undefined, undefined, { interim: true }),
+        onWork,
+        (turnNumber) => { finishedTurn = turnNumber },
+        () => {
+          slot.deliveredResultWake = true
+          consumeParentResults(slot.workId, consumedResultSeq, consumedFinished)
+          if (slot.workId !== undefined && consumedResultSeq > 0) {
+            rt.markWorkDeliveredPairs?.(slot.workId, consumedResultSeq, session.id)
           }
-        }
-        if (slot.pendingResultPosts !== undefined) slot.pendingResultPosts = []
-      },
-    )
+          if (slot.resultWorkIds !== undefined) {
+            const handle = existingDb()
+            for (const rwId of slot.resultWorkIds) {
+              markResultWakeDelivered(rwId)
+              const maxSeq = handle && !handle.isClosed?.()
+                ? (handle.listInbox(rwId, { unreadOnly: false, includeNotes: false, limit: 500 }).at(-1)?.seq ?? 0)
+                : 0
+              if (maxSeq > 0) rt.markWorkDeliveredPairs?.(rwId, maxSeq, session.id)
+            }
+          }
+          if (slot.pendingResultPosts !== undefined) slot.pendingResultPosts = []
+        },
+      )
     // The turn took up every input queued for it: the invites it consumed no longer count
     // as pending executions — BUT only once the turn actually finished. When the reply is
     // `{ working: true }` (the 15s work grace expired, the turn was steered onto a busy
@@ -4160,6 +4321,9 @@ export function install(rt) {
       if (slot.exchangeId !== undefined) explicitCallsByExchange.delete(slot.exchangeId)
       if (slot.workId !== undefined) await settleRoomCallWork(room, slot.workId, 'stopped', { round, signal, member })
     }
+    } finally {
+      releaseActiveMember()
+    }
   }
 
   const laterPosts = new Map()
@@ -4291,8 +4455,8 @@ export function install(rt) {
       let scheduled = false
       for (const peer of speakers) {
         callIn(round, [peer], note, undefined, resumeWorkId !== undefined
-          ? { ordered, resumeWorkId, resumeBy }
-          : { ordered, resultOnly: true })
+          ? { ordered, resumeWorkId, resumeBy, activitySeq: extra.logged }
+          : { ordered, resultOnly: true, activitySeq: extra.logged })
         if (wake !== undefined) giveResults(round, peer.id, wake, resumeWorkId, extra.throughSeq)
         if (attachResultWake(round, peer.id, {
           resultWorkId: !isNested ? resultWorkId : undefined,
@@ -4322,6 +4486,7 @@ export function install(rt) {
         follows: extra.route?.follows,
         returnAddress: extra.returnAddress,
         goalText: text,
+        activitySeq: extra.logged,
         dedupExcludeExchangeId: extra.exchangeId,
       })
       // The relay resolved — after `callIn`'s transaction committed any real children, so
@@ -4355,7 +4520,7 @@ export function install(rt) {
     // `by` is undefined for an invite even though a Bot posted it: no `openRoomCall` work
     // opens, so the invite registers its input for reverse-direction dedup instead — with
     // the poster's identity, so a private Bot's invite matches only for the poster.
-    callIn(round, admittedSpeakers, `${sender.name} invited you to reply`, undefined, { ordered, inviteText: extra.fullText ?? text, invitePosterId: sender.id, inviteReportId: inviteReportId(extra) })
+    callIn(round, admittedSpeakers, `${sender.name} invited you to reply`, undefined, { ordered, inviteText: extra.fullText ?? text, invitePosterId: sender.id, inviteReportId: inviteReportId(extra), activitySeq: extra.logged })
     if (rt.isAdminOf(room, sender.id)) for (const peer of admittedSpeakers) rt.goalTaskWorking?.(room.id, peer.id)
     expandScopedReports(room.id, sender.id, admittedSpeakers)
     if (extra.reportBack) trackScopedReport(room, sender, extra, admittedSpeakers.map(peer => peer.id))
@@ -4450,12 +4615,12 @@ export function install(rt) {
       if (post.botId !== undefined) continue
       noteRoomUserOrigin(room, viaIsIm(post.via) ? rt.captureImOrigin?.(rt.sessionOfRoom(room)) : undefined)
       const text = [post.text, ...(post.files ?? []).map(fileLine)].filter(Boolean).join('\n')
-      say(room, { who: 'User', text, ...(post.files === undefined ? {} : { files: post.files }), ...(post.via === undefined ? {} : { via: post.via }), session: true, ...(post.eventSeq !== undefined ? { eventSeq: post.eventSeq } : {}), ...(post.eventSession !== undefined ? { eventSession: post.eventSession } : {}), ...(post.messageId !== undefined ? { messageId: post.messageId } : {}) }, post.references)
+      const record = say(room, { who: 'User', text, ...(post.files === undefined ? {} : { files: post.files }), ...(post.via === undefined ? {} : { via: post.via }), session: true, ...(post.eventSeq !== undefined ? { eventSeq: post.eventSeq } : {}), ...(post.eventSession !== undefined ? { eventSession: post.eventSession } : {}), ...(post.messageId !== undefined ? { messageId: post.messageId } : {}) }, post.references)
       round.userMessage = true
       rt.goalUserMessage?.(room.id)
       const mentions = mentionsIn(post.text ?? '', members)
       const invite = resolveUserInvite({ members, adminId: room.admin, mode: room.mode, mentions })
-      callIn(round, addressedMembers(invite, members), mentions.all || mentions.found.length > 0 ? 'the user mentioned you' : 'new message from the user', undefined, { ordered: invite.ordered === true, inviteText: post.text ?? '', userOriginated: true })
+      callIn(round, addressedMembers(invite, members), mentions.all || mentions.found.length > 0 ? 'the user mentioned you' : 'new message from the user', undefined, { ordered: invite.ordered === true, inviteText: post.text ?? '', userOriginated: true, activitySeq: record?.seq })
       resumePausedRoomWorks(room, round, { reason: 'user_message' })
       clearDequeuedPost(round, room.id, post)
     }
@@ -4793,6 +4958,7 @@ export function install(rt) {
             follows: post.route?.follows,
             returnAddress: post.returnAddress,
             goalText: post.text,
+            activitySeq: afterSeq - 1,
             dedupExcludeExchangeId: post.exchangeId,
           })
           if (relayParentId !== undefined) clearPendingChildRelay(relayParentId, post.exchangeId)
@@ -4811,7 +4977,7 @@ export function install(rt) {
           // own: register the invite's input (text + poster) so private-DM admission dedup
           // sees the execution while it runs — Bot-authored cold-round posts dequeue exactly
           // here, and without registration a repeat private delegation re-ran the task.
-          callIn(round, deduped.speakers, postNote ?? 'new message in the group', undefined, { ordered, inviteText: post.fullText ?? post.text ?? '', invitePosterId: poster.id, inviteReportId: inviteReportId(post) })
+          callIn(round, deduped.speakers, postNote ?? 'new message in the group', undefined, { ordered, inviteText: post.fullText ?? post.text ?? '', invitePosterId: poster.id, inviteReportId: inviteReportId(post), activitySeq: afterSeq - 1 })
           admittedSpeakersForPost = deduped.speakers
           if (rt.isAdminOf(room, poster.id)) {
             for (const member of deduped.speakers) rt.goalTaskWorking?.(room.id, member.id)
@@ -4827,6 +4993,7 @@ export function install(rt) {
             ordered,
             inviteText: post.fullText ?? post.text ?? '',
             inviteReportId: inviteReportId(post),
+            activitySeq: afterSeq - 1,
             ...(poster !== undefined ? { invitePosterId: poster.id } : {}),
             ...(userPost(post) || post.goal === 'draft' || post.goal === 'resume' ? { userOriginated: true } : {}),
           })
@@ -5471,108 +5638,114 @@ export function install(rt) {
     const openingBotPost = postExtra.late !== true && postExtra.progress !== true && !noticeOnly
 
     if (running !== undefined) {
-      if (openingBotPost) rt.taintRoomImOrigin?.(room.id, postOrigin)
-      const { tainted } = openingBotPost
-        ? applyIncomingOrigin(room, postOrigin, { excludeReportId: postExtra.reportId, wasWorking: true })
-        : { tainted: false }
-      if (postExtra.reportBack === true) {
-        registerQueuedReport(room, sender, postExtra, { imOrigin, tainted: imOrigin !== undefined && tainted })
-      }
+      const releasePendingPost = enterPendingRoomPost(room.id)
       let loggedSeq
-      if (postExtra.failed !== undefined) {
-        running.failed.push(sender.name)
-      } else if (postExtra.resumed === true || postExtra.stopped === true || postExtra.done === true) {
-        const kind = postExtra.done === true ? 'done' : postExtra.stopped === true ? 'stopped' : postExtra.again === true ? 'cut' : 'resumed'
-        loggedSeq = say(room, { who: sender.name, botId: sender.id, kind, text: '', ...(postExtra.changes === undefined ? {} : { changes: postExtra.changes }) })?.seq
-      } else {
-        const line = [text, ...files.map(fileLine)].filter(Boolean).join('\n')
-        // The round must not go on as if the book had the line: draw only once it landed.
-        // `record.seq` is the number this line took; it is the seq the caller reports, and it
-        // is known even when the write later fails (which throws and reports nothing).
-        const record = appendLine(room, { who: sender.name, botId: sender.id, text: line, route: postExtra.route, ...(files.length > 0 ? { files } : {}), ...(postExtra.externalPost === true && Number.isInteger(postExtra.length) ? { overflow: true } : {}), ...(presented.length > 0 ? { presented } : {}), ...(postExtra.claims === undefined ? {} : { claims: postExtra.claims }), ...(postExtra.changes === undefined ? {} : { changes: postExtra.changes }), ...(postExtra.roomReportIds ? { roomReportIds: postExtra.roomReportIds } : {}), ...(postExtra.duration === undefined ? {} : { duration: postExtra.duration }), ...(postExtra.late !== true && postExtra.progress !== true ? { openingPost: true } : {}) }, undefined, { externalPost: postExtra.externalPost === true, called })
-        try {
-          await rt.ledger.written?.(bookOf(room.id))
-        } catch (error) {
-          // The receipt was queued before this write; a line the book did not keep has no
-          // delivery to report, so its receipt goes with it.
-          if (postExtra.reportId !== undefined) dropRoomReport(postExtra.reportId)
-          rt.warn('ds-bot: a line said in %s was not saved: %s', room.name, error?.message ?? error)
-          sayUnsaved(room, error)
-          throw error
+      let callOutcome
+      try {
+        if (openingBotPost) rt.taintRoomImOrigin?.(room.id, postOrigin)
+        const { tainted } = openingBotPost
+          ? applyIncomingOrigin(room, postOrigin, { excludeReportId: postExtra.reportId, wasWorking: true })
+          : { tainted: false }
+        if (postExtra.reportBack === true) {
+          registerQueuedReport(room, sender, postExtra, { imOrigin, tainted: imOrigin !== undefined && tainted })
         }
-        drawLine(room, record)
-        loggedSeq = record.seq
-        // The round can close while that write is awaited. `running` is the snapshot found
-        // above, so a round that closed meanwhile still reads as open here: ask the live map.
-        const live = runningRound(room.id)
-        // A stop and a natural close are not the same ending. A stopped round was ended on
-        // purpose: the line is drawn and goes no further, because opening the next round here
-        // would restart what the user just stopped.
-        const aborted = running.abort?.signal.aborted === true || live?.abort?.signal.aborted === true
-        if (!noticeOnly && aborted) {
-          if (postExtra.resumeWorkId !== undefined && Number.isInteger(postExtra.throughSeq) && postExtra.throughSeq > 0) {
-            releaseSynthesisWake(postExtra.resumeWorkId, postExtra.throughSeq)
-          }
-          try {
-            await rt.save()
-          } catch (error) {
-            // The line is on the book either way, so a failure to keep this state is not a
-            // reason to post it again.
-            const failure = error && typeof error === 'object' ? error : new Error(String(error))
-            failure.delivered = true
-            throw failure
-          }
-          // The round was stopped, so this post opens none. It also reports no seq: the
-          // contract is that a returned seq names a delivery the caller may rely on, and this
-          // line reached no round to be delivered by.
-          return guarded ? notAdmitted(loggedSeq) : undefined
-        }
-        if (!noticeOnly && (running.closed || live === undefined || live !== running || live.closed === true)) {
-          if (guarded) return notAdmitted(loggedSeq)
-          // A post that would join a round that has ended belongs to the next one, which calls
-          // its members at the line: one already closed cannot.
-          await holdForNextRound(room, [{
-            ...postExtra,
-            botId: sender.id,
-            name: sender.name,
-            text,
-            ...(files.length > 0 ? { files } : {}),
-            logged: record.seq,
-          }])
-          try {
-            await rt.save()
-          } catch (error) {
-            // The line is on the book either way, so a failure to keep this state is not a
-            // reason to post it again.
-            const failure = error && typeof error === 'object' ? error : new Error(String(error))
-            failure.delivered = true
-            throw failure
-          }
-          return undefined
-        }
-      }
-      if (!canAdmit()) return notAdmitted(loggedSeq)
-      const callOutcome = callPost(room, running, sender, text, typeof loggedSeq === 'number' ? { ...postExtra, logged: loggedSeq } : postExtra)
-      if (callOutcome === 'closed' && !isVisibleRoute(postExtra.route)) {
-        if (guarded) return notAdmitted(loggedSeq)
-        const aborted = running.abort?.signal.aborted === true || runningRound(room.id)?.abort?.signal.aborted === true
-        if (aborted) {
-          if (postExtra.resumeWorkId !== undefined && Number.isInteger(postExtra.throughSeq) && postExtra.throughSeq > 0) {
-            releaseSynthesisWake(postExtra.resumeWorkId, postExtra.throughSeq)
-          }
+        if (postExtra.failed !== undefined) {
+          running.failed.push(sender.name)
+        } else if (postExtra.resumed === true || postExtra.stopped === true || postExtra.done === true) {
+          const kind = postExtra.done === true ? 'done' : postExtra.stopped === true ? 'stopped' : postExtra.again === true ? 'cut' : 'resumed'
+          loggedSeq = say(room, { who: sender.name, botId: sender.id, kind, text: '', ...(postExtra.changes === undefined ? {} : { changes: postExtra.changes }) })?.seq
         } else {
-          const queuedPost = {
-            ...postExtra,
-            botId: sender.id,
-            name: sender.name,
-            text,
-            ...(typeof loggedSeq === 'number' ? { logged: loggedSeq } : {}),
-            ...(files.length > 0 ? { files } : {}),
+          const line = [text, ...files.map(fileLine)].filter(Boolean).join('\n')
+          // The round must not go on as if the book had the line: draw only once it landed.
+          // `record.seq` is the number this line took; it is the seq the caller reports, and it
+          // is known even when the write later fails (which throws and reports nothing).
+          const record = appendLine(room, { who: sender.name, botId: sender.id, text: line, route: postExtra.route, ...(files.length > 0 ? { files } : {}), ...(postExtra.externalPost === true && Number.isInteger(postExtra.length) ? { overflow: true } : {}), ...(presented.length > 0 ? { presented } : {}), ...(postExtra.claims === undefined ? {} : { claims: postExtra.claims }), ...(postExtra.changes === undefined ? {} : { changes: postExtra.changes }), ...(postExtra.roomReportIds ? { roomReportIds: postExtra.roomReportIds } : {}), ...(postExtra.duration === undefined ? {} : { duration: postExtra.duration }), ...(postExtra.late !== true && postExtra.progress !== true ? { openingPost: true } : {}) }, undefined, { externalPost: postExtra.externalPost === true, called })
+          try {
+            await rt.ledger.written?.(bookOf(room.id))
+          } catch (error) {
+            // The receipt was queued before this write; a line the book did not keep has no
+            // delivery to report, so its receipt goes with it.
+            if (postExtra.reportId !== undefined) dropRoomReport(postExtra.reportId)
+            rt.warn('ds-bot: a line said in %s was not saved: %s', room.name, error?.message ?? error)
+            sayUnsaved(room, error)
+            throw error
           }
-          await holdForNextRound(room, [queuedPost])
+          drawLine(room, record)
+          loggedSeq = record.seq
+          // The round can close while that write is awaited. `running` is the snapshot found
+          // above, so a round that closed meanwhile still reads as open here: ask the live map.
+          const live = runningRound(room.id)
+          // A stop and a natural close are not the same ending. A stopped round was ended on
+          // purpose: the line is drawn and goes no further, because opening the next round here
+          // would restart what the user just stopped.
+          const aborted = running.abort?.signal.aborted === true || live?.abort?.signal.aborted === true
+          if (!noticeOnly && aborted) {
+            if (postExtra.resumeWorkId !== undefined && Number.isInteger(postExtra.throughSeq) && postExtra.throughSeq > 0) {
+              releaseSynthesisWake(postExtra.resumeWorkId, postExtra.throughSeq)
+            }
+            try {
+              await rt.save()
+            } catch (error) {
+              // The line is on the book either way, so a failure to keep this state is not a
+              // reason to post it again.
+              const failure = error && typeof error === 'object' ? error : new Error(String(error))
+              failure.delivered = true
+              throw failure
+            }
+            // The round was stopped, so this post opens none. It also reports no seq: the
+            // contract is that a returned seq names a delivery the caller may rely on, and this
+            // line reached no round to be delivered by.
+            return guarded ? notAdmitted(loggedSeq) : undefined
+          }
+          if (!noticeOnly && (running.closed || live === undefined || live !== running || live.closed === true)) {
+            if (guarded) return notAdmitted(loggedSeq)
+            // A post that would join a round that has ended belongs to the next one, which calls
+            // its members at the line: one already closed cannot.
+            await holdForNextRound(room, [{
+              ...postExtra,
+              botId: sender.id,
+              name: sender.name,
+              text,
+              ...(files.length > 0 ? { files } : {}),
+              logged: record.seq,
+            }])
+            try {
+              await rt.save()
+            } catch (error) {
+              // The line is on the book either way, so a failure to keep this state is not a
+              // reason to post it again.
+              const failure = error && typeof error === 'object' ? error : new Error(String(error))
+              failure.delivered = true
+              throw failure
+            }
+            return undefined
+          }
         }
+        if (!canAdmit()) return notAdmitted(loggedSeq)
+        callOutcome = callPost(room, running, sender, text, typeof loggedSeq === 'number' ? { ...postExtra, logged: loggedSeq } : postExtra)
+        if (callOutcome === 'closed' && !isVisibleRoute(postExtra.route)) {
+          if (guarded) return notAdmitted(loggedSeq)
+          const aborted = running.abort?.signal.aborted === true || runningRound(room.id)?.abort?.signal.aborted === true
+          if (aborted) {
+            if (postExtra.resumeWorkId !== undefined && Number.isInteger(postExtra.throughSeq) && postExtra.throughSeq > 0) {
+              releaseSynthesisWake(postExtra.resumeWorkId, postExtra.throughSeq)
+            }
+          } else {
+            const queuedPost = {
+              ...postExtra,
+              botId: sender.id,
+              name: sender.name,
+              text,
+              ...(typeof loggedSeq === 'number' ? { logged: loggedSeq } : {}),
+              ...(files.length > 0 ? { files } : {}),
+            }
+            await holdForNextRound(room, [queuedPost])
+          }
+        }
+        settleQueuedReportInRound(room, postExtra)
+      } finally {
+        releasePendingPost()
       }
-      settleQueuedReportInRound(room, postExtra)
       try {
         await rt.save(guarded ? { required: true } : undefined)
       } catch (error) {
@@ -6155,7 +6328,8 @@ export function install(rt) {
     const member = rt.botOf(botId)
     const sessionId = rt.own(room?.sessions, botId)
     const childIds = sessionId !== undefined ? (rt.descendantSubagentIds?.(sessionId) ?? []) : []
-    const turnRunning = sessionId !== undefined && rt.live.get(sessionId)?.turn !== undefined
+    const turn = rt.live.get(sessionId)?.turn
+    const turnRunning = turn !== undefined && turn !== rt.effortReplayTurn?.(sessionId)
     const subRunning = sessionId !== undefined && (rt.hasSubagents?.(sessionId) === true || childIds.length > 0)
     const taskRunning = rt.hasRoomTasks?.(roomId, botId) === true
     const hasOpenWork = listActiveRoomWorks(roomId, { botId }).length > 0
@@ -6168,8 +6342,9 @@ export function install(rt) {
       || childIds.some(childId => rt.waitsForApproval?.(childId) === true)
     )
     if (room === undefined || member === undefined) return false
+    const stoppedReplay = sessionId !== undefined && rt.cancelEffortReplay?.(sessionId)
     const closePrivateRequests = () => rt.cancelStoppedGroupSecretRequests?.(room.id, botId, { includeDirect: true }) === true
-    if (!turnRunning && !subRunning && !taskRunning && !hasOpenWork && !jobsRunning && !approvalsPending) {
+    if (!turnRunning && !stoppedReplay && !subRunning && !taskRunning && !hasOpenWork && !jobsRunning && !approvalsPending) {
       if (!closePrivateRequests()) return false
       await rt.save()
       return true
@@ -6205,6 +6380,7 @@ export function install(rt) {
       rt.cancelApprovals?.(sessionId)
     }
     if (cancelError !== undefined) throw cancelError
+    await stoppedReplay
     rt.goalTaskReset?.(roomId, botId, 'Stopped by the user')
     rt.blockTasks?.(roomId, botId, { cause: 'stopped' })
     if (wake) {

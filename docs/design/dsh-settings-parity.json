@@ -116,6 +116,45 @@
         "pattern": "export function LanguageGeneralItem"
       }
     },
+    "settings.general.item::link-opening::dsh-client-ui-chat": {
+      "status": "excluded",
+      "reason": "DS Bot Desktop always opens external links via Electron's safe shell.openExternal handler rather than a browser-tab preference."
+    },
+    "settings.general.item::performance-usage::dsh-client-ui-chat": {
+      "status": "implemented",
+      "anchor": {
+        "file": "ds-bot/src/client/usage-page.js",
+        "pattern": "export function UsagePage"
+      }
+    },
+    "settings.general.item::permission::dsh-client-ui-permission-presets": {
+      "status": "implemented",
+      "location": "Settings -> General -> New Bots -> Default permissions",
+      "anchors": [
+        {
+          "file": "app/ui/src/engine-settings-bridge.js",
+          "pattern": "id: 'permission'"
+        },
+        {
+          "file": "app/ui/src/engine-settings.js",
+          "pattern": "export function DefaultPermissionPresetItem"
+        }
+      ]
+    },
+    "settings.general.item::shortcuts::dsh-client-ui-shortcuts": {
+      "status": "implemented",
+      "anchor": {
+        "file": "ds-bot/src/client/shortcuts-page.js",
+        "pattern": "export function ShortcutsPage"
+      }
+    },
+    "settings.general.item::transcript-view::dsh-client-ui-chat": {
+      "status": "implemented",
+      "anchor": {
+        "file": "ds-bot/src/client/appearance-page.js",
+        "pattern": "DENSITY_LABELS"
+      }
+    },
     "settings.header::(no-id)::dsh-client-ui-settings-general": {
       "status": "excluded",
       "reason": "DSH Web settings header chrome; replaced by DS Bot Desktop's SettingsDialog rail and header."
@@ -730,7 +769,7 @@
     },
     "dsh-permission-presets::defaultPreset": {
       "status": "implemented",
-      "location": "Settings -> General -> Advanced -> Default preset",
+      "location": "Settings -> General -> New Bots -> Default permissions",
       "anchors": [
         {
           "file": "app/ui/src/engine-settings.js",

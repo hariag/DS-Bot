@@ -5,8 +5,9 @@
 // user watches without interacting, only the normal-mode work indicators keep moving.
 // Finite animations (a dialog rising, a mark settling) always play out.
 
-/** How long the window may go untouched before its loops hold still. */
-export const REST_MS = 30_000
+import { REST_MS } from '../shared/motion-rest.js'
+
+export { REST_MS }
 
 const INPUTS = ['pointermove', 'pointerdown', 'keydown', 'wheel', 'touchstart']
 const CHANGES = ['animationstart', 'animationcancel', 'animationend']

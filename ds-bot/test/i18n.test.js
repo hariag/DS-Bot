@@ -159,7 +159,10 @@ test('ensureLocale retries transient failures with incrementing ?retry=N busting
 
 test('every literal the client translates has an entry in all supported locales', async () => {
   await loadAllLocales()
-  const dir = new URL('../src/client/', import.meta.url)
+  const dirs = [
+    new URL('../src/client/', import.meta.url),
+    new URL('../src/shared/', import.meta.url),
+  ]
   const missing = []
   const locales = ['zh', 'zh-TW', 'ja', 'ko', 'es', 'fr', 'de']
   const scanUrl = (url, label) => {
@@ -171,8 +174,10 @@ test('every literal the client translates has an entry in all supported locales'
       }
     }
   }
-  for (const name of readdirSync(dir).filter(file => file.endsWith('.js'))) {
-    scanUrl(new URL(name, dir), name)
+  for (const dir of dirs) {
+    for (const name of readdirSync(dir).filter(file => file.endsWith('.js'))) {
+      scanUrl(new URL(name, dir), name)
+    }
   }
   const transcriptUrl = new URL('../../app/ui/src/chat-transcript.js', import.meta.url)
   if (existsSync(transcriptUrl)) scanUrl(transcriptUrl, 'app/ui/src/chat-transcript.js')

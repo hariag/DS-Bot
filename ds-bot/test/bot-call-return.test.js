@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { test } from 'node:test'
 import { createRuntime } from '../index.js'
@@ -173,6 +173,24 @@ test('note_bot leaves silent zero-wake context via dispatchNote (SQLite note / D
   assert.equal(appended[0][0].source.role, 'note')
   assert.equal(appended[0][0].source.silent, true)
   assert.match(textOf(appended[0][0].content), /^\[Note from Chief · FYI only, no reply needed\]/)
+})
+
+// #2898 / #2917: two Bots sharing the team folder must run concurrently without a folder-level write lock.
+test('delegating to an idle Bot sharing the team folder runs immediately while another Bot works there', async (t) => {
+  const { rt, ctx, agents, tool, stop } = await start()
+  t.after(stop)
+  const teamFolder = resolve('/team-folder')
+  ctx.workspaceRegistry = { get: () => ({ id: 'w-team', path: teamFolder }) }
+  rt.state.workspaceId = 'w-team'
+  const holder = rt.coordDb.createWork({ botId: 'c', kind: 'task', sessionId: 'c', workspaceDir: teamFolder, workspaceMode: 'write' }).work
+  rt.coordDb.receiveMessage({ workId: holder.workId, kind: 'request', bodyPreview: 'long job' })
+  assert.equal(rt.coordDb.claimReady().work.workId, holder.workId, 'Reviewer is actively working in the team folder')
+
+  const out = await tool('delegate_work', { to: 'Writer', goal: '整理发布说明' }, 'a')
+  assert.match(out, /^Delegated work #W1 to Writer\./)
+  assert.doesNotMatch(out, /write lock|is busy/)
+  assert.equal(agents.get('b').calls.length, 1, 'Writer receives the delegation immediately in parallel')
+  assert.equal(rt.coordDb.getWork(holder.workId).status, 'running')
 })
 
 test('a closed result cannot create another root delegation without its work reference', async (t) => {

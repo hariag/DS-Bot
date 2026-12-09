@@ -43,6 +43,16 @@ export function install(rt) {
     const goal = name === 'goal' && isGroup(sessionId) ? ' Use the group Goal in the group details panel instead.' : ''
     return `The DSH /${name} command does not run in ${where}.${goal}`
   }
+  const rowCopy = sessionId => isGroup(sessionId)
+    ? 'Not available in a group chat — use the group’s own controls'
+    : 'Not available in a Bot chat — use the Bot’s own controls'
+  // DSH's `commands.list(agent)` returns only descriptor fields (no scope), so an
+  // existing command in the exact agent scope surfaces only as this scoped-layer
+  // collision error from `CommandLayer` in `@deepseek-ai/dsh-commands`.
+  const isSameScopeCollision = (error, name) => (
+    typeof error?.message === 'string'
+    && error.message === `command "${name}" is already registered in this scope`
+  )
   // Session id → the shield mounted under that Session's agent.
   const shields = new Map()
   // Cordis returns a context-bound service proxy per agent. Resolve its original
@@ -154,10 +164,17 @@ export function install(rt) {
     const isCovered = nextCoverage !== undefined
     shield.wasCovered = isCovered
     shield.wasGroup = isCovered && isGroup(shield.sessionId)
-    if (!isCovered) return
+    if (!isCovered) {
+      shield.warned.clear()
+      return
+    }
     // Lift first: `list(agent)` is the merged view, so only after our shadows are gone
     // does it answer what the host currently serves this agent.
     const definitions = commands.list(shield.agent)
+    const currentNames = new Set(definitions.map(definition => definition.name))
+    for (const name of shield.warned.keys()) {
+      if (!currentNames.has(name)) shield.warned.delete(name)
+    }
     for (const definition of definitions) {
       try {
         // Keep the host descriptor's identity and input hint: the client uses them to
@@ -171,9 +188,23 @@ export function install(rt) {
           handler: () => ({ kind: 'error', text: refusal(shield.sessionId, definition.name) }),
         })
         if (typeof lift === 'function') shield.lifts.push(lift)
+        shield.warned.delete(definition.name)
       } catch (error) {
         // A same-name command already in this exact agent scope keeps its own handler.
-        rt.warn?.('ds-bot: the DSH /%s command could not be shadowed for %s: %s', definition.name, shield.sessionId, error?.message ?? error)
+        if (isSameScopeCollision(error, definition.name)) {
+          shield.warned.delete(definition.name)
+          continue
+        }
+        const reason = String(error?.message ?? error)
+        let reasons = shield.warned.get(definition.name)
+        if (reasons === undefined) {
+          reasons = new Set()
+          shield.warned.set(definition.name, reasons)
+        }
+        if (!reasons.has(reason)) {
+          reasons.add(reason)
+          rt.warn?.('ds-bot: the DSH /%s command could not be shadowed for %s: %s', definition.name, shield.sessionId, reason)
+        }
       }
     }
   }
@@ -200,7 +231,7 @@ export function install(rt) {
     // Test doubles and non-interactive hosts have no plugin seam; a Bot without it simply
     // keeps the DSH commands.
     if (typeof agent.ctx?.plugin !== 'function') return undefined
-    const shield = { sessionId, agent, child: undefined, lifts: [], wasCovered: false, wasGroup: false }
+    const shield = { sessionId, agent, child: undefined, lifts: [], warned: new Map(), wasCovered: false, wasGroup: false }
     shield.ready = new Promise((resolve) => { shield.resolveReady = resolve })
     shields.set(sessionId, shield)
     try {
@@ -248,6 +279,7 @@ export function install(rt) {
     const shield = shields.get(sessionId)
     if (shield === undefined) return
     shields.delete(sessionId)
+    shield.warned.clear()
     const wasApplying = applying
     applying = true
     try {
@@ -265,7 +297,7 @@ export function install(rt) {
   ctx.on('agent/created', ({ agent }) => mountReady(agent))
   ctx.on('agent/disposed', ({ agent }) => { unmount(agent?.session?.id) })
   rt.onSessionReleased?.((sessionId) => unmount(sessionId))
-  ctx.on('commands/change', resync)
+  ctx.on('commands/change', () => resync(true))
   const offSaved = rt.onSaved?.(() => resyncSaved())
   ctx.effect(() => () => {
     applying = true

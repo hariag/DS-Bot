@@ -11,7 +11,7 @@ import { loadClientBundle, makeStatefulReact } from './stateful-react.js'
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 
 async function load() {
-  const code = await loadClientBundle("export { InboxPane, InboxEntry } from './src/client/inbox.js'")
+  const code = await loadClientBundle("export { InboxPane, InboxEntry } from './src/client/inbox.js'\nexport { waitsOf } from './src/client/inbox-summary.js'")
   const harness = makeStatefulReact()
   const mod = { exports: {} }
   new Function('module', 'exports', 'require', code)(mod, mod.exports, id => (id === 'react-dom' ? { createPortal: el => el } : harness.React))
@@ -171,6 +171,26 @@ test('integration alerts lead to settings or the originating chat without acting
   assert.ok(!ui.getSnapshot().planeBoard)
 })
 
+test('group failures open the group and Retry forwards the member Session', async (t) => {
+  const state = team()
+  state.bots.writer.blocked = { code: 'LOCAL_AGENT_ERROR', at: 50, roomId: 'desk', sessionId: 'desk-writer' }
+  delete state.questions.writer
+  delete state.secretRequests.writer
+  const { rt, page, roster, draw, opened } = await openPage(t, state)
+  const delivered = []
+  rt.deliver = async target => { delivered.push([target.toId, target.roomId, target.sessionId]) }
+  const row = rowOf(draw(), 'blocked:writer')
+  assert.ok(row)
+  const snap = roster.getSnapshot()
+  assert.equal(page.waitsOf({ inbox: { items: snap.inbox.items.filter(item => item.kind === 'blocked') } }, { botId: 'writer' }).any, false)
+  assert.equal(page.waitsOf(snap, { roomId: 'desk' }).any, true)
+  button(row, 'Open in chat').props.onClick()
+  assert.deepEqual(opened, ['desk'])
+  button(row, 'Retry').props.onClick()
+  for (let i = 0; i < 100 && delivered.length === 0; i += 1) await sleep(5)
+  assert.deepEqual(delivered, [['writer', 'desk', 'desk-writer']])
+})
+
 test('the private Inbox renders and counts a secret from a group', async (t) => {
   const state = team()
   state.secretRequests.writer.push({
@@ -273,6 +293,8 @@ test('Take over on a handoff card closes the inbox and focuses the Bot panel; ap
   const events = []
   let answerCalls = 0
   let resolveAnswer
+  let rejectAnswer
+  const reported = []
   const roster = {
     bots: [{ id: 'writer', name: 'Writer', sessionId: 'writer', createdAt: 1 }],
     rooms: [],
@@ -292,8 +314,8 @@ test('Take over on a handoff card closes the inbox and focuses the Bot panel; ap
     openSession: id => events.push(`openSession:${id}`),
     openBrowser: id => events.push(`openBrowser:${id}`),
     browserTakeover: async id => { events.push(`takeover:${id}`) },
-    answerApproval: () => { answerCalls += 1; return new Promise(resolve => { resolveAnswer = resolve }) },
-    reportError: (err) => { throw err },
+    answerApproval: () => { answerCalls += 1; return new Promise((resolve, reject) => { resolveAnswer = resolve; rejectAnswer = reject }) },
+    reportError: (err) => { reported.push(err) },
   }
   const draw = () => harness.render(harness.React.createElement(InboxPane, {
     paneLeft: 280, roster, actions,
@@ -315,6 +337,18 @@ test('Take over on a handoff card closes the inbox and focuses the Bot panel; ap
   assert.equal(answerCalls, 1)
   tree = draw()
   assert.equal(button(rowOf(tree, 'approval:ap-1'), 'Allow once').props.disabled, true, 'duplicate click does not clear busy before request resolves')
+  // A failed answer frees the card's buttons and shows the error on it, so the user can retry.
+  rejectAnswer(new Error('host offline'))
+  await sleep(0)
+  await sleep(0)
+  tree = draw()
+  const failedRow = rowOf(tree, 'approval:ap-1')
+  assert.equal(button(failedRow, 'Allow once').props.disabled, false, 'a failed answer frees the buttons')
+  assert.match(textOf(failedRow), /host offline/)
+  assert.equal(reported.length, 0, 'the card shows the failure; no second toast')
+  button(failedRow, 'Allow once').props.onClick()
+  await sleep(0)
+  assert.equal(answerCalls, 2)
   resolveAnswer()
   await sleep(0)
 

@@ -6,10 +6,12 @@
 // `room-message.js` + `groups.js` + `room-reports.js`, and REAL read-only WAL snapshots.
 import { describe, it, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
+import LocalFileSystem from '@deepseek-ai/dsh-fs-local'
+import * as fsObservationPolicy from '@deepseek-ai/dsh-fs-observation-policy'
 import LlmRuntime, { LlmAdapter, createUserMessage } from '@deepseek-ai/dsh-llm'
 import SessionStore from '@deepseek-ai/dsh-session-store'
 import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
@@ -2194,6 +2196,66 @@ describe('Wave 3 real-runtime end-to-end coordination contracts (Scenarios 2–8
       assert.equal(rt.coordDb.getWork(root.workId).stagnationCount, 0)
       assert.equal(rt.coordDb.getWork(root.workId).progressSignature, null)
       assert.equal(rt.coordDb.getWork(root.workId).stagnationKey, null)
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('per-file lock + observation CAS replaces folder locks: concurrent Bots edit distinct files freely and serialize/reject stale same-file writes', async () => {
+    const dir = makeHome('per-file-lock')
+    writeFileSync(join(dir, 'shared.txt'), 'line-1\nline-2\n', 'utf8')
+    writeFileSync(join(dir, 'file-a.txt'), 'alpha-0\n', 'utf8')
+    writeFileSync(join(dir, 'file-b.txt'), 'beta-0\n', 'utf8')
+
+    const ctx = new Context()
+    await ctx.plugin(LocalFileSystem, { cwd: dir })
+    await ctx.plugin(fsObservationPolicy)
+    try {
+      const fsService = ctx.get('fs')
+      const actorA = { agent: { session: { id: 'bot-a' } } }
+      const actorB = { agent: { session: { id: 'bot-b' } } }
+
+      // 1. Distinct files in the same folder edit concurrently with zero contention.
+      const targetA = await fsService.resolve('file-a.txt', { cwd: dir })
+      const targetB = await fsService.resolve('file-b.txt', { cwd: dir })
+      const [statA, statB] = await Promise.all([fsService.stat(targetA), fsService.stat(targetB)])
+      ctx.emit('fs/observed', targetA, { kind: 'present', version: statA.version }, actorA)
+      ctx.emit('fs/observed', targetB, { kind: 'present', version: statB.version }, actorB)
+      const [intentA, intentB] = await Promise.all([
+        ctx.waterfall('fs/edit-intent', targetA, actorA, () => undefined),
+        ctx.waterfall('fs/edit-intent', targetB, actorB, () => undefined),
+      ])
+      await Promise.all([
+        fsService.editText(targetA, { oldString: 'alpha-0', newString: 'alpha-1', replaceAll: false }, intentA),
+        fsService.editText(targetB, { oldString: 'beta-0', newString: 'beta-1', replaceAll: false }, intentB),
+      ])
+      assert.equal(readFileSync(join(dir, 'file-a.txt'), 'utf8'), 'alpha-1\n')
+      assert.equal(readFileSync(join(dir, 'file-b.txt'), 'utf8'), 'beta-1\n')
+
+      // 2. Concurrent edits to the same file serialize under `withLock(targetKey)`:
+      //    one wins atomically and the other rejects with FS_STALE_VERSION instead of clobbering.
+      const shared = await fsService.resolve('shared.txt', { cwd: dir })
+      const sharedStat = await fsService.stat(shared)
+      ctx.emit('fs/observed', shared, { kind: 'present', version: sharedStat.version }, actorA)
+      ctx.emit('fs/observed', shared, { kind: 'present', version: sharedStat.version }, actorB)
+      const [sharedIntentA, sharedIntentB] = await Promise.all([
+        ctx.waterfall('fs/edit-intent', shared, actorA, () => undefined),
+        ctx.waterfall('fs/edit-intent', shared, actorB, () => undefined),
+      ])
+      const results = await Promise.allSettled([
+        fsService.editText(shared, { oldString: 'line-1', newString: 'line-1-from-A', replaceAll: false }, sharedIntentA),
+        fsService.editText(shared, { oldString: 'line-2', newString: 'line-2-from-B', replaceAll: false }, sharedIntentB),
+      ])
+      const fulfilled = results.filter(r => r.status === 'fulfilled')
+      const rejected = results.filter(r => r.status === 'rejected')
+      assert.equal(fulfilled.length, 1, 'exactly one concurrent edit commits')
+      assert.equal(rejected.length, 1, 'the racing edit rejects instead of silently clobbering')
+      assert.equal(rejected[0].reason?.code, 'FS_STALE_VERSION')
+      const finalText = readFileSync(join(dir, 'shared.txt'), 'utf8')
+      assert.ok(
+        finalText === 'line-1-from-A\nline-2\n' || finalText === 'line-1\nline-2-from-B\n',
+        `expected atomic single-winner content, got ${JSON.stringify(finalText)}`,
+      )
     } finally {
       await ctx.fiber.dispose()
     }
