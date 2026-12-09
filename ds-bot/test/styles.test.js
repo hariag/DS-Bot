@@ -540,3 +540,19 @@ test('Windows frameless right panel compacts drawer top and subhead below the ca
   assert.equal(mac.drawerTop.minHeight, '52px')
   assert.equal(mac.drawerTop.paddingTop, '11px')
 })
+
+test('completed timeline dock bar is hidden above the composer while active/blocked docks stay visible', async () => {
+  const { window, module } = bench([])
+  const { botOwnCss, installCompiledStyles } = module.exports
+  const { DSH_CONVERSATION_CSS } = await import('../src/client/styles-dsh.js')
+  const { document } = window
+
+  const dispose = installCompiledStyles(DSH_CONVERSATION_CSS, 'dsh-conversation')
+  try {
+    const [compiled] = tagged(document, 'dsh-conversation')
+    assert.ok(compiled.textContent.includes('.timeline-dock:has(>.timeline-dock-bar[data-status=done]){display:none!important}'))
+    assert.equal(botOwnCss(DSH_CONVERSATION_CSS).includes('.timeline-dock'), false)
+  } finally {
+    dispose()
+  }
+})
