@@ -323,6 +323,21 @@ test('Plane board summary loads 79 items without fetching relations or release m
   await assert.rejects(showComments('foreign'), { code: 'bot/not-found' })
   assert.deepEqual(target.requests, [])
 
+  // Human project identifiers (case-insensitive IDENTIFIER-<seq> and #<seq>) resolve cleanly for board_task show
+  const shownByIdent = await tool.planeBoardTool(session, { action: 'show', taskId: `LOGIN-${task.sequence_id}` })
+  assert.equal(shownByIdent.id, task.id)
+  const shownByLower = await tool.planeBoardTool(session, { action: 'show', taskId: `login-${task.sequence_id}` })
+  assert.equal(shownByLower.id, task.id)
+  const shownByHash = await tool.planeBoardTool(session, { action: 'show', taskId: `#${task.sequence_id}` })
+  assert.equal(shownByHash.id, task.id)
+  const shownCommentsByIdent = await tool.planeBoardTool(session, { action: 'show', taskId: `LOGIN-${task.sequence_id}`, includeComments: true })
+  assert.equal(shownCommentsByIdent.id, task.id)
+  assert.deepEqual(shownCommentsByIdent.commentEvidence.comments, [])
+  await assert.rejects(
+    tool.planeBoardTool(session, { action: 'show', taskId: 'LOGIN-99999' }),
+    { code: 'bot/not-found' },
+  )
+
   delete tool.planePatrolInventory
   target.requests.length = 0
   await showComments()

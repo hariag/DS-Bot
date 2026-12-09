@@ -464,3 +464,30 @@ test('dependency scan defers before launching a doomed request near deadline and
   assert.ok(relationRequests[0].includes('/c1/'))
   assert.ok(relationRequests.some(u => u.includes('/c2/')))
 })
+
+test('suppresses redundant unchanged no-op live ticks in dispatcher.jsonl and reports suppressedTicks on change', async t => {
+  const items = [makeItem(4, 'todo')]
+  const f = setup(t, { mode: 'live', items })
+  await f.tick()
+  await f.tick()
+  await f.tick()
+  await f.tick()
+  const entries1 = f.log()
+  assert.equal(entries1.length, 2, 'identical no-op live ticks must suppress after 2 confirming ticks')
+
+  // State change flushes immediately with suppressedTicks count
+  items.push(makeItem(5, 'unknown'))
+  // Reset planePollMs via direct config mutation so next tick refreshes from fetch (or change cached items via expired poll)
+  writeFileSync(join(f.dir, 'config.json'), JSON.stringify({
+    enabled: true, mode: 'live', tickMs: 100_000, planePollMs: 0,
+    baseUrl: 'https://mock.example', workspace: 'workspace', projectId: 'project', projectIdentifier: 'PROJ',
+    roles: { Engineer: 'Engineering Bot', Operations: 'Missing Bot' },
+    gates: { blockedCards: ['PROJ-4'], skipText: [] },
+    followup: { maxPerTick: 1, roomName: 'VoiceInsight 项目组', sender: '项目经理' },
+  }))
+  await f.tick()
+  const entries2 = f.log()
+  assert.equal(entries2.length, 3)
+  assert.equal(entries2[2].suppressedTicks, 2)
+  assert.equal(entries2[2].eligibility.excluded.length, 1)
+})

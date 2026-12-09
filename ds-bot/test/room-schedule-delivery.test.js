@@ -808,3 +808,41 @@ test('the native opening turn itself executes an admitted root review',async()=>
   assert.deepEqual((await f.step([m])).messages,[relay,context])
   assert.equal(f.rt.consumeSkippedPatrolTurn('root',5),false)
 })
+
+test('scheduled group board check appends unseen group messages and advances room.seen only after admission', async () => {
+  const f = fixture({ id: 'room', admin: 'pm', seq: 15, seen: { pm: 10 }, sessions: { pm: 'pm-in-room' } })
+  f.state.result = 'no-goal'
+  let saveCalls = 0
+  f.rt.saveSoon = () => { saveCalls += 1 }
+  f.rt.formatUnseenRoomMessages = (room, memberId) => {
+    assert.equal(room.id, 'room')
+    assert.equal(memberId, 'pm')
+    return { text: '架构师: @项目经理 #514 候选已就绪', seenSeq: 15, count: 1 }
+  }
+
+  await f.step([single(entry())])
+  assert.equal(f.delivered.length, 1)
+  assert.match(f.delivered[0].text, /自你上次查看以来群内的新消息.*架构师: @项目经理 #514 候选已就绪/s)
+  assert.equal(f.room.seen.pm, 15)
+  assert.equal(saveCalls, 1)
+
+  // A failed delivery must NOT advance room.seen
+  f.room.seen.pm = 15
+  f.rt.formatUnseenRoomMessages = () => ({ text: '运维工程师: #515 核对通过', seenSeq: 20, count: 1 })
+  f.rt.deliver = async () => {
+    throw Object.assign(new Error('delivery failed'), { delivered: false })
+  }
+  await assert.rejects(
+    f.step([single({ ...entry(), occurrence_at: '2026-11-19T09:30:00.000Z' })]),
+    /delivery failed/,
+  )
+  assert.equal(f.room.seen.pm, 15)
+  assert.equal(saveCalls, 1)
+
+  // Empty unseen leaves prompt unchanged (no extra section header)
+  const fEmpty = fixture({ id: 'room', admin: 'pm', seq: 15, seen: { pm: 15 }, sessions: { pm: 'pm-in-room' } })
+  fEmpty.state.result = 'no-goal'
+  fEmpty.rt.formatUnseenRoomMessages = () => ({ text: '', seenSeq: 15, count: 0 })
+  await fEmpty.step([single(entry())])
+  assert.doesNotMatch(fEmpty.delivered[0].text, /自你上次查看以来群内的新消息/)
+})

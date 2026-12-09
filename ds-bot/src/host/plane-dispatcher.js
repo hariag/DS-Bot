@@ -38,6 +38,7 @@ const DEPENDENCY_SCAN_MS = 18_000
 const DEPENDENCY_MIN_REMAINING_MS = 3_000
 const REFRESH_PLANE_TIMEOUT_MS = 25_000
 const DISPATCH_LOG_LIMIT = 32 * 1024 * 1024
+const DISPATCH_LOG_HEARTBEAT_MS = 5 * 60_000
 const FETCH_ERROR_LIMIT = 16
 const FETCH_LABEL_LIMIT = 4
 const FETCH_ERROR_NAMES = new Set(['AbortError', 'TimeoutError'])
@@ -711,6 +712,11 @@ export function install(rt) {
     })
     const logProject = entry => {
       projectStatus.decision = entry.decision
+      if (entry.decision !== 'live') {
+        state.lastLoggedFingerprint = undefined
+        state.sameFingerprintLogged = 0
+        state.suppressedLogTicks = 0
+      }
       log({ at: status.lastTickAt, mode: config.mode, project: trace, ...entry })
     }
     if (source === 'poll' && state.lastErrorStage) {
@@ -935,7 +941,39 @@ export function install(rt) {
       entry.nudgeAttempts = [...unavailableOwners].map(([id, outcome]) => ({ id, outcome }))
       const nudged = await nudge(project, picked, entry.nudgeAttempts, projectStatus, state.tokenHash)
       if (nudged.length > 0) entry.nudged = nudged
-      logProject(entry)
+      const countBy = (rows, keyFn) => {
+        const counts = new Map()
+        for (const row of rows ?? []) {
+          const k = keyFn(row)
+          counts.set(k, (counts.get(k) ?? 0) + 1)
+        }
+        return [...counts.entries()].sort((a, b) => a[0].localeCompare(b[0]))
+      }
+      const fingerprint = JSON.stringify({
+        open: entry.open,
+        dispatchDecision: entry.dispatchDecision,
+        followupDecision: entry.followupDecision,
+        lastError: projectStatus.lastError,
+        lastErrorStage: projectStatus.lastErrorStage,
+        ready: countBy(entry.ready, r => `${r.outcome ?? ''}|${r.reason ?? ''}`),
+        skipped: countBy(entry.skipped, s => `${s.reason ?? ''}|${s.detail ?? ''}`),
+        followupChecks: (entry.followupChecks ?? []).map(c => `${c.id}|${c.outcome ?? ''}|${c.reason ?? ''}`).sort(),
+      })
+      const nowMs = Date.now()
+      const isNoOpLive = config.mode === 'live' && entry.decision === 'live'
+        && !(entry.dispatched > 0) && !(entry.nudged?.length > 0) && !(entry.followups?.length > 0) && !(entry.nudgeAttempts?.length > 0)
+      if (isNoOpLive && state.lastLoggedFingerprint === fingerprint && (state.sameFingerprintLogged ?? 0) >= 2 && (nowMs - (state.lastLoggedAt ?? 0)) < DISPATCH_LOG_HEARTBEAT_MS) {
+        state.suppressedLogTicks = (state.suppressedLogTicks ?? 0) + 1
+        projectStatus.decision = entry.decision
+      } else {
+        if ((state.suppressedLogTicks ?? 0) > 0) entry.suppressedTicks = state.suppressedLogTicks
+        const same = isNoOpLive && state.lastLoggedFingerprint === fingerprint
+        state.suppressedLogTicks = 0
+        state.lastLoggedFingerprint = isNoOpLive ? fingerprint : undefined
+        state.sameFingerprintLogged = isNoOpLive ? (same ? Math.min(2, (state.sameFingerprintLogged ?? 0) + 1) : 1) : 0
+        state.lastLoggedAt = nowMs
+        logProject(entry)
+      }
     } catch (error) {
       projectStatus.lastErrorStage = error?.planeStage ?? stage
       projectStatus.lastError = error?.planeStage ? error.message : 'dispatcher stage failed'

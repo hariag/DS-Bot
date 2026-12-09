@@ -236,8 +236,12 @@ export function installRoomScheduleDelivery(rt) {
     }
     const beforeSend = blocker(target)
     if (beforeSend) return beforeSend
+    const unseen = rt.formatUnseenRoomMessages?.(room, binding.adminId)
+    const unseenBlock = unseen?.text
+      ? `\n\n自你上次查看以来群内的新消息（按时间，如有待落线、验收或交接请一并处理）：\n${unseen.text}`
+      : ''
     const text = '本群尚无群目标。按已有任务看板和授权推进，记录结果或阻碍及负责人；没有可办事项时静默结束。\n' + (binding.instructions ?? binding.prompt)
-      + (planeLinked ? `\n\n本轮 room_id=${room.id}。${planeDecisionGuidance(true)}` : '') + evidence
+      + (planeLinked ? `\n\n本轮 room_id=${room.id}。${planeDecisionGuidance(true)}` : '') + evidence + unseenBlock
     const rejected = new Error('The group or its administrator cannot receive the board check now')
     let rejection
     const checkAdmission = () => {
@@ -259,6 +263,13 @@ export function installRoomScheduleDelivery(rt) {
         beforeAdmission: checkAdmission,
         afterAdmission() {
           admitted = true
+          if (unseen?.seenSeq > 0) {
+            room.seen ??= {}
+            if (unseen.seenSeq > (room.seen[binding.adminId] ?? 0)) {
+              room.seen[binding.adminId] = unseen.seenSeq
+              rt.saveSoon?.()
+            }
+          }
           if (planeLinked) Promise.resolve(rt.beginPlanePatrolCoverage?.(target, room.id, exchangeId, planeSnapshot,
             { rateLimited:boardResult === 'plane-read-failed code=rate-limited', requireProgress:true,
               ...(binding.actionWake ? { taskId:binding.actionWake.taskId } : {}) }))

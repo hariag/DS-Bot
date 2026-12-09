@@ -556,6 +556,12 @@ export function install(rt, { createClient = createPlaneBoardClient } = {}) {
   function reviewSnapshot(binding, items, stateById) {
     const knownGroups = new Set(['backlog', 'unstarted', 'started', 'in_review', 'completed', 'cancelled'])
     const terminalWorkItemIds = new Set()
+    const idByIdentifier = new Map()
+    for (const item of items) {
+      if (!recordId(item?.id)) continue
+      const ident = item.identifier ?? (recordId(binding.identifier) && Number.isSafeInteger(item.sequence_id) ? `${binding.identifier}-${item.sequence_id}` : undefined)
+      if (typeof ident === 'string' && ident !== '') idByIdentifier.set(ident.toUpperCase(), item.id)
+    }
     const open = items.flatMap(item => {
       const group = stateById.get(stateId(item))?.group
       const state = knownGroups.has(group) ? group : 'unknown'
@@ -573,8 +579,26 @@ export function install(rt, { createClient = createPlaneBoardClient } = {}) {
       }]
     })
     return Object.defineProperty({ projectId: binding.id, open: open.length, items: open.slice(0, 40) }, 'inventory', {
-      value: { projectItemIds: new Set(items.map(item => item.id)), states: stateById, reviewItems: open, terminalWorkItemIds },
+      value: { projectItemIds: new Set(items.map(item => item.id)), idByIdentifier, states: stateById, reviewItems: open, terminalWorkItemIds },
     })
+  }
+
+  async function resolveTaskId(binding, rawId, { signal, inventory } = {}) {
+    if (typeof rawId !== 'string' || rawId.trim() === '' || rawId.trim().length > 128 || !recordId(binding.identifier)) return rawId
+    const trimmed = rawId.trim()
+    const escaped = binding.identifier.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    const match = new RegExp(`^(?:${escaped}-|#)(\\d+)$`, 'i').exec(trimmed)
+    if (!match) return rawId
+    const targetIdent = `${binding.identifier.toUpperCase()}-${match[1]}`
+    const cached = inventory?.idByIdentifier?.get(targetIdent)
+    if (cached) return cached
+    const items = await clients(binding).listWorkItems(undefined, { signal })
+    const found = items.find(item => {
+      const ident = item?.identifier ?? (Number.isSafeInteger(item?.sequence_id) ? `${binding.identifier}-${item.sequence_id}` : '')
+      return typeof ident === 'string' && ident.toUpperCase() === targetIdent
+    })
+    if (!found?.id) throw boardError('This work item is unavailable in the bound Plane project.', 'bot/not-found')
+    return found.id
   }
 
   rt.isPlanePreparationOwner = (roomId, task, owner) => {
@@ -647,7 +671,9 @@ export function install(rt, { createClient = createPlaneBoardClient } = {}) {
       throw new PlaneBoardError('rate-limited', 'Plane rate-limited this scheduled review. Read the project in a later review.')
     }
     if (args.action === 'show') {
-      const selection = { type: 'tasks', id: args.taskId }
+      const inventory = includeComments ? rt.planePatrolInventory?.(exec, roomId) : undefined
+      const resolvedId = await resolveTaskId(binding, args.taskId, { signal: exec?.signal, inventory })
+      const selection = { type: 'tasks', id: resolvedId }
       if (!includeComments) return detail(binding, selection)
       const assertCommentScope = () => {
         const room = requireRoomAccess()
@@ -662,9 +688,9 @@ export function install(rt, { createClient = createPlaneBoardClient } = {}) {
       if (result?.id !== selection.id || evidence?.source !== 'plane' || evidence.projectId !== binding.id
         || evidence.workItemId !== selection.id || typeof result.revision !== 'string'
         || evidence.workItemRevision !== result.revision || !Array.isArray(evidence.comments)) {
-        const inventory = rt.planePatrolInventory?.(exec, roomId)
+        const showInventory = inventory ?? rt.planePatrolInventory?.(exec, roomId)
         assertCommentScope()
-        result = await detail(binding, selection, undefined, { assertCommentScope, inventory })
+        result = await detail(binding, selection, undefined, { assertCommentScope, inventory: showInventory })
         rt.notePlaneReviewEvidence?.(exec, assertCommentScope(), result)
       }
       assertCommentScope()

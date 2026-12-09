@@ -401,3 +401,36 @@ test('aborted or timed-out response.json() reports cancelled or request-failed i
     code: 'invalid-response',
   })
 })
+
+test('read-only GET retries transient UND_ERR_CONNECT_TIMEOUT and ETIMEDOUT up to twice while POST never retries', async () => {
+  let getCalls = 0
+  const getClient = clientWith(({ path }) => {
+    assert.equal(path, `${base('v1')}/states/`)
+    getCalls += 1
+    if (getCalls === 1) {
+      throw new TypeError('fetch failed', {
+        cause: Object.assign(new Error('Connect Timeout Error'), { code: 'UND_ERR_CONNECT_TIMEOUT' }),
+      })
+    }
+    if (getCalls === 2) {
+      throw Object.assign(new Error('connect ETIMEDOUT'), { code: 'ETIMEDOUT' })
+    }
+    return response({ results: [{ id: 'st-1', name: 'Todo', group: 'unstarted' }] })
+  })
+  const states = await getClient.client.listStates()
+  assert.equal(getCalls, 3)
+  assert.equal(states.length, 1)
+
+  let postCalls = 0
+  const postClient = clientWith(() => {
+    postCalls += 1
+    throw new TypeError('fetch failed', {
+      cause: Object.assign(new Error('Connect Timeout Error'), { code: 'UND_ERR_CONNECT_TIMEOUT' }),
+    })
+  })
+  await assert.rejects(postClient.client.createModule({ name: 'no-retry-post' }), {
+    code: 'request-failed',
+    uncertain: true,
+  })
+  assert.equal(postCalls, 1)
+})

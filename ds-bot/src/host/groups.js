@@ -83,11 +83,12 @@ const KIND_RESIDUE = new Set(['done', 'stopped', 'cut', 'resumed', 'lookup'])
 const memberLine = record => record !== undefined && !SHOWN_ONLY.has(record.kind)
 
 const unseenWindow = (room, memberId) => {
-  const since = room.seen[memberId]
+  const log = Array.isArray(room.log) ? room.log : []
+  const since = room.seen?.[memberId]
   if (since === undefined) {
-    return { all: room.log, lines: room.log.slice(-ROOM_FIRST_LOOK) }
+    return { all: log, lines: log.slice(-ROOM_FIRST_LOOK) }
   }
-  const all = room.log.filter(line => line.seq > since && line.botId !== memberId)
+  const all = log.filter(line => line.seq > since && line.botId !== memberId)
   return { all, lines: all.slice(-ROOM_DELTA_MAX) }
 }
 const unseenLines = (room, memberId) => unseenWindow(room, memberId).lines
@@ -6430,6 +6431,23 @@ export function install(rt) {
     await ctx.sessions.flush(agent.session)
   }
   rt.greetRoom = greetRoom
+
+  rt.formatUnseenRoomMessages = (room, memberId, { maxLines = 12, maxChars = 6000 } = {}) => {
+    if (!room || !memberId) return { text: '', seenSeq: 0, count: 0 }
+    const log = Array.isArray(room.log) ? room.log : []
+    const seenSeq = Math.max(room.seq ?? 0, log.reduce((m, line) => Math.max(m, line?.seq ?? 0), 0))
+    const { all } = unseenWindow(room, memberId)
+    const filtered = all.filter(line => memberLine(line) && line.botId !== memberId)
+    if (filtered.length === 0) return { text: '', seenSeq, count: 0 }
+    const selected = filtered.slice(-maxLines)
+    const omitted = filtered.length - selected.length
+    let rendered = transcript(selected, memberText(room), line => projectRoomLine(room, line))
+    if (rendered.length > maxChars) {
+      rendered = `…（已截断，完整内容请用 read_group_chat 查阅）\n${rendered.slice(-maxChars)}`
+    }
+    const prefix = omitted > 0 ? `（另有 ${omitted} 条更早的未读群消息，可用 read_group_chat 查阅）\n` : ''
+    return { text: `${prefix}${rendered}`, seenSeq, count: filtered.length }
+  }
 
   ctx.on('llm/stream', (options, next) => {
     if (rt.isCacheAffinityRewritten?.(options) || options.sessionId === undefined || options.purpose !== undefined || rt.ownRequest(options)) return next()
