@@ -1051,6 +1051,51 @@ export function install(rt) {
               ...reconciled,
             })
           }
+        } else if (reconciled.action === 'needs_verification') {
+          if (deliveryStatus?.consumed === true) {
+            rt.markWorkDeliveredPairs?.(work, work.lastDeliveredSeq ?? work.claimedInboxSeq ?? 0, sessionId)
+          }
+          if (work.kind === 'task' && work.originKind === 'bot') {
+            try {
+              const reason = reconciled.work?.pauseReason ?? 'needs_verification'
+              const pauseCount = reconciled.work?.meta?.pauseCount ?? 1
+              const botName = rt.botOf?.(work.botId)?.name ?? work.botId
+              const tag = work.workRef ? ` #${work.workRef}` : ` (${work.workId})`
+              const text = `Delegated work${tag} on ${botName} was interrupted during a host restart and paused as needs_verification (${reason}). It will not rerun automatically; inspect its state and use cancel_work to drop it (and re-delegate if still needed).`
+              const renderedText = `[Work${work.workRef ? ` #${work.workRef}` : ''} interrupted on restart · needs_verification (${reason})]\n${text}`
+              const openCalls = coordDb.listCalls({ childWorkId: work.workId, status: 'open', limit: 20 })
+              for (const call of openCalls) {
+                const parent = coordDb.getWork(call.parentWorkId)
+                if (!parent || ['done', 'failed', 'stopped'].includes(parent.status)) continue
+                if (parent.kind === 'room_work' && (parent.originKind === 'group' || parent.originKind === 'group_report')) continue
+                coordDb.receiveMessage({
+                  workId: parent.workId,
+                  kind: 'result',
+                  dedupKey: `restart-needs-verification:${work.workId}:${pauseCount}`,
+                  senderAddress: `task:${work.workId}`,
+                  senderBotId: work.botId,
+                  callId: call.callId,
+                  bodyPreview: text.slice(0, 400),
+                  payload: {
+                    role: 'note',
+                    text,
+                    renderedText,
+                    senderName: botName,
+                    ...(work.workRef ? { workRef: work.workRef } : {}),
+                    pauseReason: reason,
+                    source: {
+                      replyTo: work.workId,
+                      ...(work.workRef ? { workRef: work.workRef } : {}),
+                      senderName: botName,
+                    },
+                  },
+                  wake: true,
+                })
+              }
+            } catch (error) {
+              rt.warn?.('ds-bot: notifying parents of held work %s failed: %s', work.workId, error?.message ?? error)
+            }
+          }
         } else if (reconciled.action === 'yielded' || deliveryStatus?.consumed === true) {
           rt.markWorkDeliveredPairs?.(work, work.lastDeliveredSeq ?? work.claimedInboxSeq ?? 0, sessionId)
         }

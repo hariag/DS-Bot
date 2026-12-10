@@ -55,7 +55,7 @@ const MAX_PLANE_PAGES = 10
 const MAX_DEPENDENCY_CHECKS = 12
 const DEPENDENCY_SCAN_MS = 18_000
 const DEPENDENCY_MIN_REMAINING_MS = 3_000
-const REFRESH_PLANE_TIMEOUT_MS = 25_000
+const REFRESH_PLANE_TIMEOUT_MS = 45_000
 const DISPATCH_LOG_LIMIT = 32 * 1024 * 1024
 const DISPATCH_LOG_HEARTBEAT_MS = 5 * 60_000
 const FETCH_ERROR_LIMIT = 16
@@ -69,7 +69,12 @@ const FETCH_ERROR_CODES = new Set([
   'SELF_SIGNED_CERT_IN_CHAIN', 'UNABLE_TO_GET_ISSUER_CERT', 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
   'ERR_TLS_CERT_ALTNAME_INVALID', 'ERR_TLS_HANDSHAKE_TIMEOUT', 'ERR_SSL_WRONG_VERSION_NUMBER', 'ERR_SSL_CERTIFICATE_VERIFY_FAILED',
 ])
-const TRANSIENT_RETRY_CODES = new Set(['ECONNRESET', 'ECONNABORTED', 'EPIPE', 'UND_ERR_SOCKET'])
+const TRANSIENT_RETRY_CODES = new Set(['ECONNRESET', 'ECONNABORTED', 'EPIPE', 'UND_ERR_SOCKET', 'UND_ERR_CONNECT_TIMEOUT', 'ETIMEDOUT'])
+const PERMANENT_TLS_CODES = new Set([
+  'CERT_HAS_EXPIRED', 'CERT_NOT_YET_VALID', 'CERT_UNTRUSTED', 'DEPTH_ZERO_SELF_SIGNED_CERT',
+  'SELF_SIGNED_CERT_IN_CHAIN', 'UNABLE_TO_GET_ISSUER_CERT', 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+  'ERR_TLS_CERT_ALTNAME_INVALID', 'ERR_SSL_WRONG_VERSION_NUMBER', 'ERR_SSL_CERTIFICATE_VERIFY_FAILED',
+])
 
 function isTransientRetryError(error) {
   const pending = new Set()
@@ -77,9 +82,11 @@ function isTransientRetryError(error) {
     if (pending.size < FETCH_ERROR_LIMIT && candidate !== null && typeof candidate === 'object') pending.add(candidate)
   }
   enqueue(error)
+  let retryable = false
   for (const candidate of pending) {
     try {
-      if (TRANSIENT_RETRY_CODES.has(candidate.code)) return true
+      if (PERMANENT_TLS_CODES.has(candidate.code)) return false
+      if (TRANSIENT_RETRY_CODES.has(candidate.code)) retryable = true
       enqueue(candidate.cause)
       if (Array.isArray(candidate.errors)) {
         for (let index = 0; index < Math.min(candidate.errors.length, FETCH_ERROR_LIMIT) && pending.size < FETCH_ERROR_LIMIT; index++) {
@@ -88,7 +95,7 @@ function isTransientRetryError(error) {
       }
     } catch { /* ignore unreadable foreign error wrappers */ }
   }
-  return false
+  return retryable
 }
 
 function waitRetry(ms, signal) {
@@ -1171,10 +1178,16 @@ export function install(rt) {
         ready: countBy(entry.ready, r => `${r.outcome ?? ''}|${r.reason ?? ''}`),
         skipped: countBy(entry.skipped, s => `${s.reason ?? ''}|${s.detail ?? ''}`),
         followupChecks: (entry.followupChecks ?? []).map(c => `${c.id}|${c.outcome ?? ''}|${c.reason ?? ''}`).sort(),
+        nudgeAttempts: countBy(entry.nudgeAttempts, a => `${a.id}|${a.outcome}`),
+        roleGapNotice: entry.roleGapNotice?.outcome ?? null,
       })
       const nowMs = Date.now()
+      const PASSIVE_NUDGE_OUTCOMES = new Set(['sender-is-owner', 'owner-not-in-room', 'room-busy'])
+      const hasActionableNudgeAttempt = (entry.nudgeAttempts ?? []).some(a => !PASSIVE_NUDGE_OUTCOMES.has(a.outcome))
+      const hasActionableRoleGapNotice = entry.roleGapNotice != null && !['cooldown', 'room-busy'].includes(entry.roleGapNotice.outcome)
       const isNoOpLive = config.mode === 'live' && entry.decision === 'live'
-        && !(entry.dispatched > 0) && !(entry.nudged?.length > 0) && !(entry.followups?.length > 0) && !(entry.nudgeAttempts?.length > 0)
+        && !(entry.dispatched > 0) && !(entry.nudged?.length > 0)
+        && !hasActionableNudgeAttempt && !hasActionableRoleGapNotice
       if (isNoOpLive && state.lastLoggedFingerprint === fingerprint && (state.sameFingerprintLogged ?? 0) >= 2 && (nowMs - (state.lastLoggedAt ?? 0)) < DISPATCH_LOG_HEARTBEAT_MS) {
         state.suppressedLogTicks = (state.suppressedLogTicks ?? 0) + 1
         projectStatus.decision = entry.decision

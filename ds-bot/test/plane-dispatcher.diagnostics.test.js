@@ -491,3 +491,52 @@ test('suppresses redundant unchanged no-op live ticks in dispatcher.jsonl and re
   assert.equal(entries2[2].suppressedTicks, 2)
   assert.equal(entries2[2].eligibility.excluded.length, 1)
 })
+
+test('suppresses repeated no-op live ticks when nudgeAttempts only contain passive sender-is-owner outcomes', async t => {
+  const staleAt = new Date(Date.now() - 120 * 60_000).toISOString()
+  const items = [makeItem(6, 'started', { updated_at: staleAt, description_html: '负责人：PM' })]
+  const f = setup(t, {
+    mode: 'live',
+    items,
+    roles: { PM: '项目经理', Engineer: 'Engineering Bot' },
+    runtime: {
+      state: { rooms: { r1: { id: 'r1', name: 'VoiceInsight 项目组', members: ['pm'] } } },
+      findBot: name => (name === '项目经理' ? { id: 'pm', name: '项目经理' } : undefined),
+      postToRoom: async () => ({ seq: 1 }),
+    },
+  })
+  await f.tick()
+  await f.tick()
+  await f.tick()
+  await f.tick()
+  const entries1 = f.log()
+  assert.equal(entries1.length, 2, 'passive sender-is-owner nudgeAttempts must suppress after 2 confirming ticks')
+  assert.deepEqual(entries1[0].nudgeAttempts, [{ id: 'PROJ-6', outcome: 'sender-is-owner' }])
+
+  // Changing card state flushes suppressedTicks count
+  items[0] = makeItem(6, 'unknown', { updated_at: staleAt, description_html: '负责人：PM' })
+  writeFileSync(join(f.dir, 'config.json'), JSON.stringify({
+    enabled: true, mode: 'live', tickMs: 100_000, planePollMs: 0,
+    baseUrl: 'https://mock.example', workspace: 'workspace', projectId: 'project', projectIdentifier: 'PROJ',
+    roles: { PM: '项目经理', Engineer: 'Engineering Bot' },
+    gates: { blockedCards: [], skipText: [] },
+    followup: { maxPerTick: 1, roomName: 'VoiceInsight 项目组', sender: '项目经理' },
+  }))
+  await f.tick()
+  const entries2 = f.log()
+  assert.equal(entries2.length, 3)
+  assert.equal(entries2[2].suppressedTicks, 2)
+})
+
+test('retries a single transient UND_ERR_CONNECT_TIMEOUT on /states/ and finishes live tick', async t => {
+  const f = setup(t, {
+    mode: 'live',
+    items: [makeItem(1, 'todo')],
+    fetchError: calls => (calls === 1 ? Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('Connect Timeout Error'), { code: 'UND_ERR_CONNECT_TIMEOUT' }) }) : undefined),
+  })
+  await f.tick()
+  const entries = f.log()
+  assert.equal(entries.length, 1)
+  assert.equal(entries[0].decision, 'live')
+  assert.equal(f.status().lastError, null)
+})

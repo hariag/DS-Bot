@@ -205,3 +205,62 @@ test('an abort that arrives before the teardown keeps the approval wait open (#3
   assert.equal(db.listWaits({ workId: 'fg:dm-appr', kind: 'approval', status: 'open' }).length, 1, 'an aborted shutdown keeps the wait open')
   assert.equal(db.listWaits({ workId: 'fg:dm-appr', kind: 'approval', status: 'cancelled' }).length, 0, 'and does not record it as cancelled')
 })
+
+test('startup reconciliation wakes non-group parent with cancel_work notice when delegated child enters needs_verification', async (t) => {
+  const home = tempHome()
+  const built = host(t, { home })
+  const caller = { id: 'pm', name: 'PM', sessionId: 'sess-pm' }
+  const callee = { id: 'worker', name: 'WorkerBot', sessionId: 'sess-worker' }
+  built.rt.state.bots = { pm: caller, worker: callee }
+  built.rt.botOf = id => (id === 'pm' ? caller : id === 'worker' ? callee : undefined)
+  built.rt.chatOf = id => (id === 'pm' ? 'sess-pm' : id === 'worker' ? 'sess-worker' : undefined)
+  built.rt.selfOf = id => (id === 'sess-pm' ? 'pm' : id === 'sess-worker' ? 'worker' : undefined)
+  built.rt.chatOwners = new Map([['sess-pm', 'pm'], ['sess-worker', 'worker']])
+  built.rt.eventsBackwards = async function* () {}
+  built.rt.kickScheduler = async () => {}
+  built.rt.queryDeliveryStatus = async () => ({
+    status: 'aborted',
+    consumed: true,
+    turn: 2,
+    cancelCause: null,
+    interruptedTools: ['run_code'],
+  })
+  installCoordDb(built.rt)
+  installResume(built.rt)
+  const db = built.rt.coordDb
+  db.ensureForegroundWork({ botId: 'pm', sessionId: 'sess-pm' })
+  const fg = db.getForegroundWork('pm')
+  db.createWork({
+    workId: 'w-child-nv',
+    workRef: 'W457',
+    botId: 'worker',
+    kind: 'task',
+    status: 'idle',
+    originKind: 'bot',
+    parentWorkId: fg.workId,
+    rootWorkId: 'w-child-nv',
+    sessionId: 'sess-worker',
+  })
+  const msg = db.receiveMessage({ workId: 'w-child-nv', kind: 'request', bodyPreview: 'do #404', payload: { text: 'do #404' } })
+  const claimed = db.claimReady({ workId: 'w-child-nv', owner: 'worker' })
+  assert.ok(claimed?.claimToken)
+  db.beginDeliveryAttempt({ workId: 'w-child-nv', claimToken: claimed.claimToken, throughSeq: msg.message.seq, sessionId: 'sess-worker' })
+  db.createCall({ callId: 'c_w457', parentWorkId: fg.workId, childWorkId: 'w-child-nv', callerBotId: 'pm', calleeBotId: 'worker' })
+  db.addWait({ workId: fg.workId, kind: 'call', targetId: 'c_w457', targetWorkId: 'w-child-nv', required: true })
+
+  await built.rt.adoptLiveWork()
+
+  const child = db.getWork('w-child-nv')
+  assert.equal(child.status, 'needs_verification')
+  assert.equal(child.pauseReason, 'interrupted_tools')
+  const notices = db.listInbox(fg.workId, { unreadOnly: true }).filter(m => m.kind === 'result')
+  assert.equal(notices.length, 1, 'parent receives waking notice for needs_verification child')
+  assert.match(notices[0].payload?.text ?? '', /#W457/)
+  assert.match(notices[0].payload?.text ?? '', /cancel_work/)
+  assert.equal(['queued', 'running'].includes(db.getWork(fg.workId).status), true)
+
+  // Re-running adoptLiveWork must remain idempotent and never duplicate the notice
+  await built.rt.adoptLiveWork()
+  const noticesAfter = db.listInbox(fg.workId, { unreadOnly: false }).filter(m => m.kind === 'result')
+  assert.equal(noticesAfter.length, 1)
+})
