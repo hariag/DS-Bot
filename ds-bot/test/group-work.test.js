@@ -9303,3 +9303,68 @@ test('a line is watched through its own room write, not another room line', asyn
   }
   void host
 })
+
+test('waiting caller with a needs_verification child is isolated from new group delegations', async (t) => {
+  const host = await start(t)
+  const room = rt.roomOf('r1')
+  const heldOpen = rt.openRoomCall(room, 'a', [rt.botOf('b')], { goalText: 'Held task' })
+  const heldCaller = heldOpen.parentWork
+  const heldChild = heldOpen.children[0].work
+  rt.coordDb.pauseWork(heldChild.workId, { status: 'needs_verification', reason: 'interrupted_turn' })
+  assert.equal(rt.coordDb.getWork(heldCaller.workId)?.status, 'waiting')
+  assert.equal(rt.coordDb.getWork(heldChild.workId)?.status, 'needs_verification')
+  assert.equal(rt.activeRoomBatchKey('ga', { role: 'room' }), undefined, 'held caller barrier must not be bound to new turns')
+  assert.equal(rt.activeRoomBatchKey('ga'), undefined, 'held caller barrier must not be bound without explicit turn trigger')
+
+  // Chief initiates a fresh delegation to Tester via delegate_work (no user post);
+  // it must open a separate caller barrier and wake Chief when Tester finishes.
+  const receipt = await host.tool('delegate_work', { to: 'Tester', goal: 'Verify independence' }, 'ga')
+  assert.match(receipt, /Called Tester/)
+  await settle(() => host.agentOf('r1').calls.length === 1)
+  const queuedPost = host.takePost()
+  const round2 = host.round('c-isolated', queuedPost)
+
+  await settle(() => host.agentOf('gc').calls.length === 1)
+  host.begin('gc')
+  host.finish('gc', 'Independent verification complete.')
+
+  await settle(() => host.agentOf('ga').calls.length === 1)
+  const wakeMsg = host.begin('ga')
+  assert.ok(wakeMsg.source?.resultRef, 'Chief must wake promptly with Tester resultRef despite held sibling caller')
+  host.finish('ga', 'Received.')
+  await waitRound(round2)
+
+  assert.equal(rt.coordDb.getWork(heldChild.workId)?.status, 'needs_verification')
+  assert.equal(rt.coordDb.getWork(heldCaller.workId)?.status, 'waiting')
+})
+
+test('settleRoomBatches settles and wakes an unblocked rw_caller that still holds unread child results', async (t) => {
+  const host = await start(t)
+  const room = rt.roomOf('r1')
+  const opened = rt.openRoomCall(room, 'a', [rt.botOf('b')], { goalText: 'Deliverable task' })
+  const callerWork = opened.parentWork
+  const childWork = opened.children[0].work
+
+  rt.coordDb.updateApiMeta(callerWork.workId, prev => ({
+    ...prev,
+    done: ['Writer'],
+    doneIds: ['b'],
+    results: [{ name: 'Writer', botId: 'b', seq: 1, worked: true }],
+  }))
+  rt.coordDb.settleWork({ workId: childWork.workId, outcome: 'done', force: true, summary: 'Finished deliverable', resultRef: 'G1' })
+  const unreadBefore = rt.coordDb.listInbox(callerWork.workId, { unreadOnly: true, includeNotes: false })
+  assert.equal(unreadBefore.filter(m => m.kind === 'result').length, 1)
+
+  await rt.settleRoomBatches()
+
+  const settledCaller = rt.coordDb.getWork(callerWork.workId)
+  assert.equal(settledCaller?.status, 'done', 'caller with unread child results must settle done, not stopped')
+  const unreadAfter = rt.coordDb.listInbox(callerWork.workId, { unreadOnly: true, includeNotes: false })
+  assert.equal(unreadAfter.length, 0, 'unread child results must be acked when waking caller')
+  assert.equal(host.agentOf('r1').calls.length, 1, 'settleRoomBatches must post the queued result wake to the room')
+  const wakePost = host.takePost()
+  assert.equal(wakePost.source?.askedBy, 'a')
+  assert.equal(wakePost.source?.batch, callerWork.workId)
+  assert.equal(wakePost.source?.route?.kind, 'result')
+  assert.deepEqual(wakePost.source?.wakeSnapshot?.names, ['Writer'])
+})

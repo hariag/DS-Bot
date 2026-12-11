@@ -1471,6 +1471,15 @@ export function install(rt) {
 
   const isHeldRoomStatus = status => status === 'paused' || status === 'needs_verification' || status === 'stopping'
 
+  const hasHeldOpenChildWait = (workId, handle = existingDb()) => {
+    if (handle === null || handle.isClosed?.() || !workId) return false
+    return handle.listWaits({ workId, kind: 'call', status: 'open', limit: 100 }).some((w) => {
+      if (!w.targetWorkId) return false
+      const target = handle.getWork(w.targetWorkId)
+      return target !== undefined && isHeldRoomStatus(target.status)
+    })
+  }
+
   const hasActiveRoomCalls = (roomId, { memberIds, ignoreTaskId, ignoreBotId, waitingForUser } = {}) => {
     const works = listActiveRoomWorks(roomId)
     const room = rt.roomOf(roomId)
@@ -1526,7 +1535,15 @@ export function install(rt) {
       }
       // Cycle detection on pure reads, before anything is written. When no reusable caller
       // barrier exists yet, the caller's active room works still capture its wait chain.
-      const reusableCaller = parentWorkId !== undefined
+      const effectiveParentWorkId = (() => {
+        if (parentWorkId === undefined) return undefined
+        const candidate = getRoomWork(parentWorkId)
+        if (candidate !== undefined && isCallerWork(candidate) && hasHeldOpenChildWait(candidate.workId, handle)) {
+          return undefined
+        }
+        return parentWorkId
+      })()
+      const reusableCaller = effectiveParentWorkId !== undefined
         ? undefined
         : handle.listWorks({
             botId: callerBotId,
@@ -1535,8 +1552,9 @@ export function install(rt) {
             status: 'waiting',
             limit: 20,
           }).filter(w => isCallerWork(w)
+            && !hasHeldOpenChildWait(w.workId, handle)
             && (callerExchangeId === undefined || w.meta?.callerExchangeId === callerExchangeId))[0]
-      const cycleCallerWorkId = parentWorkId ?? reusableCaller?.workId
+      const cycleCallerWorkId = effectiveParentWorkId ?? reusableCaller?.workId
       for (const { peer } of admitted) {
         if (waitsOnMember(handle, room.id, callerBotId, peer.id, cycleCallerWorkId !== undefined ? { callerWorkId: cycleCallerWorkId } : {})) {
           return { cycle: true, target: peer, parentWork: undefined }
@@ -1571,7 +1589,7 @@ export function install(rt) {
         return { cycle: false, duplicate: true, duplicates, parentWork: undefined, children: [], kickTargets }
       }
       const chainWork = ensureRoomChainWork(handle, room, callerBotId)
-      let parentWork = parentWorkId ? getRoomWork(parentWorkId) : (reusableCaller ?? undefined)
+      let parentWork = effectiveParentWorkId ? getRoomWork(effectiveParentWorkId) : (reusableCaller ?? undefined)
       if (parentWork === undefined) {
         const callerId = `rw_caller_${randomUUID()}`
         parentWork = handle.createWork({
@@ -2132,10 +2150,11 @@ export function install(rt) {
     // an open top-level `rw_caller_*` this member opened via `delegate_work` during this turn.
     if (info?.role === 'room' && info.askedBy === undefined) {
       const works = listActiveRoomWorks(owner.roomId, { botId: owner.botId })
-      return works.find(w => isCallerWork(w) && openChildWaitsOf(w.workId).length > 0)?.workId
+      return works.find(w => isCallerWork(w) && openChildWaitsOf(w.workId).length > 0 && !hasHeldOpenChildWait(w.workId))?.workId
     }
     const works = listActiveRoomWorks(owner.roomId, { botId: owner.botId })
-    return works.find(isCallWork)?.workId ?? works[0]?.workId
+    return works.find(w => isCallWork(w) && !isHeldRoomStatus(w.status))?.workId
+      ?? works.find(w => isCallerWork(w) && !hasHeldOpenChildWait(w.workId))?.workId
   }
   rt.activeRoomBatchKey = activeWorkIdForSession
 
@@ -3328,7 +3347,33 @@ export function install(rt) {
         }
         await settleRoomCallWork(room, work.workId, 'stopped', { member })
       } else if (isCallerWork(work) && openChildWaitsOf(work.workId).length === 0) {
-        handle.stopWork(work.workId, { reason: 'Orphaned caller room work after restart' })
+        const unreadResults = unreadChildResultsOf(work.workId)
+        const wake = unreadResults.length > 0 ? wakeSnapshotOfParent(work.workId) : undefined
+        if (unreadResults.length > 0 && wake !== undefined && member !== undefined && room.members.includes(member.id)) {
+          const maxSeq = unreadResults.reduce((m, r) => Math.max(m, r.seq), 0)
+          const failureOnly = wake.failures?.length > 0
+          handle.settleWork({
+            workId: work.workId,
+            outcome: failureOnly ? 'failed' : 'done',
+            force: true,
+            ...(maxSeq > 0 ? { ackThroughSeq: maxSeq } : {}),
+            summary: failureOnly ? finishedNote(wake) : `Collected ${wake.names.join(', ')}`,
+          })
+          const carrier = rt.botOf(wake.results.at(-1)?.botId ?? unreadResults.at(-1)?.senderBotId) ?? member
+          wokenThisPass.add(work.workId)
+          await postToRoom(room, carrier, '', {
+            late: true,
+            ...resultRelayStatus(wake),
+            askedBy: member.id,
+            batch: work.workId,
+            route: roomResult(member.id, work.workId),
+            parentWorkId: work.workId,
+            wakeSnapshot: wake,
+            resultOnly: true,
+          }).catch(err => rt.warn('ds-bot: waking group caller %s with unread child results failed: %s', work.workId, err))
+        } else {
+          handle.stopWork(work.workId, { reason: 'Orphaned caller room work after restart' })
+        }
       }
     }
     const activeIds = new Set(active.map(work => work.workId))
