@@ -3,10 +3,9 @@
 // main.mjs asks the questions, in the dialog.update.* copy of start/text.mjs.
 
 const CHECK_EVERY_MS = 4 * 60 * 60_000
-export const RELEASES_URL = 'https://api.github.com/repos/Fei-Craft/DS-Bot/releases?per_page=100'
-export const LATEST_RELEASE_API_URL = 'https://api.github.com/repos/Fei-Craft/DS-Bot/releases/latest'
-// Where a user downloads the newest version by hand.
-export const RELEASE_PAGE = 'https://github.com/Fei-Craft/DS-Bot/releases/latest'
+export const UPDATE_REPO = 'hariag/DS-Bot'
+export const RELEASES_URL = `https://api.github.com/repos/${UPDATE_REPO}/releases?per_page=100`
+export const LATEST_RELEASE_API_URL = `https://api.github.com/repos/${UPDATE_REPO}/releases/latest`
 const MB = 1024 * 1024
 
 const NAMED_ENTITIES = {
@@ -236,7 +235,7 @@ function stateHolder(log, initial = { phase: 'checking' }) {
 
 // `asset` names the release asset of this install (default: the macOS zip); a release without
 // it does not count.
-export function watchReleases({ current, arch, fetch = globalThis.fetch, ask, open, feed = RELEASES_URL, log = console, asset, autoUpdate = true, channel }) {
+export function watchReleases({ current, arch, fetch = globalThis.fetch, ask, open, feed = RELEASES_URL, log = console, asset, autoUpdate = true, channel, resolveRelease }) {
   const assetName = asset ?? (version => `DS-Bot-${version}-mac-${arch}.zip`)
   let auto = autoUpdate !== false
   let activeChannel = normalizeUpdateChannel(channel) ?? defaultUpdateChannel(current)
@@ -244,56 +243,66 @@ export function watchReleases({ current, arch, fetch = globalThis.fetch, ask, op
   let asked
   let checkSeq = 0
   let latest = Promise.resolve(null)
-  const holder = stateHolder(log, { phase: auto ? 'checking' : 'idle', autoUpdate: auto, channel: activeChannel })
-  const set = (next) => { holder.set({ ...next, autoUpdate: auto, channel: activeChannel }) }
+  const mode = resolveRelease ? { manualInstall: true } : {}
+  const holder = stateHolder(log, { phase: auto ? 'checking' : 'idle', autoUpdate: auto, channel: activeChannel, ...mode })
+  const set = (next) => { holder.set({ ...next, autoUpdate: auto, channel: activeChannel, ...mode }) }
   const run = ({ manual = false } = {}) => {
     const seq = ++checkSeq
     const channelForCheck = activeChannel
     set({ phase: 'checking' })
     latest = (async () => {
       try {
-        const response = await fetch(feed, {
-          headers: { accept: 'application/vnd.github+json', 'user-agent': `DS-Bot/${current}` },
-        })
-        if (seq !== checkSeq) return null
-        if (!response.ok) {
-          log.error(`DS Bot: update check failed: HTTP ${String(response.status)}`)
-          set({ phase: 'failed' })
-          return null
-        }
-        const releases = await response.json()
-        if (seq !== checkSeq) return null
-        if (!Array.isArray(releases)) {
-          log.error('DS Bot: update check failed: releases response is not an array')
-          set({ phase: 'failed' })
-          return null
-        }
-        const allowPrerelease = channelForCheck === 'alpha'
         let found
-        const consider = (release) => {
-          if (release === null || typeof release !== 'object' || release.draft === true
-            || (release.prerelease === true && !allowPrerelease)) return
-          const version = typeof release.tag_name === 'string' ? release.tag_name.replace(/^v/u, '') : ''
-          if (!isEligibleUpdate(version, current, channelForCheck)) return
-          if (!Array.isArray(release.assets) || !release.assets.some(entry => entry?.name === assetName(version))) return
-          if (!isHttpsPage(release.html_url)) {
-            log.error('DS Bot: update check failed: release page URL is not HTTPS')
-            return
+        if (resolveRelease) {
+          found = await resolveRelease(channelForCheck) ?? undefined
+          if (seq !== checkSeq) return null
+          if (found?.unavailable) {
+            set({ phase: 'unavailable' })
+            return null
           }
-          const notes = summarizeReleaseNotes(release.body)
-          if (found === undefined || isNewer(version, found.version)) {
-            found = { version, page: release.html_url, ...(notes ? { notes } : {}) }
-          }
-        }
-        for (const release of releases) consider(release)
-        if (found === undefined && !allowPrerelease && feed === RELEASES_URL && releases.length >= 100) {
-          const latestResponse = await fetch(LATEST_RELEASE_API_URL, {
+        } else {
+          const response = await fetch(feed, {
             headers: { accept: 'application/vnd.github+json', 'user-agent': `DS-Bot/${current}` },
           })
           if (seq !== checkSeq) return null
-          if (latestResponse.ok) {
-            consider(await latestResponse.json())
+          if (!response.ok) {
+            log.error(`DS Bot: update check failed: HTTP ${String(response.status)}`)
+            set({ phase: 'failed' })
+            return null
+          }
+          const releases = await response.json()
+          if (seq !== checkSeq) return null
+          if (!Array.isArray(releases)) {
+            log.error('DS Bot: update check failed: releases response is not an array')
+            set({ phase: 'failed' })
+            return null
+          }
+          const allowPrerelease = channelForCheck === 'alpha'
+          const consider = (release) => {
+            if (release === null || typeof release !== 'object' || release.draft === true
+              || (release.prerelease === true && !allowPrerelease)) return
+            const version = typeof release.tag_name === 'string' ? release.tag_name.replace(/^v/u, '') : ''
+            if (!isEligibleUpdate(version, current, channelForCheck)) return
+            if (!Array.isArray(release.assets) || !release.assets.some(entry => entry?.name === assetName(version))) return
+            if (!isHttpsPage(release.html_url)) {
+              log.error('DS Bot: update check failed: release page URL is not HTTPS')
+              return
+            }
+            const notes = summarizeReleaseNotes(release.body)
+            if (found === undefined || isNewer(version, found.version)) {
+              found = { version, page: release.html_url, ...(notes ? { notes } : {}) }
+            }
+          }
+          for (const release of releases) consider(release)
+          if (found === undefined && !allowPrerelease && feed === RELEASES_URL && releases.length >= 100) {
+            const latestResponse = await fetch(LATEST_RELEASE_API_URL, {
+              headers: { accept: 'application/vnd.github+json', 'user-agent': `DS-Bot/${current}` },
+            })
             if (seq !== checkSeq) return null
+            if (latestResponse.ok) {
+              consider(await latestResponse.json())
+              if (seq !== checkSeq) return null
+            }
           }
         }
         if (found === undefined) {

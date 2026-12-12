@@ -38,7 +38,7 @@ export function ownAppRow(ownApp) {
   if (ownApp === null || typeof ownApp !== 'object') return null
   const version = typeof ownApp.version === 'string' ? ownApp.version : ''
   switch (ownApp.phase) {
-    case 'idle': return { hint: ownApp.autoUpdate === false ? t('Automatic updates are off.') : null, button: 'check' }
+    case 'idle': return { hint: ownApp.autoUpdate === false ? t(ownApp.manualInstall ? 'Automatic update checks are off.' : 'Automatic updates are off.') : null, button: 'check' }
     case 'checking': return { hint: t('Checking for updates…'), button: null }
     case 'current': return { hint: t('Up to date'), button: 'check' }
     case 'downloading': return { hint: t('Downloading {version}…', { version }), button: null }
@@ -47,6 +47,7 @@ export function ownAppRow(ownApp) {
       button: 'restart',
     }
     case 'available': return { hint: t('{version} is available', { version }), button: ownApp.canDownload === true ? 'download' : 'open' }
+    case 'unavailable': return { hint: t('Updates are not offered for this install.'), button: 'check' }
     case 'failed': return { hint: t('Could not check for updates.'), button: 'check' }
     default: return null
   }
@@ -99,7 +100,7 @@ export function AboutPage({ useUpdate, actions, run, Section, Row, Switch = null
       : ownRow?.button === 'download'
         ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => run(actions.downloadOwnApp()) }, t('Download'))
         : ownRow?.button === 'open'
-          ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => run(actions.openOwnApp()) }, t('Download'))
+          ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => run(actions.openOwnApp()) }, t(update.ownApp.manualInstall ? 'Open' : 'Download'))
           : null
   const botControl = ownRow !== null ? ownControl
     : phase === 'installed' || phase === 'updated' || update.source === 'app' ? null
@@ -114,6 +115,7 @@ export function AboutPage({ useUpdate, actions, run, Section, Row, Switch = null
         ? h('button', { type: 'button', className: 'bt-fb-primary', disabled: dshPhase === 'installing', onClick: () => run(actions.installDshUpdate()) },
             dshPhase === 'installing' ? t('Updating…') : dshPhase === 'failed' ? t('Try again') : t('Update'))
         : null
+  const autoUpdateLabel = t(update.ownApp?.manualInstall ? 'Automatic update checks' : 'Automatic updates')
   const repo = update.repoUrl
   return [
     h('div', { key: 'hero', className: 'bt-about-hero' },
@@ -131,8 +133,8 @@ export function AboutPage({ useUpdate, actions, run, Section, Row, Switch = null
     h(Section, { key: 'updates', title: t('Updates') },
       h(Row, { label: 'DS Bot', hint: ownRow?.hint ?? botHint(update) }, botControl, update.available && update.notesUrl ? h('a', linkProps(update.notesUrl), t("What's new")) : null),
       ownRow !== null && Switch && typeof update.ownApp?.autoUpdate === 'boolean'
-        ? h(Row, { label: t('Automatic updates') },
-            h(Switch, { label: t('Automatic updates'), on: update.ownApp.autoUpdate, onChange: on => run(actions.setOwnAppAutoUpdate(on)) }))
+        ? h(Row, { label: autoUpdateLabel },
+            h(Switch, { label: autoUpdateLabel, on: update.ownApp.autoUpdate, onChange: on => run(actions.setOwnAppAutoUpdate(on)) }))
         : null,
       ownRow !== null && typeof update.ownApp?.channel === 'string' && typeof actions.setOwnAppUpdateChannel === 'function'
         ? h(Row, { label: t('Update channel') },

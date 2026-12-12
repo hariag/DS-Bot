@@ -1835,6 +1835,8 @@ export const ZH = {
   'Restart to update': '重启更新',
   '{version} is available': '{version} 已发布',
   'Installed from a local folder; update it there.': '从本地文件夹安装，请在那里更新。',
+  'Automatic update checks': '自动检查更新',
+  'Automatic update checks are off.': '自动检查更新已关闭。',
   'Updates are not offered for this install.': '这种安装方式不提供更新。',
   'Updates come with the DS Bot app.': '随 DS Bot 应用一起更新。',
   Links: '链接',

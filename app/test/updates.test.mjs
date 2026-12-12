@@ -90,7 +90,7 @@ describe('watchReleases', () => {
     t.after(updates.stop)
     assert.equal(await updates.latest(), null)
     assert.deepEqual(calls[0], {
-      url: 'https://api.github.com/repos/Fei-Craft/DS-Bot/releases?per_page=100',
+      url: 'https://api.github.com/repos/hariag/DS-Bot/releases?per_page=100',
       options: { headers: { accept: 'application/vnd.github+json', 'user-agent': 'DS-Bot/0.1.7' } },
     })
 
@@ -1043,8 +1043,8 @@ describe('update channels and anti-rollback', () => {
     const found = await updates.latest()
     assert.equal(found?.version, '0.4.8')
     assert.deepEqual(urls, [
-      'https://api.github.com/repos/Fei-Craft/DS-Bot/releases?per_page=100',
-      'https://api.github.com/repos/Fei-Craft/DS-Bot/releases/latest',
+      'https://api.github.com/repos/hariag/DS-Bot/releases?per_page=100',
+      'https://api.github.com/repos/hariag/DS-Bot/releases/latest',
     ])
   })
 })

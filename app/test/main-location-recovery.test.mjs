@@ -10,7 +10,7 @@ import { installHooks } from './helpers/register.mjs'
 process.env.HOME = paths.root
 process.env.USERPROFILE = paths.root
 process.env.DSH_HOME = join(paths.root, 'dsh')
-process.env.DS_BOT_UPDATE_URL = 'data:application/json,%5B%5D'
+process.env.DS_BOT_UPDATE_URL = 'http://127.0.0.1:1/test-feed'
 delete process.env.DS_BOT_HOME
 
 await installHooks()

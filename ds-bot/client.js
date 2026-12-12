@@ -2773,6 +2773,8 @@ var init_zh = __esm({
       "Restart to update": "重启更新",
       "{version} is available": "{version} 已发布",
       "Installed from a local folder; update it there.": "从本地文件夹安装，请在那里更新。",
+      "Automatic update checks": "自动检查更新",
+      "Automatic update checks are off.": "自动检查更新已关闭。",
       "Updates are not offered for this install.": "这种安装方式不提供更新。",
       "Updates come with the DS Bot app.": "随 DS Bot 应用一起更新。",
       Links: "链接",
@@ -72069,7 +72071,7 @@ function ownAppRow(ownApp) {
   const version2 = typeof ownApp.version === "string" ? ownApp.version : "";
   switch (ownApp.phase) {
     case "idle":
-      return { hint: ownApp.autoUpdate === false ? t("Automatic updates are off.") : null, button: "check" };
+      return { hint: ownApp.autoUpdate === false ? t(ownApp.manualInstall ? "Automatic update checks are off." : "Automatic updates are off.") : null, button: "check" };
     case "checking":
       return { hint: t("Checking for updates…"), button: null };
     case "current":
@@ -72083,6 +72085,8 @@ function ownAppRow(ownApp) {
       };
     case "available":
       return { hint: t("{version} is available", { version: version2 }), button: ownApp.canDownload === true ? "download" : "open" };
+    case "unavailable":
+      return { hint: t("Updates are not offered for this install."), button: "check" };
     case "failed":
       return { hint: t("Could not check for updates."), button: "check" };
     default:
@@ -72135,7 +72139,7 @@ function AboutPage({ useUpdate, actions, run: run2, Section: Section2, Row: Row4
   const dshNew = showsDshRow(dsh, update.app);
   const dshShown = dshNew && dsh.available;
   const ownRow = update.source === "app" ? ownAppRow(update.ownApp) : null;
-  const ownControl = ownRow?.button === "restart" ? (0, import_react63.createElement)("button", { type: "button", className: "bt-fb-primary", onClick: () => run2(actions.installOwnApp()) }, t("Restart to update")) : ownRow?.button === "check" ? (0, import_react63.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => run2(actions.checkOwnApp()) }, t("Check for updates")) : ownRow?.button === "download" ? (0, import_react63.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => run2(actions.downloadOwnApp()) }, t("Download")) : ownRow?.button === "open" ? (0, import_react63.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => run2(actions.openOwnApp()) }, t("Download")) : null;
+  const ownControl = ownRow?.button === "restart" ? (0, import_react63.createElement)("button", { type: "button", className: "bt-fb-primary", onClick: () => run2(actions.installOwnApp()) }, t("Restart to update")) : ownRow?.button === "check" ? (0, import_react63.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => run2(actions.checkOwnApp()) }, t("Check for updates")) : ownRow?.button === "download" ? (0, import_react63.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => run2(actions.downloadOwnApp()) }, t("Download")) : ownRow?.button === "open" ? (0, import_react63.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => run2(actions.openOwnApp()) }, t(update.ownApp.manualInstall ? "Open" : "Download")) : null;
   const botControl = ownRow !== null ? ownControl : phase === "installed" || phase === "updated" || update.source === "app" ? null : update.available || phase === "installing" ? (0, import_react63.createElement)(
     "button",
     { type: "button", className: "bt-fb-primary", disabled: phase === "installing", onClick: () => run2(actions.installUpdate()) },
@@ -72146,6 +72150,7 @@ function AboutPage({ useUpdate, actions, run: run2, Section: Section2, Row: Row4
     { type: "button", className: "bt-fb-primary", disabled: dshPhase === "installing", onClick: () => run2(actions.installDshUpdate()) },
     dshPhase === "installing" ? t("Updating…") : dshPhase === "failed" ? t("Try again") : t("Update")
   ) : null;
+  const autoUpdateLabel = t(update.ownApp?.manualInstall ? "Automatic update checks" : "Automatic updates");
   const repo = update.repoUrl;
   return [
     (0, import_react63.createElement)(
@@ -72179,8 +72184,8 @@ function AboutPage({ useUpdate, actions, run: run2, Section: Section2, Row: Row4
       (0, import_react63.createElement)(Row4, { label: "DS Bot", hint: ownRow?.hint ?? botHint(update) }, botControl, update.available && update.notesUrl ? (0, import_react63.createElement)("a", linkProps(update.notesUrl), t("What's new")) : null),
       ownRow !== null && Switch2 && typeof update.ownApp?.autoUpdate === "boolean" ? (0, import_react63.createElement)(
         Row4,
-        { label: t("Automatic updates") },
-        (0, import_react63.createElement)(Switch2, { label: t("Automatic updates"), on: update.ownApp.autoUpdate, onChange: (on) => run2(actions.setOwnAppAutoUpdate(on)) })
+        { label: autoUpdateLabel },
+        (0, import_react63.createElement)(Switch2, { label: autoUpdateLabel, on: update.ownApp.autoUpdate, onChange: (on) => run2(actions.setOwnAppAutoUpdate(on)) })
       ) : null,
       ownRow !== null && typeof update.ownApp?.channel === "string" && typeof actions.setOwnAppUpdateChannel === "function" ? (0, import_react63.createElement)(
         Row4,
