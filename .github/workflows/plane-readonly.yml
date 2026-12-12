@@ -1,0 +1,72 @@
+name: Isolated Plane read-only check
+
+on:
+  push:
+    branches: ["automation/plane-readonly"]
+    paths: [".plane-readonly/trigger"]
+
+permissions: {}
+
+concurrency:
+  group: plane-readonly-check
+  cancel-in-progress: false
+
+jobs:
+  check:
+    if: github.repository_id == '1452166713' && github.ref == 'refs/heads/automation/plane-readonly' && github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    environment: plane-readonly
+    steps:
+      - name: Verify Plane authentication without returning identity details
+        env:
+          PLANE_ORIGIN: ${{ secrets.PLANE_READONLY_ORIGIN }}
+          PLANE_KEY: ${{ secrets.PLANE_READONLY_API_KEY }}
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          import urllib.error
+          import urllib.request
+
+          def outcome(label, code=1):
+              print(label)
+              raise SystemExit(code)
+
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, req, fp, code, msg, headers, newurl):
+                  return None
+
+          key = os.environ.pop("PLANE_KEY", "")
+          origin = os.environ.pop("PLANE_ORIGIN", "")
+          if not origin or not key:
+              outcome("PLANE_READONLY_SECRET_MISSING")
+          if hashlib.sha256(origin.encode("utf-8")).hexdigest() != "d0a8e02f07c9b5aeb02efa2ab0deaa559648825f2be45406b4e7d4e08007fc66":
+              outcome("PLANE_READONLY_ORIGIN_REJECTED")
+          if not key.startswith("plane_api_") or not key.isascii() or not key.isprintable():
+              outcome("PLANE_READONLY_CREDENTIAL_REJECTED")
+          try:
+              req = urllib.request.Request(
+                  origin + "/api/v1/users/me/",
+                  headers={"X-API-Key": key, "Accept": "application/json"},
+                  method="GET",
+              )
+              with urllib.request.build_opener(NoRedirect()).open(req, timeout=18) as res:
+                  if res.status != 200:
+                      outcome("PLANE_READONLY_HTTP_FAILURE")
+                  body = res.read(65537)
+                  if len(body) > 65536:
+                      outcome("PLANE_READONLY_REPLY_REJECTED")
+                  obj = json.loads(body)
+                  if not isinstance(obj, dict) or not isinstance(obj.get("id"), str) or not obj["id"]:
+                      outcome("PLANE_READONLY_REPLY_REJECTED")
+          except urllib.error.HTTPError as exc:
+              if exc.code in (401, 403):
+                  outcome("PLANE_READONLY_AUTH_REJECTED")
+              outcome("PLANE_READONLY_HTTP_FAILURE")
+          except (ValueError, OSError):
+              outcome("PLANE_READONLY_NETWORK_OR_REPLY_FAILURE")
+          outcome("PLANE_READONLY_AUTH_OK", 0)
+          PY
