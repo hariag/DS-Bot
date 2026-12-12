@@ -49,8 +49,6 @@ jobs:
           key: runtime-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('app/scripts/primary-runtime.lock.json') }}
       - name: Build Windows x64 installer without publishing
         run: npm run dist -- --win nsis --x64
-      - name: Smoke-test the packaged app
-        run: node scripts/check-packed.mjs
       - name: Prepare installer checksum and provenance
         shell: pwsh
         run: |
@@ -72,3 +70,5 @@ jobs:
             app/dist-pack/BUILD.txt
           if-no-files-found: error
           retention-days: 7
+      - name: Smoke-test the packaged app
+        run: node scripts/check-packed.mjs
