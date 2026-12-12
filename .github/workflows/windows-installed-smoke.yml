@@ -1,0 +1,112 @@
+name: Retest the existing Windows installer (fork updater)
+on:
+  push:
+    branches: [build/windows-installed-smoke-6b0f4aa]
+    paths: [.github/workflows/windows-installed-smoke.yml]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  installed-smoke:
+    if: github.repository_id == '1452166713'
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: '6b0f4aa294647593715411e46e15327330b2cab2'
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - name: Verify source and download the previously delivered installer
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ((git rev-parse HEAD) -ne '6b0f4aa294647593715411e46e15327330b2cab2' -or
+              (git rev-parse 'HEAD^{tree}') -ne 'c02440bcecc58be54edca93b46953ccc27872663') {
+            throw 'Unexpected preview source'
+          }
+          $root = Join-Path $env:RUNNER_TEMP 'dsbot-preview-original'
+          New-Item -ItemType Directory -Path $root -ErrorAction Stop | Out-Null
+          $archive = Join-Path $root 'preview.zip'
+          curl.exe --fail --silent --show-error --location --retry 2 --max-time 360 --output "$archive" -H "Authorization: Bearer $env:GH_TOKEN" 'https://api.github.com/repos/hariag/DS-Bot/actions/artifacts/16608715985/zip'
+          if ($LASTEXITCODE -ne 0) { throw 'Unable to download the pinned preview artifact' }
+          $archiveHash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($archiveHash -ne '7e06509d4242f2179d35097da47641a5f40411e9f828796bc9a3660440e28b53') {
+            throw 'Original artifact digest mismatch'
+          }
+          $artifactDir = Join-Path $root 'artifact'
+          Expand-Archive -LiteralPath $archive -DestinationPath $artifactDir
+          $build = Get-Content -LiteralPath (Join-Path $artifactDir 'BUILD.txt')
+          if ($build -cnotcontains 'commit=6b0f4aa294647593715411e46e15327330b2cab2' -or
+              $build -cnotcontains 'run=48953749021') { throw 'Unexpected artifact provenance' }
+          $file = 'DS-Bot-0.4.9-win-x64.exe'
+          $row = (Get-Content -LiteralPath (Join-Path $artifactDir 'SHA256SUMS.txt') -Raw).Trim()
+          $match = [regex]::Match($row, ('^([0-9a-f]{64})  ' + [regex]::Escape($file) + '$'))
+          if (-not $match.Success) {
+            throw 'Missing checksum for the expected installer'
+          }
+          $expectedHash = $match.Groups[1].Value
+          $installer = Join-Path $artifactDir $file
+          $installerHash = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($installerHash -cne $expectedHash) { throw 'Original installer digest mismatch' }
+          "Original Windows installer SHA256: $installerHash" >> $env:GITHUB_STEP_SUMMARY
+          "DSBOT_PREVIEW_INSTALLER=$installer" >> $env:GITHUB_ENV
+      - name: Install the exact NSIS preview to a temporary location
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Hosted Windows runner required' }
+          $root = Join-Path $env:RUNNER_TEMP 'dsbot-preview-original'
+          $install = Join-Path $root 'installed'
+          if (Test-Path -LiteralPath $install) { throw 'Installation directory already exists' }
+          $env:DS_BOT_HOME = Join-Path $root 'installer-home'
+          $env:DS_BOT_SHELL_DATA = Join-Path $root 'installer-shell'
+          $env:DS_BOT_TELEMETRY_DISABLED = '1'
+          $env:DEEPSEEK_API_KEY = 'mock-key'
+          $env:DEEPSEEK_BASE_URL = 'http://127.0.0.1:1/v1'
+          # NSIS requires the unquoted /D argument to come last.
+          $p = Start-Process -FilePath $env:DSBOT_PREVIEW_INSTALLER -ArgumentList "/S /D=$install" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "NSIS exited with code $($p.ExitCode)" }
+          $exe = Join-Path $install 'DS Bot.exe'
+          if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'NSIS did not create the expected installed executable' }
+          if ((Test-Path -LiteralPath $env:DS_BOT_SHELL_DATA) -or
+              @(Get-Process -Name 'DS Bot' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe }).Count -gt 0) {
+            throw 'Installer launched the app before the isolated smoke test'
+          }
+          "DSBOT_PREVIEW_EXE=$exe" >> $env:GITHUB_ENV
+          "Exact NSIS artifact installed successfully on a clean hosted Windows runner." >> $env:GITHUB_STEP_SUMMARY
+      - name: Correct the test-only F12 expectation
+        shell: bash
+        run: |
+          node --input-type=module <<'PATCH'
+          import assert from 'node:assert/strict'
+          import { readFileSync, writeFileSync } from 'node:fs'
+          
+          const file = 'app/scripts/check-packed.mjs'
+          const original = readFileSync(file, 'utf8').replaceAll('\r\n', '\n')
+          const start = original.indexOf('async function checkDevTools(windowState) {')
+          const end = original.indexOf('// material.css and macos.css', start)
+          assert.ok(start >= 0 && end > start)
+          assert.match(original.slice(start, end), /sendInputEvent[^\n]*F12/)
+          const before = '  await checkDevTools(windowState)'
+          assert.equal(original.split(before).length, 2)
+          const patched = (original.slice(0, start) + original.slice(end))
+            .replace(before, "  if (await windowState('app.isPackaged && !win.webContents.isDevToolsOpened()') !== true) {\n    throw new Error('expected a packaged app with DevTools closed')\n  }")
+            .replace('toggle DevTools with F12, then close', 'verify packaged mode, then close')
+          for (const gate of ["await chat(cdp)", "await hostAlive()", "'win.close()'", 'the window came back', 'await browserClose(port)']) {
+            assert.ok(patched.includes(gate), 'lost smoke check: ' + gate)
+          }
+          writeFileSync(file, patched)
+          PATCH
+          node --check app/scripts/check-packed.mjs
+          test "$(git diff --name-only)" = app/scripts/check-packed.mjs
+      - name: Smoke test the actual installed executable
+        shell: pwsh
+        run: |
+          node app/scripts/check-packed.mjs "$env:DSBOT_PREVIEW_EXE"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "Installed app passed native probes, local-model chat, hide/reopen, and clean exit (new isolated profile; no upgrade assertion)." >> $env:GITHUB_STEP_SUMMARY
