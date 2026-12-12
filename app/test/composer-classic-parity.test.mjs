@@ -1280,3 +1280,38 @@ test('Failed send protects in-flight image URLs across unmount, re-keys restored
   mod.pruneFailedSends(['b2'])
   assert.equal(revokedUrls.includes(b2Url), true, 'pruneFailedSends revokes held preview URLs when a chat is deleted')
 })
+
+test('the bottom queue dock stays in the active composer and disappears when that session drains', async () => {
+  const entry = (id, title) => ({ id, content: [{ type: 'text', text: title }], source: { kind: 'user' } })
+  const team = makeTeam({ running: true, queues: {
+    b1: [entry('one', 'queue only in first chat')],
+    b2: [entry('two', 'queue only in second chat')],
+  } })
+  const inst = mount(mod.Chat, { sessionId: 'b1', team })
+  const hasClass = (node, cls) => String(node.props?.className ?? '').split(/\s+/u).includes(cls)
+  const docks = tree => all(tree, node => hasClass(node, 'dsb-queue-dock'))
+  try {
+    const render = sessionId => inst.render({ sessionId, team })
+    let tree = render('b1')
+    const composer = all(tree, node => hasClass(node, 'dsb-composer-root'))[0]
+    assert.ok(composer)
+    assert.equal(docks(tree).length, 1)
+    assert.equal(docks(composer).length, 1, 'the dock belongs to the bottom composer, not the transcript')
+    assert.match(textOf(docks(composer)[0]), /queue only in first chat/u)
+    assert.doesNotMatch(textOf(docks(composer)[0]), /queue only in second chat/u)
+
+    tree = render('b2')
+    assert.equal(docks(tree).length, 1)
+    assert.match(textOf(docks(tree)[0]), /queue only in second chat/u)
+    assert.doesNotMatch(textOf(docks(tree)[0]), /queue only in first chat/u)
+
+    team.queues.b2 = []
+    await tick()
+    tree = render('b2')
+    assert.equal(docks(tree).length, 0, 'a running session with an empty queue has no empty bar')
+    assert.equal(all(tree, node => node.type === 'textarea' && node.props?.['data-bt-composer-input'] === '').length, 1)
+    assert.match(textOf(docks(render('b1'))[0]), /queue only in first chat/u)
+  } finally {
+    inst.unmount()
+  }
+})

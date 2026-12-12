@@ -250,6 +250,12 @@ jobs:
         with:
           path: ds-bot/dev/harness/node_modules
           key: ${{ steps.harness-cache.outputs.cache-primary-key }}
+      - name: Run fork board and recovery regressions
+        if: matrix.shard == 1 && github.repository == 'hariag/DS-Bot'
+        run: |
+          node ../scripts/check-fork-regression-tests.mjs
+          npm run test:board-host
+          node --import ./test/harness-resolve.mjs --test --test-timeout=120000 --test-force-exit test/legacy-review-service.test.mjs test/remote-change-watch.test.mjs
       - name: Run unit tests (shard ${{ matrix.shard }}/3)
         run: node --import ./test/harness-resolve.mjs --test --test-shard=${{ matrix.shard }}/3 --test-timeout=120000 --test-force-exit "test/*.test.js"
       - name: Lint

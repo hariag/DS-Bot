@@ -2382,6 +2382,16 @@ test('Transcript TurnRail indexes non-empty DM and group anchors, ignores empty 
     assert.equal(previewStrong?.props?.children?.[0], 'First prompt', 'empty turn=1 wrapper must not swallow prompt text')
     marks[0].props.onClick()
     assert.deepEqual(plain(scrolled), [{ turn: 1, opts: { block: 'center', behavior: 'smooth' } }], 'click must scroll the first visible element for turn 1')
+    const visibleMarks = () => all(tree(), n => n.props?.className === 'dsb-turn-mark')
+    assert.equal(visibleMarks()[0].props['aria-current'], 'true')
+    visibleMarks()[1].props.onFocus()
+    const tooltip = all(tree(), n => n.props?.role === 'tooltip').find(n => n.props?.className === 'dsb-turn-preview')
+    assert.equal(tooltip?.props.children[0].props.children[0], 'Second prompt', 'keyboard focus previews its own turn')
+    visibleMarks()[1].props.onClick()
+    assert.deepEqual(plain(scrolled.at(-1)), { turn: 2, opts: { block: 'center', behavior: 'smooth' } })
+    const active = visibleMarks().filter(m => m.props['aria-current'] === 'true')
+    assert.equal(active.length, 1)
+    assert.equal(active[0].props['data-turn'], 2)
   } finally {
     unmount()
   }
