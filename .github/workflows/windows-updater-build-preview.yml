@@ -1,0 +1,74 @@
+name: Windows installer preview (fork updater)
+on:
+  push:
+    branches: [build/windows-fork-updater-6b0f4aa]
+permissions:
+  contents: read
+jobs:
+  windows-x64:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    env:
+      EXPECTED_SOURCE: '6b0f4aa294647593715411e46e15327330b2cab2'
+      ELECTRON_BUILDER_COMPRESSION_LEVEL: '1'
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: '6b0f4aa294647593715411e46e15327330b2cab2'
+          persist-credentials: false
+      - name: Verify exact merged source
+        shell: pwsh
+        run: |
+          $commit = git rev-parse HEAD
+          if ($commit -ne $env:EXPECTED_SOURCE) { throw "Unexpected source: $commit" }
+          $tree = git rev-parse 'HEAD^{tree}'
+          if ($tree -ne 'c02440bcecc58be54edca93b46953ccc27872663') { throw "Unexpected source tree: $tree" }
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - name: Install locked build dependencies
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+        run: npm ci --no-fund --no-audit
+      - name: Verify the fork updater
+        shell: bash
+        run: |
+          npm run build
+          node --test test/fork-updates.test.mjs test/main-fork-update.test.mjs
+      - name: Seed Electron download checksums
+        run: node scripts/seed-electron-checksums.mjs
+      - name: Restore the locked runtime archives
+        uses: actions/cache/restore@v4
+        with:
+          path: app/build/runtime-cache
+          key: runtime-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('app/scripts/primary-runtime.lock.json') }}
+      - name: Build Windows x64 installer without publishing
+        run: npm run dist -- --win nsis --x64
+      - name: Smoke-test the packaged app
+        run: node scripts/check-packed.mjs
+      - name: Prepare installer checksum and provenance
+        shell: pwsh
+        run: |
+          $installers = @(Get-ChildItem -Path dist-pack -File -Filter 'DS-Bot-*-win-x64.exe')
+          if ($installers.Count -ne 1) { throw "Expected exactly one Windows x64 installer" }
+          $installer = $installers[0]
+          $sha = (Get-FileHash -Path $installer.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          $signature = (Get-AuthenticodeSignature -FilePath $installer.FullName).Status
+          "$sha  $($installer.Name)" | Set-Content dist-pack/SHA256SUMS.txt -Encoding ascii
+          "commit=$env:EXPECTED_SOURCE`nrun=$env:GITHUB_RUN_ID`nsignature=$signature" | Set-Content dist-pack/BUILD.txt -Encoding ascii
+          "$($installer.Name) | SHA256 $sha | Authenticode $signature" >> $env:GITHUB_STEP_SUMMARY
+      - name: Upload Windows x64 installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: DS-Bot-Windows-x64-6b0f4aa
+          path: |
+            app/dist-pack/DS-Bot-*-win-x64.exe
+            app/dist-pack/SHA256SUMS.txt
+            app/dist-pack/BUILD.txt
+          if-no-files-found: error
+          retention-days: 7
