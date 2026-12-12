@@ -134,7 +134,7 @@ const preferredSystemLanguage = () => pickPreferredLanguageTag(
 let BotBrowserGuests, partitionOf, BotViews, isBotId, probeSource, importFromBrowser, launchBrowserForDebug, listSources, SAFARI_FULL_DISK_ACCESS_URL, safariContainerLibrary, applyCookies, applyImportToTargets, seedOriginsInPartition, CookieImports, parseCookieFile
 let downloadSaver, chooseLocations, defaultPlaces, lang, pickerLabels, pickRoot, programFolder, saveLocations, teamIn, teamsAt, tx, HostProcess
 let copySessions, findTeam, importTeam, restoreSessions, teamInUse, teamSizes, userDshHome, copyData, copyReason, moveProblem, BUNDLES, CHECK_PROFILE, INSTALL_ANCHOR, PROFILE, RETIRED_BUNDLES, ImportFlow
-let watchReleases, watchUpdates, RELEASE_PAGE, createMacUpdater, resolveMacAppBundle, readUpdatePrefs, writeAutoUpdate, writeUpdateChannel, normalizeUpdateChannel, getDshRuntimeVersion, electronUpdater
+let watchReleases, watchUpdates, FORK_RELEASE_PAGE, forkReleaseResolver, forkVersionForApp, createMacUpdater, resolveMacAppBundle, readUpdatePrefs, writeAutoUpdate, writeUpdateChannel, normalizeUpdateChannel, getDshRuntimeVersion, electronUpdater
 
 let mainWindow
 let mainReady = false
@@ -557,11 +557,12 @@ async function prepare() {
 }
 
 async function loadModules() {
-  const [browser, views, sources, cookies, cookieFiles, downloads, firstRun, hostProcess, imports, flows, moves, profile, updatesModule, macUpdaterModule, updatePrefsModule, boot, updater] = await Promise.all([
+  const [browser, views, sources, cookies, cookieFiles, downloads, firstRun, hostProcess, imports, flows, moves, profile, updatesModule, macUpdaterModule, updatePrefsModule, boot, updater, forkUpdatesModule, bundledBot] = await Promise.all([
     import('./bot-browser.mjs'), import('./bot-views.mjs'), import('./browser-sources.mjs'), import('./cookie-import.mjs'),
     import('./cookie-parse.mjs'), import('./downloads.mjs'), import('./first-run.mjs'), import('./host-process.mjs'),
     import('./import.mjs'), import('./import-flow.mjs'), import('./move-data.mjs'), import('./profile.mjs'), import('./updates.mjs'),
     import('./mac-updater.mjs'), import('./update-prefs.mjs'), import('@deepseek-ai/dsh-app-boot'), import('electron-updater'),
+    import('./fork-updates.mjs'), import('ds-bot/package.json', { with: { type: 'json' } }),
   ])
   ;({ BotBrowserGuests, partitionOf } = browser)
   ;({ BotViews, isBotId } = views)
@@ -575,7 +576,9 @@ async function loadModules() {
   ;({ ImportFlow } = flows)
   ;({ copyData, copyReason, moveProblem } = moves)
   ;({ BUNDLES, CHECK_PROFILE, INSTALL_ANCHOR, PROFILE, RETIRED_BUNDLES } = profile)
-  ;({ watchReleases, watchUpdates, RELEASE_PAGE } = updatesModule)
+  ;({ watchReleases, watchUpdates } = updatesModule)
+  ;({ FORK_RELEASE_PAGE, forkReleaseResolver } = forkUpdatesModule)
+  forkVersionForApp = version => forkUpdatesModule.installedForkVersion(version, bundledBot.default.version)
   ;({ createMacUpdater, resolveMacAppBundle } = macUpdaterModule)
   ;({ readUpdatePrefs, writeAutoUpdate, writeUpdateChannel, normalizeUpdateChannel } = updatePrefsModule)
   ;({ getDshRuntimeVersion } = boot)
@@ -1895,15 +1898,40 @@ async function runMove(to, workspace) {
 
 const updatePrefsFile = () => join(app.getPath('userData'), 'update-prefs.json')
 
-// Windows, writable macOS .app bundles and Linux AppImages update themselves; read-only or
-// translocated macOS installs and Linux debs ask to download the new version. Throwaway runs
-// check only a given feed and never ask.
+// Public updates only offer a release page. Native in-place updates remain available for
+// explicit packaging test feeds; throwaway runs without a test feed do not check.
 function startUpdates() {
-  const feed = process.env.DS_BOT_UPDATE_URL || undefined
   const throwaway = Boolean(process.env.DS_BOT_HOME)
+  const source = process.env.DS_BOT_UPDATE_URL
+  let feed
+  if (source) {
+    if (throwaway) feed = source
+    else {
+      try {
+        const url = new URL(source)
+        if (url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) feed = source
+      } catch { /* ignore invalid or non-local overrides on normal installs */ }
+    }
+  }
   if (!app.isPackaged || (throwaway && feed === undefined)) return undefined
   const currentVersion = app.getVersion()
-  const { autoUpdate, channel } = readUpdatePrefs(updatePrefsFile(), currentVersion)
+  const prefsVersion = feed === undefined ? currentVersion.split('+')[0] : currentVersion
+  const { autoUpdate, channel } = readUpdatePrefs(updatePrefsFile(), prefsVersion)
+  // Native updater feeds are kept only for the explicit loopback/throwaway package checks.
+  // Public fork releases can preserve the base version in latest.yml and the installer name.
+  // Do not feed those manifests to an updater that cannot order the fork suffix safely.
+  if (feed === undefined) {
+    const forkVersion = forkVersionForApp(currentVersion)
+    return watchReleases({
+      current: forkVersion, channel, autoUpdate,
+      resolveRelease: forkReleaseResolver({
+        current: forkVersion, platform: process.platform, arch: process.arch,
+        appImage: Boolean(process.env.APPIMAGE), fetch: routedFetch,
+      }),
+      ask: (version, info) => downloadPrompt.prompt(version, info),
+      open: url => electronShell.openExternal(url),
+    })
+  }
   if (process.platform === 'darwin') {
     const bundle = resolveMacAppBundle(process.execPath)
     if (bundle.eligible) {
@@ -2764,7 +2792,7 @@ async function offerUpdate(mine) {
 function updateAct(name) {
   if (!failed) return
   if (name === 'manualDownload' || offered?.page) {
-    const page = offered?.page ?? RELEASE_PAGE
+    const page = offered?.page ?? FORK_RELEASE_PAGE
     if (!process.env.DS_BOT_HOME) void electronShell.openExternal(page)
     return
   }

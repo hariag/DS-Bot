@@ -2343,3 +2343,44 @@ test('General and Shortcuts switch as discrete tabs instead of stacking on one s
     }
   })
 })
+
+test('About DS Bot checks and opens a fork release, without exposing an installer action', async () => {
+  const code = await loadBundle(`export { AboutPage } from './src/client/about.js'
+    export { createUpdateController } from './src/client/team-core/actions.js'`)
+  await withGlobals(async () => {
+    const harness = makeStatefulReact()
+    const mod = { exports: {} }
+    new Function('module', 'exports', 'require', code)(mod, mod.exports, id => (
+      id === '@deepseek-ai/dsh-client-ui-primitives' ? primitivesStub : id === 'react-dom' ? { createPortal: el => el } : harness.React
+    ))
+    const { AboutPage, createUpdateController } = mod.exports
+    const h = harness.React.createElement
+    const calls = []
+    const actions = { ...createUpdateController({
+      getOwnAppUpdates: () => ({ check: () => calls.push('check'), open: () => calls.push('open') }),
+    }).actions, repoStars: async () => null }
+    const Section = ({ children }) => h('section', null, children)
+    const Row = ({ label, hint, children }) => h('div', null, label, hint, children)
+    const Switch = ({ label }) => h('span', null, label)
+    const render = (phase, version) => harness.render(h(AboutPage, {
+      useUpdate: select => select({ source: 'app', ownApp: { phase, version, manualInstall: true, autoUpdate: false } }),
+      actions, run: result => result, Section, Row, Switch,
+    }))
+    try {
+      const byText = (tree, label) => findAll(tree, node => node.type === 'button' && textOf(node) === label)
+      const idle = render('idle')
+      assert.match(textOf(idle), /Automatic update checks/)
+      byText(idle, 'Check for updates')[0].props.onClick()
+      const available = render('available', '0.4.9+aios.20261211.2')
+      assert.match(textOf(available), /0\.4\.9\+aios\.20261211\.2 is available/)
+      assert.equal(byText(available, 'Download').length, 0)
+      assert.equal(byText(available, 'Restart to update').length, 0)
+      byText(available, 'Open')[0].props.onClick()
+      const unavailable = render('unavailable')
+      assert.match(textOf(unavailable), /Updates are not offered for this install/)
+      assert.deepEqual(calls, ['check', 'open'])
+    } finally {
+      harness.unmount()
+    }
+  })
+})

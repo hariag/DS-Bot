@@ -132,5 +132,5 @@ deb:
 # so the build itself never publishes (--publish never).
 publish:
   provider: github
-  owner: Fei-Craft
+  owner: hariag
   repo: DS-Bot

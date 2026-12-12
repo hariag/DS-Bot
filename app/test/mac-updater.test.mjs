@@ -820,8 +820,8 @@ describe('createMacUpdater (real macOS bundle contract)', { skip: process.platfo
     assert.equal(result.isUpdateAvailable, true)
     assert.equal(result.updateInfo.version, '0.4.8')
     assert.deepEqual(urls, [
-      'https://api.github.com/repos/Fei-Craft/DS-Bot/releases?per_page=100',
-      'https://api.github.com/repos/Fei-Craft/DS-Bot/releases/latest',
+      'https://api.github.com/repos/hariag/DS-Bot/releases?per_page=100',
+      'https://api.github.com/repos/hariag/DS-Bot/releases/latest',
     ])
   })
 })

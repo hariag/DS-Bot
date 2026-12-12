@@ -25,7 +25,7 @@ export const waitFor = async (check, what, timeout = 10_000) => {
  *   places; whether the tray notice was answered already; a first run keeps its places unchosen,
  *   so that it asks
  */
-export const startApp = async ({ packaged = true, saved = {}, acknowledged = true, firstRun = false } = {}) => {
+export const startApp = async ({ packaged = true, saved = {}, acknowledged = true, firstRun = false, forkUpdates = false } = {}) => {
   const home = mkdtempSync(join(tmpdir(), 'ds-bot-main-home-'))
   const workspace = join(home, 'workspace')
   mkdirSync(workspace, { recursive: true })
@@ -33,9 +33,9 @@ export const startApp = async ({ packaged = true, saved = {}, acknowledged = tru
   if (!firstRun) writeFileSync(join(paths.userData, 'locations.json'), JSON.stringify({ dataDir: home, workspace, ...saved }))
   if (acknowledged) writeFileSync(join(paths.userData, 'tray-close-acknowledged'), '')
   hold()
-  // macOS asks GitHub Releases unless a feed is given, which a test must never fetch. Keep any
-  // feed a test set itself, and answer with an empty release list otherwise.
-  if (process.platform === 'darwin') process.env.DS_BOT_UPDATE_URL ??= 'data:application/json,%5B%5D'
+  // Existing native-updater tests use the explicit loopback test feed; fork tests
+  // exercise the normal route with a mocked GitHub response.
+  if (!forkUpdates) process.env.DS_BOT_UPDATE_URL ??= 'http://127.0.0.1:1/test-feed'
   await import('../../src/main.mjs')
   // The app is a packaged one, so that it has an updater. The flag comes after the start,
   // because a packaged app starts on the canonical path of its own.

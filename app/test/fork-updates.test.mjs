@@ -1,0 +1,108 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { forkReleaseResolver, installedForkVersion } from '../src/fork-updates.mjs'
+import { watchReleases } from '../src/updates.mjs'
+
+const api = 'https://api.github.com/repos/hariag/DS-Bot/releases?per_page=100&page='
+const site = 'https://github.com/hariag/DS-Bot/releases'
+const current = '0.4.6+aios.20261204.1'
+const release = (version, suffix = 'win-x64.exe', fileVersion = version.split('+')[0]) => {
+  const tag = `v${version}`
+  const name = `DS-Bot-${fileVersion}-${suffix}`
+  return {
+    tag_name: tag, draft: false, prerelease: version.includes('-alpha.'), html_url: 'https://wrong.example',
+    assets: [{ name, browser_download_url: `${site}/download/${encodeURIComponent(tag)}/${name}`, state: 'uploaded', size: 123 }],
+  }
+}
+const resolver = (releases, options = {}) => forkReleaseResolver({
+  current, platform: 'win32', arch: 'x64',
+  fetch: async (url, init) => {
+    assert.equal(url, `${api}1`)
+    assert.equal(init.redirect, 'error')
+    return Response.json(releases)
+  },
+  ...options,
+})
+
+test('same-base AIOS builds stay monotonic even when dates and serials do not sort as text', async () => {
+  const versions = ['0.4.5+aios.20261208.99', current, '0.4.6+aios.20261203.100', '0.4.6+aios.20261205.2',
+    '0.4.6+aios.20261205.11', '0.4.6+aios.20261205.2', '0.4.6+aios.20261204.99', '0.4.6']
+  const result = await resolver(versions.map(version => release(version)))('stable')
+  assert.deepEqual(result, { version: '0.4.6+aios.20261205.11', page: `${site}/tag/v0.4.6%2Baios.20261205.11` })
+  assert.equal(await resolver([release(current), release('0.4.5+aios.20261205.1')])('stable'), null)
+  assert.equal(await resolver([release(current)], { current: '0.4.9+aios.20261211.1' })('stable'), null)
+})
+
+test('ambiguous bare version is not offered a same-base installer; bundled revision needs matching base', async () => {
+  assert.deepEqual(await resolver([release(current)], { current: '0.4.6' })('stable'), { unavailable: true })
+  assert.equal(installedForkVersion('0.4.6', current), current)
+  assert.equal(installedForkVersion('0.4.7', current), '0.4.7')
+  assert.equal(installedForkVersion('0.4.6-alpha.1', current), '0.4.6-alpha.1')
+  assert.equal(installedForkVersion('0.4.6+aios.20261204.2', current), '0.4.6+aios.20261204.2')
+  assert.equal(installedForkVersion('0.4.6', '0.4.6+other'), '0.4.6')
+})
+
+test('channels exclude drafts, unknown versions and same-core prerelease-to-stable rollbacks', async () => {
+  const stable = release('0.4.8')
+  const build = release('0.4.8+aios.20261205.12')
+  const prerelease = release('0.4.8-alpha.9')
+  const candidates = [prerelease, stable, { ...release('9.0.0'), draft: true }, release('5.0.0+other'), build]
+  assert.equal((await resolver(candidates)('stable')).version, '0.4.8+aios.20261205.12')
+  assert.equal((await resolver(candidates)('alpha')).version, '0.4.8+aios.20261205.12')
+  assert.equal((await resolver([release('0.4.8-alpha.11'), prerelease, stable], { current: '0.4.8-alpha.8' })('alpha')).version, '0.4.8-alpha.11')
+  assert.equal(await resolver([prerelease])('stable'), null)
+})
+
+test('only valid exact fork assets match the packaged format and architecture', async () => {
+  const next = '0.4.7'
+  const win = release(next)
+  assert.deepEqual(await resolver([win], { platform: 'darwin', arch: 'arm64' })('stable'), { unavailable: true })
+  assert.deepEqual(await resolver([win], { arch: 'ia32', fetch: () => assert.fail('unsupported platform queried') })('stable'), { unavailable: true })
+  for (const [options, asset] of [
+    [{ platform: 'darwin', arch: 'arm64' }, 'mac-arm64.zip'],
+    [{ platform: 'darwin', arch: 'x64' }, 'mac-x64.zip'],
+    [{ platform: 'linux', appImage: true }, 'linux-x64.AppImage'],
+    [{ platform: 'linux' }, 'linux-amd64.deb'],
+  ]) {
+    assert.equal((await resolver([win, release(next, asset)], options)('stable')).version, next)
+  }
+  for (const url of [
+    win.assets[0].browser_download_url.replace('hariag', 'Fei-Craft'),
+    win.assets[0].browser_download_url.replace('github.com', 'github.com.other.example'),
+    win.assets[0].browser_download_url.replace('https://', 'https://user@'),
+    win.assets[0].browser_download_url.replace('v0.4.7', 'v0.4.6'),
+    win.assets[0].browser_download_url.replace('https://', 'http://'),
+    `${win.assets[0].browser_download_url}?redirect=1`,
+  ]) {
+    assert.deepEqual(await resolver([{ ...win, assets: [{ ...win.assets[0], browser_download_url: url }] }])('stable'), { unavailable: true })
+  }
+})
+
+test('an older pinned/nonmatching release does not mask a newer compatible one on another page', async () => {
+  const seen = []
+  const find = resolver([], { fetch: async url => {
+    seen.push(url)
+    return Response.json(seen.length === 1
+      ? [release('0.4.7'), ...Array(99).fill(release('0.4.10', 'mac-arm64.zip'))]
+      : [release('0.4.8')])
+  } })
+  assert.equal((await find('stable')).version, '0.4.8')
+  assert.deepEqual(seen, [`${api}1`, `${api}2`])
+})
+
+test('network, quota and malformed responses settle failed; concurrent clicks coalesce', async () => {
+  for (const response of [new Response('', { status: 403 }), Response.json({ message: 'bad' }), null]) {
+    let requests = 0
+    const resolveRelease = resolver([], { fetch: async () => {
+      requests += 1
+      if (response === null) throw new Error('redirect refused')
+      return response
+    } })
+    const watcher = watchReleases({ current, resolveRelease, autoUpdate: false, log: { error() {} } })
+    watcher.check()
+    watcher.check()
+    await watcher.latest()
+    assert.equal(requests, 1)
+    assert.equal(watcher.state().phase, 'failed')
+  }
+})
