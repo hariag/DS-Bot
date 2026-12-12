@@ -83,6 +83,20 @@ export const STORAGE_MANIFEST = Object.freeze([
 
   // --- SQLite databases (transactional runtime vs mutable rebuildable index/aggregate) ---
   entry({
+    name: 'board-v1',
+    scope: 'bot-home',
+    kind: 'dir',
+    owner: 'src/host/board-service.js',
+    writeDiscipline: 'dir-entries',
+    writeLeaseRequired: true,
+    recovery: 'Contains the original task, coordination and attachment stores. Board operations validate scope and revisions before mutating them.',
+    rebuildable: false,
+    hideFromBots: true,
+    moveWithData: true,
+    privacyTier: 'host',
+    privacyShared: true,
+  }),
+  entry({
     name: 'coordination.sqlite',
     scope: 'bot-home',
     kind: 'file',
@@ -948,6 +962,11 @@ export function derivePrivacyLists() {
       .filter(item => item.scope === 'bot-home' && item.kind === 'file' && item.privacyTier === 'host')
       .flatMap(expandFileEntry),
   )
+  const hostProtectedBotHomeDirs = uniqueFrozen(
+    STORAGE_MANIFEST
+      .filter(item => item.scope === 'bot-home' && item.kind === 'dir' && item.privacyTier === 'host')
+      .map(item => item.name),
+  )
   const hostProtectedDshHomeFiles = uniqueFrozen(
     STORAGE_MANIFEST
       .filter(item => item.scope === 'dsh-home' && item.kind === 'file' && item.privacyTier === 'host')
@@ -981,6 +1000,7 @@ export function derivePrivacyLists() {
     apiProtectedPrefixes,
     apiProtectedDirs,
     hostProtectedBotHomeFiles,
+    hostProtectedBotHomeDirs,
     hostProtectedDshHomeFiles,
     hostProtectedDshHomeDirs,
     hostRunCodeHomeFileNames,

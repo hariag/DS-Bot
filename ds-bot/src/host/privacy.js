@@ -6555,7 +6555,10 @@ export function install(rt) {
       ...PRIVACY_LISTS.hostProtectedBotHomeFiles.map(rel => joinManifestPath(rt.home, rel)),
       ...dshRoots.flatMap(root => PRIVACY_LISTS.hostProtectedDshHomeFiles.map(rel => joinManifestPath(root, rel))),
     ].filter(Boolean)
-    const rawDirs = dshRoots.flatMap(root => PRIVACY_LISTS.hostProtectedDshHomeDirs.map(rel => joinManifestPath(root, rel)))
+    const rawDirs = [
+      ...PRIVACY_LISTS.hostProtectedBotHomeDirs.map(rel => joinManifestPath(rt.home, rel)),
+      ...dshRoots.flatMap(root => PRIVACY_LISTS.hostProtectedDshHomeDirs.map(rel => joinManifestPath(root, rel))),
+    ].filter(Boolean)
     const rawContainers = [rt.home, ...dshRoots].filter(Boolean)
     const [fileLists, dirLists, containerLists] = await Promise.all([
       Promise.all([...new Set(rawFiles)].map(file => spellings(file, memo))),

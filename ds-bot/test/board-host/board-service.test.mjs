@@ -1032,9 +1032,12 @@ test('no private Bot is needed to block direct board path reads by a Bot', async
   }
   installPrivacy(rt)
   const next = () => 'allowed'
-  await assert.rejects(hook({ name:'read', agent:{ id:'bot-session' }, arguments:{ file_path:'/safe/bot/board-v1/tasks.sqlite' } }, next), /private/)
-  await assert.rejects(hook({ name:'bash', agent:{ id:'bot-session' }, arguments:{ command:'cat ~/.dsh/bot/board-v1/tasks.sqlite' } }, next), /private/)
-  assert.equal(await hook({ name:'read', agent:{ id:'instance-user' }, arguments:{ file_path:'/safe/bot/board-v1/tasks.sqlite' } }, next), 'allowed')
+  const read = (id, file_path) => hook({ name:'read', agent:{ id }, arguments:{ file_path } }, next)
+  await assert.rejects(read('bot-session', '/safe/bot/board-v1/tasks.sqlite'), /host state/)
+  await assert.rejects(read('bot-session', '/safe/bot/board-v1/tasks.sqlite-wal'), /host state/)
+  await assert.rejects(hook({ name:'bash', agent:{ id:'bot-session' }, arguments:{ command:'cat /safe/bot/board-v1/tasks.sqlite' } }, next), /host state/)
+  assert.equal(await read('bot-session', '/work/board-v1/tasks.sqlite'), 'allowed', 'unrelated workspace data remains readable')
+  assert.equal(await read('instance-user', '/safe/bot/board-v1/tasks.sqlite'), 'allowed')
 })
 
 test('release endpoints create, order, assign, start and cancel a release', async t => {
