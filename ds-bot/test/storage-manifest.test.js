@@ -193,6 +193,7 @@ test('privacy.js derives host protection lists from storage-manifest.js and prot
   for (const file of ['state.json', 'state.lock', 'secrets.json', 'secrets.lock', 'phone.json', 'plugin-kill-list.json', '.env']) {
     assert.ok(lists.hostProtectedBotHomeFiles.includes(file), `hostProtectedBotHomeFiles missing ${file}`)
   }
+  assert.ok(lists.hostProtectedBotHomeDirs.includes('board-v1'))
   assert.equal(lists.hostRunCodeHomeFileNames.includes('.env'), false, '.env stays excluded from bare run_code fallback')
   assert.ok(lists.hostRunCodeHomeFileNames.includes('phone.json'))
   assert.ok(lists.hostRunCodeHomeFileNames.includes('plugin-kill-list.json'))

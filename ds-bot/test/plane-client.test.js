@@ -525,3 +525,41 @@ test('Plane board restores the same cancelled work item and assigns it to a late
   assert.equal(commands[1].releaseId, 'v4')
   assert.deepEqual(commands[1].add, ['captcha'])
 })
+
+test('a late Plane summary for the previous group cannot replace the selected group or its detail scope', async t => {
+  const rooms = [{ id: 'room-a', name: 'Group A' }, { id: 'room-b', name: 'Group B' }]
+  const projects = { 'room-a': project('a', 'Project A'), 'room-b': project('b', 'Project B') }
+  const task = title => ({ id: 'same-id', identifier: 'TASK-1', title, revision: 'rev-1', dependencies: [] })
+  const summary = (linked, title) => reply({ project: linked, tasks: [task(title)], states: [], releases: [] })
+  let pending
+  let pendingSignal
+  const view = await fixture(t, ({ endpoint, payload }, signal) => {
+    const linked = projects[payload.scope.id]
+    if (endpoint === 'plane-board-source') return reply({ kind: 'plane', project: linked })
+    if (endpoint === 'plane-board-detail') {
+      assert.equal(payload.expectedProjectId, linked.id)
+      return reply(task('Detail from B'))
+    }
+    assert.equal(endpoint, 'plane-board-view')
+    assert.equal(payload.summary, true)
+    if (linked.id === 'b') return summary(linked, 'Current B work')
+    pendingSignal = signal
+    return new Promise(resolve => { pending = resolve })
+  })
+  await view.render(h(PlaneBoardEntry, { rooms, roomId: 'room-a', close() {} }))
+  assert.ok(pending)
+  await view.render(h(PlaneBoardEntry, { rooms, roomId: 'room-b', close() {} }))
+  const dialog = () => document.querySelector('[role=dialog]')
+  assert.match(dialog().textContent, /Project B.*Current B work/u)
+  assert.equal(pendingSignal.aborted, true)
+  // The fixture intentionally returns a valid old response even after its signal aborted.
+  await act(async () => pending(summary(projects['room-a'], 'Late A work')))
+  assert.match(dialog().textContent, /Project B.*Current B work/u)
+  assert.doesNotMatch(dialog().textContent, /Late A work/u)
+  await view.clickText('Details')
+  assert.deepEqual(view.requests.at(-1), {
+    endpoint: 'plane-board-detail',
+    payload: { scope: { kind: 'room', id: 'room-b' }, expectedProjectId: 'b', type: 'tasks', id: 'same-id' },
+  })
+  assert.equal(document.querySelector('input[required]').value, 'Detail from B')
+})
