@@ -1,6 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { parseRole, roleFromLabels, roleFromModules, resolveRole, gateReason, computeReady, score, loadConfig, dependencyRefs, DEFAULTS } from '../src/host/plane-dispatcher.js'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { parseRole, roleFromLabels, roleFromModules, roleFromMemberRecord, roleFromAssignees, resolveRole, gateReason, computeReady, score, loadConfig, dependencyRefs, install, DEFAULTS } from '../src/host/plane-dispatcher.js'
 
 const states = {
   todo: { id: 'todo', group: 'unstarted', name: 'Todo' },
@@ -194,4 +197,115 @@ test('computeReady reports every open work item without a mapped role, parents i
   assert.deepEqual(roleViolations.map(v => [v.id, v.parent, v.reason]), [['TOKENFACT-1', true, 'no-role'], ['TOKENFACT-4', false, 'role-unmapped:神秘角色']])
   const withModule = computeReady(items, states, { ...managedConfig, roles: { 前端开发: '前端开发', 神秘角色: '' } }, new Date('2026-12-03T00:00:00Z'), {}, { p1: '后端开发' })
   assert.deepEqual(withModule.roleViolations.map(v => v.id), ['TOKENFACT-4'])
+})
+
+test('roleFromAssignees and computeReady resolve Plane assignees via memberRoles with owner > label > assignee > module precedence', () => {
+  const memberRoles = {}
+  for (const m of [
+    { member: { id: 'm-fe', display_name: 'frontend', email: 'frontend@ops.fanttec.com' } },
+    { member: { id: 'm-prod', display_name: 'prod', email: 'prod@ops.fanttec.com' } },
+    { member: { id: 'm-admin', display_name: 'admin', first_name: 'Harry', email: 'admin@ops.fanttec.com' } },
+  ]) {
+    const r = roleFromMemberRecord(m)
+    if (r) memberRoles[m.member.id] = r
+  }
+  assert.equal(memberRoles['m-fe'], '前端开发')
+  assert.equal(memberRoles['m-prod'], '产品经理')
+  assert.equal(memberRoles['m-admin'], undefined, 'non-role admin member must not map to a Bot role')
+
+  const labelNames = { l1: '角色：后端开发' }
+  const moduleRoles = { a1: '架构师', l1: '测试工程师' }
+  const items = [
+    item({ id: 'a1', identifier: 'TOKENFACT-566', sequence_id: 566, description_html: '<p>无角色段落</p>', assignees: ['m-fe'] }),
+    item({ id: 'a2', identifier: 'TOKENFACT-568', sequence_id: 568, description_html: '<p>无角色段落</p>', assignees: ['m-prod'] }),
+    item({ id: 'l1', identifier: 'TOKENFACT-569', sequence_id: 569, description_html: '<p>无角色段落</p>', labels: ['l1'], assignees: ['m-fe'] }),
+    item({ id: 'o1', identifier: 'TOKENFACT-570', sequence_id: 570, description_html: '<p>负责人：运维工程师</p>', labels: ['l1'], assignees: ['m-fe'] }),
+    item({ id: 'u1', identifier: 'TOKENFACT-571', sequence_id: 571, description_html: '<p>无角色段落</p>', assignees: ['m-admin'] }),
+  ]
+  const managedConfig = { ...DEFAULTS, projectIdentifier: 'TOKENFACT', legacy: false }
+  const { ready, skipped, roleViolations } = computeReady(items, states, managedConfig, new Date('2026-12-03T00:00:00Z'), labelNames, moduleRoles, memberRoles)
+  assert.deepEqual(ready.map(r => [r.id, r.roleSource, r.target]), [
+    ['TOKENFACT-566', 'assignee', '前端开发'],
+    ['TOKENFACT-568', 'assignee', '产品经理'],
+    ['TOKENFACT-569', 'label', '后端开发'],
+    ['TOKENFACT-570', 'owner', '运维工程师'],
+  ])
+  assert.deepEqual(skipped.map(s => [s.id, s.reason]), [['TOKENFACT-571', 'no-role']])
+  assert.deepEqual(roleViolations.map(v => v.id), ['TOKENFACT-571'])
+  assert.equal(roleFromAssignees(items[0], memberRoles), '前端开发')
+  assert.equal(resolveRole(items[0], labelNames, moduleRoles, memberRoles), '前端开发')
+})
+
+test('followup cooldown backs off exponentially on unchanged updated_at and resets when updated_at changes', async (t) => {
+  const baseMs = 2_000_000_000_000
+  t.mock.timers.enable({ apis: ['Date'], now: baseMs })
+  const home = mkdtempSync(join(tmpdir(), 'plane-backoff-'))
+  const dir = join(home, 'plane-dispatcher')
+  mkdirSync(dir)
+  writeFileSync(join(dir, 'config.json'), JSON.stringify({
+    enabled: true, mode: 'live', tickMs: 100_000, planePollMs: 1,
+    baseUrl: 'https://mock.example', workspace: 'ws', projectId: 'proj', projectIdentifier: 'PROJ',
+    roles: { Engineer: 'Engineering Bot' },
+    gates: { blockedCards: [], skipText: [] },
+    followup: { enabled: true, idleMinutes: 10, cooldownMinutes: 120, maxPerTick: 1, roomName: 'Ops', sender: 'Lead' },
+  }))
+  let updatedAt = new Date(baseMs - 60 * 60_000).toISOString()
+  let postedCount = 0
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = async url => ({
+    ok: true,
+    json: async () => ({
+      results: String(url).includes('/states/')
+        ? [{ id: 's', group: 'started' }]
+        : String(url).includes('/labels/')
+          ? []
+          : [{ id: 'c1', sequence_id: 1, state: 's', description_html: '负责人：Engineer', updated_at: updatedAt }],
+    }),
+  })
+  let stop
+  t.after(() => {
+    stop?.()
+    globalThis.fetch = originalFetch
+    rmSync(home, { recursive: true, force: true })
+  })
+  const rt = {
+    home,
+    secretValue: () => 'tok',
+    onHomeDrain: cb => { stop = cb },
+    state: { rooms: { room: { id: 'room', name: 'Ops', members: ['lead', 'eng'] } } },
+    findBot: name => (name === 'Engineering Bot' ? { id: 'eng' } : name === 'Lead' ? { id: 'lead' } : undefined),
+    postToRoom: async () => { postedCount++; return { seq: postedCount } },
+  }
+  install(rt)
+
+  await rt.planeDispatcherTick()
+  assert.equal(postedCount, 1, '1st nudge fires immediately')
+
+  // +120m + 1s -> 2nd nudge fires (cooldown was base 120m), streak increments to 2 (next cooldown = 240m)
+  t.mock.timers.tick(120 * 60_000 + 1_000)
+  await rt.planeDispatcherTick()
+  assert.equal(postedCount, 2, '2nd nudge fires after base 120m cooldown')
+
+  // +150m (< 240m) -> must stay in cooldown because updated_at did not change
+  t.mock.timers.tick(150 * 60_000)
+  await rt.planeDispatcherTick()
+  assert.equal(postedCount, 2, 'must back off to 240m when updated_at is unchanged')
+
+  // +90m + 1s (total 240m + 1s since 2nd nudge) -> 3rd nudge fires, next cooldown = 480m
+  t.mock.timers.tick(90 * 60_000 + 1_000)
+  await rt.planeDispatcherTick()
+  assert.equal(postedCount, 3, '3rd nudge fires after 240m backoff')
+
+  // +250m (< 480m) with unchanged updated_at -> stays in cooldown
+  t.mock.timers.tick(250 * 60_000)
+  await rt.planeDispatcherTick()
+  assert.equal(postedCount, 3, 'must back off to 480m on 3rd unchanged streak')
+
+  // Advance updated_at in Plane (20m before current mocked now) -> resets cooldown to base 120m (< 250m elapsed), so fires immediately
+  updatedAt = new Date(Date.now() - 20 * 60_000).toISOString()
+  t.mock.timers.tick(2_000)
+  await rt.planeDispatcherTick()
+  assert.equal(postedCount, 4, 'changing updated_at resets cooldown backoff back to base 120m')
+  const nudges = JSON.parse(readFileSync(join(dir, 'nudges.json'), 'utf8'))
+  assert.equal(Object.values(nudges)[0]?.count, 1)
 })

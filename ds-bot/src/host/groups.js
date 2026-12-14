@@ -5634,6 +5634,16 @@ export function install(rt) {
       && roomWork.sessionId === roomSession && !TERMINAL_STATUSES.has(roomWork.status)
     const address = inRoom ? roomThread : foregroundAddress(sender.id)
     const session = inRoom ? room.sessions?.[sender.id] : rt.chatOf(sender.id)
+    if (!inRoom) {
+      const db = existingDb()
+      const fgWork = db?.getWorkByLogicalAddress?.(address)
+      if (fgWork !== undefined) {
+        const unread = db.listInbox?.(fgWork.workId, { unreadOnly: true, includeNotes: true, limit: 50 }) ?? []
+        if (unread.some(msg => msg.kind === 'note' && typeof msg.dedupKey === 'string' && msg.dedupKey.startsWith(`group-at:${room.id}:${sender.id}:`))) {
+          return
+        }
+      }
+    }
     // A Bot speaking in the room right now is refused by `post_to_group`'s same-room guard, so
     // that way of asking is only offered where it can work.
     const ask = inRoom

@@ -9368,3 +9368,28 @@ test('settleRoomBatches settles and wakes an unblocked rw_caller that still hold
   assert.equal(wakePost.source?.route?.kind, 'result')
   assert.deepEqual(wakePost.source?.wakeSnapshot?.names, ['Writer'])
 })
+
+test('hintUnwokenMentions caps unread group-at notes at one per room in idle fg inbox until acked', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 2_000_000_000_000 })
+  const host = await start(t)
+
+  await lateRound(host, 'gb', 1, '@Tester 第一次提醒')
+  await settle(() => notesFor('b').length === 1)
+  const firstNote = notesFor('b')[0]
+  assert.match(firstNote.dedupKey ?? '', /^group-at:r1:b:/)
+
+  // Even after the 1-minute hint gap expires with different message text, do not pile up
+  // another unread group-at note while the previous one on fg:b is still unread.
+  t.mock.timers.tick(65_000)
+  await lateRound(host, 'gb', 2, '@Tester 第二次提醒')
+  await loopTurn(30)
+  assert.equal(notesFor('b').length, 1, 'must keep at most 1 unread group-at note per room in fg:b')
+
+  // Once fg:b acknowledges that unread note, a subsequent post after the cooldown can deliver again.
+  rt.coordDb.ackInbox('fg:b', firstNote.seq)
+  assert.equal(notesFor('b').length, 0)
+  t.mock.timers.tick(65_000)
+  await lateRound(host, 'gb', 3, '@Tester 第三次提醒')
+  await settle(() => notesFor('b').length === 1)
+  assert.match(notesFor('b')[0].dedupKey ?? '', /^group-at:r1:b:/)
+})

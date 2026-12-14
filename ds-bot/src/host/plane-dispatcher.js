@@ -34,17 +34,27 @@ const MODES = new Set(['shadow', 'dry-run', 'live'])
 const PRIORITY_WEIGHT = { urgent: 400, high: 300, medium: 200, low: 100, none: 0 }
 const DEFAULT_ROLE_CODES = Object.freeze({
   BE: '后端开发',
+  BACKEND: '后端开发',
   FE: '前端开发',
+  FRONTEND: '前端开发',
   DATA: '数据库管理员',
+  DBA: '数据库管理员',
   QA: '测试工程师',
   SRE: '运维工程师',
   INF: '运维工程师',
+  OPS: '运维工程师',
   ARCH: '架构师',
   SEC: '架构师',
   DES: 'UX设计师',
+  UX: 'UX设计师',
+  UI: 'UI设计师',
+  API: 'API中间件工程师',
   PROD: '产品经理',
   PO: '产品经理',
   PMO: '项目经理',
+  PM: '项目经理',
+  CLIENT: '客户',
+  BOSS: 'BOSS老板',
   推理负责人: '运维工程师',
 })
 const MODULE_POLL_MS = 5 * 60_000
@@ -187,6 +197,35 @@ export function roleFromModules(item, moduleRoles = {}) {
   return typeof item?.id === 'string' && item.id !== '' ? (moduleRoles?.[item.id] ?? '') : ''
 }
 
+// Resolve a Bot role from a Plane project member entry (display_name / first_name / email local-part / name).
+export function roleFromMemberRecord(entry) {
+  const u = entry?.member ?? entry
+  if (!u || typeof u !== 'object') return ''
+  const emailLocal = typeof u.email === 'string' && u.email.includes('@') ? u.email.split('@')[0] : ''
+  for (const raw of [u.display_name, u.first_name, emailLocal, u.name]) {
+    const candidate = String(raw ?? '').trim()
+    if (!candidate) continue
+    if (Object.hasOwn(DEFAULT_ROLE_CODES, candidate)) return DEFAULT_ROLE_CODES[candidate]
+    const upper = candidate.toUpperCase()
+    if (Object.hasOwn(DEFAULT_ROLE_CODES, upper)) return DEFAULT_ROLE_CODES[upper]
+  }
+  return ''
+}
+
+// Fallback for cards whose owner is set via Plane `assignees` (UUID list or member objects).
+export function roleFromAssignees(item, memberRoles = {}) {
+  const list = Array.isArray(item?.assignees) ? item.assignees : []
+  for (const entry of list) {
+    const id = referenceId(entry)
+    if (id && Object.hasOwn(memberRoles, id) && memberRoles[id]) return memberRoles[id]
+    if (entry && typeof entry === 'object') {
+      const inlineRole = roleFromMemberRecord(entry)
+      if (inlineRole) return inlineRole
+    }
+  }
+  return ''
+}
+
 function roleFromModuleName(name) {
   const trimmed = String(name ?? '').trim()
   if (!trimmed) return ''
@@ -208,9 +247,9 @@ function mapRoleTarget(role, config) {
   return config?.legacy === false ? role : undefined
 }
 
-// Owner clause wins; a role label beats module fallback when the description names no owner.
-export function resolveRole(item, labelNames = {}, moduleRoles = {}) {
-  return parseRole(descriptionOf(item)) || roleFromLabels(item, labelNames) || roleFromModules(item, moduleRoles)
+// Owner clause wins; a role label beats Plane assignees and module fallback when the description names no owner.
+export function resolveRole(item, labelNames = {}, moduleRoles = {}, memberRoles = {}) {
+  return parseRole(descriptionOf(item)) || roleFromLabels(item, labelNames) || roleFromAssignees(item, memberRoles) || roleFromModules(item, moduleRoles)
 }
 
 function dependencyClause(html) {
@@ -257,7 +296,7 @@ export function score(item, today = new Date()) {
 
 // ready = unstarted cards whose role maps and dependencies are satisfied (no due-date gate).
 // active = In Progress / In Review cards, used only for owner-idle follow-ups, never re-dispatched.
-export function computeReady(items, states, config, today = new Date(), labelNames = {}, moduleRoles = {}) {
+export function computeReady(items, states, config, today = new Date(), labelNames = {}, moduleRoles = {}, memberRoles = {}) {
   const parentIds = new Set(items.map(i => referenceId(i.parent)).filter(Boolean))
   const bySeq = new Map()
   for (const item of items) {
@@ -274,9 +313,10 @@ export function computeReady(items, states, config, today = new Date(), labelNam
     const description = descriptionOf(item)
     const ownerRole = parseRole(description)
     const labelRole = ownerRole !== '' ? '' : roleFromLabels(item, labelNames)
-    const moduleRole = ownerRole !== '' || labelRole !== '' ? '' : roleFromModules(item, moduleRoles)
-    const role = ownerRole || labelRole || moduleRole
-    const roleSource = ownerRole !== '' ? 'owner' : labelRole !== '' ? 'label' : moduleRole !== '' ? 'module' : undefined
+    const assigneeRole = ownerRole !== '' || labelRole !== '' ? '' : roleFromAssignees(item, memberRoles)
+    const moduleRole = ownerRole !== '' || labelRole !== '' || assigneeRole !== '' ? '' : roleFromModules(item, moduleRoles)
+    const role = ownerRole || labelRole || assigneeRole || moduleRole
+    const roleSource = ownerRole !== '' ? 'owner' : labelRole !== '' ? 'label' : assigneeRole !== '' ? 'assignee' : moduleRole !== '' ? 'module' : undefined
     const group = stateGroup(states, item)
     const projectIdentifier = config.projectIdentifier ?? 'PLANE'
     const id = item.identifier ?? (item.sequence_id != null ? `${projectIdentifier}-${item.sequence_id}` : String(item.id).slice(0, 8))
@@ -523,6 +563,25 @@ function admitPlaneWork(db, { card, bot, project, identity, sessionId, execution
   })
 }
 
+const MAX_UNCHANGED_FOLLOWUP_COOLDOWN_MS = 24 * 60 * 60_000
+
+function readNudgeRecord(raw) {
+  if (typeof raw === 'number' && Number.isFinite(raw)) return { at: raw, updatedAt: null, count: 1 }
+  if (raw && typeof raw === 'object' && Number.isFinite(raw.at)) {
+    return { at: raw.at, updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : null, count: Number.isInteger(raw.count) && raw.count > 0 ? raw.count : 1 }
+  }
+  return { at: 0, updatedAt: null, count: 0 }
+}
+
+function effectiveFollowupCooldownMs(baseMinutes, prev, cardUpdatedAt) {
+  const baseMs = baseMinutes * 60_000
+  if (prev.at <= 0) return baseMs
+  if (prev.updatedAt && cardUpdatedAt && prev.updatedAt !== cardUpdatedAt) return baseMs
+  const streak = prev.updatedAt && cardUpdatedAt && prev.updatedAt === cardUpdatedAt ? Math.max(1, prev.count) : 1
+  const factor = Math.min(12, 2 ** Math.min(streak - 1, 4))
+  return Math.min(Math.max(baseMs, MAX_UNCHANGED_FOLLOWUP_COOLDOWN_MS), baseMs * factor)
+}
+
 export function install(rt) {
   const observeBlockerInventory = installPlaneBlockerWaits(rt)
   const dir = join(rt.home, 'plane-dispatcher')
@@ -576,6 +635,11 @@ export function install(rt) {
   }
   const saveNudges = () => {
     try { writeFileSync(nudgesPath, JSON.stringify(lastNudge)) } catch {}
+  }
+  const recordCardNudge = (key, updatedAt) => {
+    const prev = readNudgeRecord(lastNudge[key])
+    const sameCardUpdate = Boolean(updatedAt && prev.updatedAt && prev.updatedAt === updatedAt)
+    lastNudge[key] = { at: Date.now(), updatedAt: typeof updatedAt === 'string' ? updatedAt : null, count: sameCardUpdate ? prev.count + 1 : 1 }
   }
 
   async function plane(project, path, stage, token, signal) {
@@ -724,7 +788,7 @@ export function install(rt) {
       const attempt = { id: f.id, route: route.kind, botId: f.botId }
       try {
         const receipt = await rt.postToRoom(room, sender, text, { route })
-        lastNudge[key] = Date.now()
+        recordCardNudge(key, f.updatedAt)
         const seq = Number.isSafeInteger(receipt?.seq) ? receipt.seq : undefined
         const outcome = receipt?.duplicate ? 'duplicate' : seq !== undefined ? 'posted' : 'post-unconfirmed'
         if (outcome === 'posted') sent.push(f.id)
@@ -733,7 +797,7 @@ export function install(rt) {
         projectStatus.lastError = 'nudge post failed'
         projectStatus.lastErrorStage = 'nudge'
         projectStatus.lastErrorAt = new Date().toISOString()
-        if (error?.delivered === true) lastNudge[key] = Date.now()
+        if (error?.delivered === true) recordCardNudge(key, f.updatedAt)
         outcomes.push({ ...attempt, outcome: error?.delivered === true ? 'post-accepted-state-error' : 'post-failed' })
       }
     }
@@ -747,7 +811,7 @@ export function install(rt) {
     if (violations.length === 0 || !project.followup?.enabled) return undefined
     const key = `${project.projectKey}:role-gap`
     const cooldown = (project.followup.cooldownMinutes ?? 120) * 60_000
-    if (Date.now() - (lastNudge[key] ?? 0) < cooldown) return { outcome: 'cooldown' }
+    if (Date.now() - readNudgeRecord(lastNudge[key]).at < cooldown) return { outcome: 'cooldown' }
     const { room, sender, blocked } = followupDestination(project)
     if (blocked) return { outcome: blocked }
     if (!mayDispatch(project, tokenHash)) return { outcome: 'binding-changed' }
@@ -789,6 +853,7 @@ export function install(rt) {
       state.lastModulePollAt = 0
       state.moduleRetryAt = 0
       state.moduleRoles = undefined
+      state.memberRoles = undefined
       state.relationRetryAt = undefined
       state.relationsClient = undefined
     }
@@ -844,8 +909,24 @@ export function install(rt) {
             if (id && !Object.hasOwn(next, id)) next[id] = role
           }
         }
+        let nextMembers
+        try {
+          const token = rt.secretValue?.(project.tokenName)
+          if (credentialHash(token) === tokenHash) {
+            const membersPath = `/api/v1/workspaces/${encodeURIComponent(project.workspace)}/projects/${encodeURIComponent(project.projectId)}/members/`
+            const rawMembers = await plane(project, membersPath, 'plane-members', token, signal)
+            const rows = Array.isArray(rawMembers) ? rawMembers : Array.isArray(rawMembers?.results) ? rawMembers.results : []
+            nextMembers = {}
+            for (const row of rows) {
+              const id = referenceId(row?.member ?? row)
+              const role = roleFromMemberRecord(row)
+              if (id && role && !Object.hasOwn(nextMembers, id)) nextMembers[id] = role
+            }
+          }
+        } catch { /* best-effort; missing /members/ must not break module roles */ }
         if (state.tokenHash !== tokenHash) return
         state.moduleRoles = next
+        if (nextMembers !== undefined) state.memberRoles = nextMembers
         state.lastModulePollAt = Date.now()
         state.moduleRolesError = null
       } catch (error) {
@@ -951,13 +1032,14 @@ export function install(rt) {
         && Date.now() >= (state.moduleRetryAt ?? 0) && Date.now() - (state.lastModulePollAt ?? 0) >= MODULE_POLL_MS) {
         startModuleRolesRefresh(project, state)
       }
-      const { ready, skipped, active, excluded, terminal, roleViolations } = computeReady(cache.items, cache.states, project, todayUtc(), cache.labels, state.moduleRoles ?? {})
+      const { ready, skipped, active, excluded, terminal, roleViolations } = computeReady(cache.items, cache.states, project, todayUtc(), cache.labels, state.moduleRoles ?? {}, state.memberRoles ?? {})
       projectStatus.open = cache.items.length - terminal
       projectStatus.ready = ready.length
       projectStatus.skipped = skipped.slice(0, 20)
       projectStatus.roleViolations = roleViolations.length
       projectStatus.roleViolationCards = roleViolations.slice(0, 20).map(v => v.id)
       projectStatus.moduleRoles = Object.keys(state.moduleRoles ?? {}).length
+      projectStatus.memberRoles = Object.keys(state.memberRoles ?? {}).length
       if (state.moduleRolesError) projectStatus.moduleRolesError = state.moduleRolesError
       const busyView = typeof rt.workView === 'function' ? rt.workView() : {}
       const followups = []
@@ -986,15 +1068,16 @@ export function install(rt) {
           const age = Date.now() - updated
           check.idleMinutes = Math.floor(age / 60_000)
           if (age < project.followup.idleMinutes * 60_000) { check.outcome = 'below-idle-threshold'; continue }
-          const last = lastNudge[`${project.projectKey}:${a.id}`] ?? (project.legacy ? lastNudge[a.id] : undefined) ?? 0
-          const cooldownLeft = project.followup.cooldownMinutes * 60_000 - (Date.now() - last)
+          const prevNudge = readNudgeRecord(lastNudge[`${project.projectKey}:${a.id}`] ?? (project.legacy ? lastNudge[a.id] : undefined))
+          const cooldownMs = effectiveFollowupCooldownMs(project.followup.cooldownMinutes, prevNudge, a.updatedAt)
+          const cooldownLeft = cooldownMs - (Date.now() - prevNudge.at)
           if (cooldownLeft > 0) {
             check.outcome = 'cooldown'
             check.cooldownRemainingSeconds = Math.ceil(cooldownLeft / 1000)
             continue
           }
           check.outcome = 'candidate'
-          followups.push({ id: a.id, target, minutes: check.idleMinutes, botId: bot.id })
+          followups.push({ id: a.id, target, minutes: check.idleMinutes, botId: bot.id, updatedAt: a.updatedAt })
         }
       }
       const destination = followups.length > 0 ? followupDestination(project) : undefined
