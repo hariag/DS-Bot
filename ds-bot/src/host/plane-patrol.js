@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { checkShownView } from 'deep-view/core'
+import { checkShownView } from '../deep-view/core.js'
 import { SOURCE_KIND } from './constants.js'
 import { chineseRolePrompt } from './prompt-language.mjs'
 import { selectPlanePatrolBatch } from './plane-patrol-rotation.js'

@@ -20,6 +20,7 @@ import * as models from './src/host/models.js'
 import * as fanttecQuotaRetry from './src/host/fanttec-quota-retry.js'
 import * as providers from './src/host/providers.js'
 import * as chatgpt from './src/host/chatgpt.js'
+import * as xaiPlan from './src/host/xai-plan.js'
 import * as permissions from './src/host/permissions.js'
 import * as turns from './src/host/turns.js'
 import * as steer from './src/host/steer.js'
@@ -79,6 +80,7 @@ import * as remote from './src/host/remote.js'
 import * as mobile from './src/host/mobile.js'
 import * as feed from './src/host/feed.js'
 import * as fonts from './src/host/fonts.js'
+import * as deepViewAssets from './src/host/deep-view-assets.js'
 import * as sessionFollow from './src/host/session-follow.js'
 import * as sessionControls from './src/host/session-controls.js'
 import * as jobs from './src/host/jobs.js'
@@ -110,7 +112,7 @@ export { name, inject } from './src/host/entry.js'
 // module sees `rt.coordDb` and the unified D1–D4 adapter; usage meters model requests
 // after every listener that rewrites them; privacy checks a call before tools do;
 // extraFolders answers an approval ahead of approvals, which would show it to the user.
-const MODULES = [diagnostics, branding, store, boardService, planeDispatcher, planePatrol, legacyReview, sessionRecovery, sessionLifecycle, contextRuntime, coordinationDb, ledger, mentions, dshAdapter, models, fanttecQuotaRetry, providers, permissions, turns, steer, handoffs, requests, sessionPool, delivery, roster, folders, privacy, agents, userRedoSession, prompt, timeContext, tools, issueReport, deepseekServices, sideApp, chatIndex, groups, goals, agentCommands, tasks, approvals, extraFolders, resume, memory, parts, botTasks, changes, images, avatarLibrary, appearance, secrets, connectors, remoteChangeWatch, linearProjectWatch, repositorySync, capabilities, plugins, learning, schedules, roomScheduleDelivery, browser, browserPlugins, computer, inbox, chatgpt, providerGate, usage, update, releaseNotes, dshUpdate, telemetry, thinking, mobile, sessionControls, feed, fonts, sessionFollow, jobs, workspacePanel, engineSettings, messageFeedback, cloudAuth, phone, im, externalApi, channel, remote, officeSkills, goalSkills, maintenanceSkills, manualSkills, localAgents]
+const MODULES = [diagnostics, branding, store, boardService, planeDispatcher, planePatrol, legacyReview, sessionRecovery, sessionLifecycle, contextRuntime, coordinationDb, ledger, mentions, dshAdapter, models, fanttecQuotaRetry, providers, permissions, turns, steer, handoffs, requests, sessionPool, delivery, roster, folders, privacy, agents, userRedoSession, prompt, timeContext, tools, issueReport, deepseekServices, sideApp, chatIndex, groups, goals, agentCommands, tasks, approvals, extraFolders, resume, memory, parts, botTasks, changes, images, avatarLibrary, appearance, secrets, connectors, remoteChangeWatch, linearProjectWatch, repositorySync, capabilities, plugins, learning, schedules, roomScheduleDelivery, browser, browserPlugins, computer, inbox, chatgpt, xaiPlan, providerGate, usage, update, releaseNotes, dshUpdate, telemetry, thinking, mobile, sessionControls, feed, fonts, deepViewAssets, sessionFollow, jobs, workspacePanel, engineSettings, messageFeedback, cloudAuth, phone, im, externalApi, channel, remote, officeSkills, goalSkills, maintenanceSkills, manualSkills, localAgents]
 
 export function apply(ctx, config = {}) {
   ctx.effect(() => installSocketTosGuard(), 'ds-bot: socket type of service')

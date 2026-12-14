@@ -1,4 +1,4 @@
-import { Fragment, createElement as h, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, createElement as h, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createRoot } from 'react-dom/client'
 import { noteClientError } from '../../../ds-bot/src/client/diagnostics.js'
 import { ensureLocale, installLocale } from '../../../ds-bot/src/client/i18n.js'
@@ -6,6 +6,7 @@ import { readSavedPrefs } from '../../../ds-bot/src/client/team-core/store.js'
 import { readAppearance } from '../../../ds-bot/src/shared/appearance.js'
 import { createLocale, registerBuiltinPresetLocales, setAppLocaleService } from './locale.js'
 import { App } from './app.js'
+import { openSessionFollow } from './api.js'
 import { startInitialStatePrefetch } from './boot-prefetch.js'
 import { registerEngineSettingsPlugin } from './engine-settings-bridge.js'
 import { ChatErrorBoundary } from './error-boundary.js'
@@ -45,16 +46,19 @@ installLocale(appLocale, {
   onError: (_lang, err) => { noteClientError('i18n-load', err) },
 })
 
-// Overlap the initial roster and locale fetches with IPC and plugin setup.
+// Start prefetching both the active locale pack and the initial team `state` (plus its
+// opening DM session stream) immediately at T=0 so network/chunk I/O overlaps with IPC,
+// plugin setup, and initial React mount.
 const guessedLang = appLocale.getLocale().active
-startInitialStatePrefetch(guessedLang)
+startInitialStatePrefetch(guessedLang, openSessionFollow)
 const guessedLocaleLoad = ensureLocale(guessedLang).catch((err) => {
   console.error(`ds-bot: failed to load initial locale "${guessedLang}"`, err)
   noteClientError('i18n-load', err)
 })
 
 pluginRuntime.provide('slots', slots)
-pluginRuntime.provide('react', Object.freeze({ createElement: h, Fragment, useState, useEffect, useMemo, useCallback, useRef }))
+pluginRuntime.provide('locale', appLocale)
+pluginRuntime.provide('react', Object.freeze({ createElement: h, Fragment, useState, useEffect, useLayoutEffect, useMemo, useCallback, useRef, useSyncExternalStore }))
 pluginRuntime.use({
   id: 'ds-bot.builtin-tool-views',
   name: 'Built-in tool views',
@@ -113,8 +117,22 @@ void initialSystemLanguage.then(async () => {
     new Promise((resolve) => { localeTimer = setTimeout(resolve, INITIAL_LOCALE_WAIT_MS) }),
   ]).finally(() => { if (localeTimer !== null) clearTimeout(localeTimer) })
   // Start the team store immediately before first render (without blocking FCP) so
-  // the roster fetch can be reused at first render.
-  const team = createTeam()
+  // already-prefetched state and session streams connect without waiting for post-paint useEffect.
+  const team = createTeam({
+    onPluginsChange: ({ action } = {}) => import('./ui-plugin-loader.js')
+      .then(async (mod) => {
+        const meta = action === 'pluginsRetry'
+          ? await mod.reloadExternalUiPlugins?.(pluginRuntime)
+          : await mod.syncExternalUiPlugins?.(pluginRuntime)
+        if (typeof meta?.error === 'string' && meta.error.trim() !== '') {
+          noteClientError('ui-plugin-loader', new Error(meta.error))
+        }
+      })
+      .catch((err) => {
+        console.error('ds-bot: failed to sync external UI plugins', err)
+        noteClientError('ui-plugin-loader', err)
+      }),
+  })
   let prestartedStop = team.start()
   const safetyTimer = setTimeout(() => {
     if (prestartedStop) {

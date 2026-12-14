@@ -245,7 +245,7 @@ test('a linked Plane board keeps its frame and controls through loading and refr
   assert.equal(refresh.getAttribute('aria-busy'), 'true')
   assert.match(dialog.textContent, /Second work item/u)
 
-  await act(async () => finishRead(Response.json({ ok: false, error: { message: 'Plane refresh failed.' } })))
+  await act(async () => finishRead(Response.json({ ok: false, error: { code: 'bot/plane-unavailable', message: 'Plane refresh failed.' } })))
   assert.equal(document.querySelector('[role=dialog]'), dialog)
   assert.equal(refresh.hasAttribute('aria-busy'), false)
   assert.match(dialog.querySelector('[role=alert]').textContent, /Plane refresh failed/u)

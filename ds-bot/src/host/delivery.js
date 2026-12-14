@@ -5,29 +5,26 @@
 // (DSH D1 `appendNote` or SQLite `inbox(kind='note')` on 0.2.2-rc.5 fallback) — never via
 // in-memory `pendingSilent` buffers or `agent.inject()` while busy.
 import { randomUUID } from 'node:crypto'
-
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { HISTORY_TIMEOUT_MS, LONG_HEAD, MESSAGE_INLINE_MAX, READ_LINE_MAX, SOURCE_KIND, TEXT_KEPT, TEXT_SHOW_MAX } from './constants.js'
 import { headOf, textOf } from './text.js'
 import { sameConversation } from './threads.js'
+import { visibleCharCount } from '../shared/text-count.js'
 
 export function install(rt) {
   const { ctx, state } = rt
 
-  rt.resolveAgent ??= async (sessionId) => {
-    if (ctx.fiber?.uid === null || ctx.sessionController === undefined) {
-      throw Object.assign(new Error('Plugin context is inactive'), { code: 'plugin/disposed' })
-    }
-    const resolved = await ctx.sessionController.resolveAgent(sessionId)
-    if ('error' in resolved) {
-      if (rt.isCorruptSessionError?.(resolved.error)) {
-        throw await rt.decorateCorruptSessionError(sessionId, resolved.error)
+  const resolveAgent = async (sessionId) => {
+    try {
+      const agent = await rt.resolveAgent(sessionId)
+      rt.clearCorruptSession?.(sessionId)
+      return agent
+    } catch (error) {
+      if (rt.isCorruptSessionError?.(error)) {
+        throw await rt.decorateCorruptSessionError(sessionId, error)
       }
-      throw Object.assign(new Error(resolved.error?.message ?? 'Session unavailable'), { code: resolved.error?.code })
+      throw error
     }
-    rt.clearCorruptSession?.(sessionId)
-    rt.hideBotUnusedTools?.(resolved.agent)
-    return resolved.agent
   }
 
   const headerFor = (role, fromName, roomName, audience, note, deferred = false, { resumed = false, retried = false, resent = false, abandoned = false, abandonedReason, asker, workRef } = {}) => {
@@ -327,6 +324,7 @@ export function install(rt) {
     images = [],
     files = [],
     length,
+    displayLength,
     work,
     workRef,
     askWork,
@@ -338,6 +336,8 @@ export function install(rt) {
     coordExactSeq,
     coordClaimToken,
     coordDeliveryKey,
+    ledgerDispatchSeqs,
+    roomMessageIdentities,
     shouldEnqueue,
   }, { beforeAdmission, afterAdmission, onNotAdmitted, preparedMessage } = {}) {
     const from = rt.botOf(fromId)
@@ -349,6 +349,12 @@ export function install(rt) {
     const resolvedWorkRef = workRef ?? rt.workRefOf?.(role === 'reply' ? replyTo : askWork ?? work ?? exchangeId)
     const idemKey = idempotencyKey ?? exchangeId
     const resolvedTransferId = transferId ?? (wake === false ? undefined : randomUUID())
+    const validLedgerDispatchSeqs = Array.isArray(ledgerDispatchSeqs)
+      ? ledgerDispatchSeqs.filter(Number.isInteger)
+      : []
+    const validRoomMessageIdentities = Array.isArray(roomMessageIdentities)
+      ? [...new Set(roomMessageIdentities.filter(key => typeof key === 'string' && key.trim() !== '').map(key => key.trim()))]
+      : []
     const source = {
       kind: SOURCE_KIND,
       form: 'relay',
@@ -393,6 +399,8 @@ export function install(rt) {
       ...(Number.isInteger(coordExactSeq) ? { coordExactSeq } : {}),
       ...(typeof coordClaimToken === 'string' && coordClaimToken !== '' ? { coordClaimToken } : {}),
       ...(typeof coordDeliveryKey === 'string' && coordDeliveryKey !== '' ? { coordDeliveryKey } : {}),
+      ...(validLedgerDispatchSeqs.length > 0 ? { ledgerDispatchSeqs: validLedgerDispatchSeqs } : {}),
+      ...(validRoomMessageIdentities.length > 0 ? { roomMessageIdentities: validRoomMessageIdentities } : {}),
     }
     const targetSessionId = sessionId ?? (logicalAddress ? rt.resolveLogicalSession?.(logicalAddress) : undefined) ?? rt.chatOf(toId)
     const bookPeer = fromId !== undefined && from !== undefined
@@ -421,7 +429,7 @@ export function install(rt) {
     let admittedAgent
     if (beforeAdmission !== undefined) {
       await rt.ensureCapabilities?.(targetSessionId)
-      admittedAgent = await rt.resolveAgent(targetSessionId)
+      admittedAgent = await resolveAgent(targetSessionId)
       let returned
       try {
         returned = beforeAdmission(admittedAgent, message)
@@ -447,7 +455,7 @@ export function install(rt) {
           time: Date.now(),
           ...(resolvedWorkRef ? { workRef: resolvedWorkRef } : {}),
           ...(follows ? { follows } : {}),
-          ...(length !== undefined ? { length, files } : {}),
+          ...(length !== undefined ? { length, files, ...(Number.isFinite(displayLength) ? { displayLength } : {}) } : {}),
           ...(replyTo ? { replyTo } : {}),
           ...(audience === 'user' ? { audience } : {}),
           ...(roomId ? { roomId } : {}),
@@ -471,7 +479,8 @@ export function install(rt) {
         } else {
           await (rt.withSessionLease ?? ((_id, fn) => fn()))(targetSessionId, async () => {
             await rt.ensureCapabilities?.(targetSessionId)
-            const agent = await rt.resolveAgent(targetSessionId)
+            const agent = await resolveAgent(targetSessionId)
+            if (shouldEnqueue?.(agent) === false) return exchangeId
             if (typeof agent.appendNote === 'function') {
               agent.appendNote(message, { idempotencyKey: idemKey })
               enqueued = true
@@ -483,8 +492,8 @@ export function install(rt) {
       } else {
         await (rt.withSessionLease ?? ((_id, fn) => fn()))(targetSessionId, async () => {
           await rt.ensureCapabilities?.(targetSessionId)
-          const agent = await rt.resolveAgent(targetSessionId)
-          if (shouldEnqueue?.() === false) return exchangeId
+          const agent = await resolveAgent(targetSessionId)
+          if (shouldEnqueue?.(agent) === false) return exchangeId
           if (steer) agent.steer(message, { idempotencyKey: idemKey })
           else agent.followup(message, { idempotencyKey: idemKey })
           enqueued = true
@@ -531,7 +540,7 @@ export function install(rt) {
       if (file === undefined) return undefined
       const wide = text.split('\n').some(line => line.length > READ_LINE_MAX)
       const note = `[A long message: ${text.length} characters. Its start is below; all of it is in the attached file. Read the file before you act on it.${wide ? ` Some lines are longer than the ${READ_LINE_MAX} characters the read tool shows of a line; read those with a shell command.` : ''}]`
-      return { text: `${note}\n${headOf(text, LONG_HEAD)}…`, files: [file], length: text.length }
+      return { text: `${note}\n${headOf(text, LONG_HEAD)}…`, files: [file], length: text.length, displayLength: visibleCharCount(text, { markdown: true }) }
     } catch (error) {
       rt.warn('ds-bot: long message not stored as a file: %s', error)
       return undefined
@@ -587,7 +596,13 @@ export function install(rt) {
   const exchangesOf = (a, b) => pairMessages(a, b).map((record) => {
     const kept = headOf(record.text ?? '', TEXT_KEPT)
     const { delivered: _delivered, ...rest } = record
-    return { ...rest, text: kept, ...(record.length === undefined && kept.length < (record.text ?? '').length ? { length: record.text.length } : {}) }
+    return {
+      ...rest,
+      text: kept,
+      ...(record.length === undefined && kept.length < (record.text ?? '').length
+        ? { length: record.text.length, displayLength: visibleCharCount(record.text, { markdown: true }) }
+        : {}),
+    }
   })
   const formatExchangeRecord = (record) => {
     if (record === undefined) return undefined

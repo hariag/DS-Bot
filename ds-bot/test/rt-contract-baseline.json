@@ -30,10 +30,6 @@
       "src/host/side.js",
       "src/host/store.js"
     ],
-    "resolveAgent": [
-      "src/host/delivery.js",
-      "src/host/session-pool.js"
-    ],
     "secretsChanged": [
       "src/host/capabilities.js",
       "src/host/connectors/index.js",
@@ -78,11 +74,12 @@
     "schedulerReconcileIntervalMs": "test timing override in dsh-adapter.js",
     "schedulerRetryInitialMs": "test timing override in dsh-adapter.js",
     "schedulerRetryMaxMs": "test timing override in dsh-adapter.js",
+    "sendConfirmWaitMs": "test timing override in channel.js",
     "setHeldDecision": "optional fork legacy board hook read in board-service.js",
     "setQueuedDeliveryDecision": "optional fork legacy board hook read in board-service.js",
     "shellDetectOptions": "test shell detection override in workspace-panel.js",
-    "stopTasksForWork": "optional fork task stop hook read in handoffs.js",
     "stopping": "optional fork shutdown guard read across AIOS/Plane modules",
+    "stopTasksForWork": "optional fork task stop hook read in handoffs.js",
     "unreadRoomOf": "optional fork unread room hook read in goals.js",
     "watchPlatform": "test platform override in workspace-panel.js",
     "watchWorkspaceDir": "test watcher override in workspace-panel.js",

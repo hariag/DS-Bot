@@ -1,7 +1,5 @@
 // Dedicated tool cards for Office document operations:
-// 1. DSH native document tools (`document_render`, `document_convert`,
-//    `document_recalculate`; `office_*` in Sessions recorded before DSH
-//    0.2.3-alpha.2 keeps the old names active)
+// 1. DSH native Office/Document tools (`office_render`/`document_render`, `office_convert`/`document_convert`, `office_recalculate`/`document_recalculate`)
 // 2. DS Bot's bundled `office.js` CLI calls run through `bash` / `pwsh`
 // Shows document kind, operation, rendered page thumbnails (click to enlarge),
 // missing-font notices, foldable details, and a direct "Preview" action into the right panel.
@@ -13,8 +11,12 @@ import { CodeSection, formatResult, formatToolDuration } from './tool-card.js'
 import { MiniCopy, ToolCardShell, compact, errorLineOf, parseExitStatus, readArgText, readArgValue, shortPath } from './tool-view-shared.js'
 
 export const OFFICE_TOOL_NAMES = [
-  'office_render', 'office_convert', 'office_recalculate',
-  'document_render', 'document_convert', 'document_recalculate',
+  'office_render',
+  'office_convert',
+  'office_recalculate',
+  'document_render',
+  'document_convert',
+  'document_recalculate',
 ]
 
 const EXT_KIND = {
@@ -275,7 +277,7 @@ function pageLabelsFromContent(content) {
 }
 
 /**
- * Tool card for DSH's document tools, including legacy `office_*` names.
+ * Tool card for DSH's `office_render`, `office_convert`, and `office_recalculate`.
  */
 export function OfficeToolView({ toolName, block, cwd, phase, useDisclosure, openFile, loadImage }) {
   const imageBlocks = useMemo(

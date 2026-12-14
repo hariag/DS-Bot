@@ -6,18 +6,17 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomUUID } from 'node:crypto'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { defineTool } from '@deepseek-ai/dsh-tools'
-import { toolSchemas } from '../dsh-tools-compat.js'
 import { dshVersion } from '../diagnostics.js'
 import { LEGACY_EXECUTABLES, LEGACY_NAME } from '../legacy.mjs'
 import { classify, isComputerTool, levelAllows, LEVELS, DRIVER_GLOBAL, DRIVER_LISTINGS, DRIVER_REFUSED } from './catalog.js'
 import { createLeases } from './leases.js'
 import { prepareComputerHelper } from './mac-helper.js'
 import { REPLY_KIND, SOURCE_KIND } from '../constants.js'
-import { output } from '../tools.js'
+import { output, toolNamesOf } from '../tools.js'
 
 const REGISTRY_PACKAGE = '@deepseek-ai/dsh-computer-use'
 const PROVIDER_PACKAGES = {
-  darwin: '@deepseek-ai/dsh-cua-macos',
+  darwin: '@deepseek-ai/dsh-experimental-cua-macos',
   win32: '@deepseek-ai/dsh-experimental-computer-use-cua-driver-native',
   linux: '@deepseek-ai/dsh-experimental-computer-use-cua-driver-native',
 }
@@ -667,8 +666,13 @@ export function install(rt) {
   }
 
   // ---- Masking: who sees the tools ----
-  const denyNames = agent => toolSchemas(ctx, agent)
-    .map(schema => schema.name).filter(name => isComputerTool(name))
+  const denyNames = (agent) => {
+    const names = toolNamesOf(ctx, agent)
+    if (names === undefined) return []
+    const out = []
+    for (const name of names) if (isComputerTool(name)) out.push(name)
+    return out
+  }
   const maskable = agent => {
     const id = agent?.session?.id ?? agent?.id
     if (enabled() !== true || providerStatus.state !== 'ready') return false
@@ -888,8 +892,31 @@ export function install(rt) {
     // The loop admits each step's tools before prompt assembly.
     for (const agent of runningAgents) applyLiveComputer(agent)
   })
+  let lastSavedComputerSig
+  const computerPolicySig = () => {
+    const bots = Object.values(state.bots ?? {})
+    const rooms = Object.values(state.rooms ?? {})
+    let sig = `${enabled() ? 1 : 0}:${providerStatus.state}:${mountedByUs ? 1 : 0}:${rt.chatOwners?.size ?? 0}:${rt.groupOwners?.size ?? 0}`
+    for (const bot of bots) {
+      const taskSids = Object.values(bot.tasks ?? {}).map(task => task?.sessionId ?? '').join(',')
+      sig += `|b:${bot.id}:${levelOf(bot)}:${bot.sessionId ?? ''}:${bot.segments?.length ?? 0}:${taskSids}`
+    }
+    for (const room of rooms) {
+      const memberSids = Object.entries(room.sessions ?? {}).map(([k, v]) => `${k}=${v}`).join(',')
+      sig += `|r:${room.id}:${room.sessionId ?? ''}:${memberSids}`
+    }
+    return sig
+  }
   const offSaved = typeof rt.onSaved === 'function'
-    ? rt.onSaved(() => { if (!stopped) refreshComputer() })
+    ? rt.onSaved(() => {
+      if (stopped) return
+      // Only re-scan live agents when computer policy, Bot levels, or session ownership changed;
+      // tools/change and agent/created already handle new tools and newly created agents.
+      const sig = computerPolicySig()
+      if (sig === lastSavedComputerSig) return
+      lastSavedComputerSig = sig
+      refreshComputer()
+    })
     : undefined
   rt.closeComputerWaiters = () => {
     for (const waiter of [...cursorWaiters]) {
@@ -1290,7 +1317,7 @@ export function install(rt) {
     try { def = ctx.tools?.get?.(exec.name, exec.agent) } catch { return }
     const props = def?.inputSchema?.properties ?? def?.parameters?.properties ?? def?.schema?.properties
     if (props === null || typeof props !== 'object' || !('session' in props)) return
-    exec.arguments = { ...exec.arguments, session: driverSessionOf(botId) }
+    exec.arguments = { ...(exec.arguments ?? {}), session: driverSessionOf(botId) }
   }
   // Driver sessions end after five idle minutes and ordinary calls never revive
   // them (#1821): a Bot back after a pause starts the session its call will use,

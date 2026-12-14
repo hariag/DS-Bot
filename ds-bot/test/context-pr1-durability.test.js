@@ -496,20 +496,22 @@ test('B1: idle checkContext skips pruning when savings cannot drop below check l
 //     tool outputs already brings the session below hard line.
 // -----------------------------------------------------------------------------
 test('B2: mid-turn pruning prunes older oversized tool results first and leaves current turn tool output intact', async (t) => {
-  const oldHugeOutput = 'OLD_BUILD_LOG_CHUNK '.repeat(5_000) // ~100,000 chars (~25k tokens)
+  // ~98,000 chars (~24.5k tokens). With the show_view schema in the tool header the
+  // next pre-step stays under the check line (36.8k). A larger result crosses the
+  // hard line (43.7k) before this turn ends, so the second turn never gets to prune.
+  const oldHugeOutput = 'OLD_BUILD_LOG_CHUNK '.repeat(4_900)
   const freshOutput = `FRESH_HEAD ${'FRESH_MIDDLE_KEEP '.repeat(600)} FRESH_TAIL` // ~10,800 chars (>8192)
   const { rt, agent, calls, runTurn } = await bootRealDshBot(t, {
-    contextWindow: 50_000,
+    contextWindow: 60_000,
     defaultMaxTokens: 4_000,
-    // Keep the previous result until the hard-line pre-step of the second turn.
-    checkRatio: 0.9, // usable=46k, check=41.4k, hard=43.7k
+    checkRatio: 0.8, // usable=56k, check=44.8k, hard=53.2k
     withPruner: true,
     toolExecute: async ({ path }) => (path === 'old.log' ? oldHugeOutput : freshOutput),
     onTurn: (step) => {
       if (step === 1) return { toolCall: { id: 'tc-old', name: 'inspect_file', args: { path: 'old.log' } }, usage: { inputTokens: 2_000, outputTokens: 100 } }
-      if (step === 2) return { text: 'Checked old.log', usage: { inputTokens: 28_000, outputTokens: 100 } }
-      if (step === 3) return { toolCall: { id: 'tc-fresh', name: 'inspect_file', args: { path: 'fresh.log' } }, usage: { inputTokens: 44_500, outputTokens: 100 } }
-      return { text: 'USED_FRESH_LOG_INTACT', usage: { inputTokens: 20_000, outputTokens: 100 } }
+      if (step === 2) return { text: 'Checked old.log', usage: { inputTokens: 38_000, outputTokens: 100 } } // below check=44.8k
+      if (step === 3) return { toolCall: { id: 'tc-fresh', name: 'inspect_file', args: { path: 'fresh.log' } }, usage: { inputTokens: 54_000, outputTokens: 100 } }
+      return { text: 'USED_FRESH_LOG_INTACT', usage: { inputTokens: 25_000, outputTokens: 100 } }
     },
   })
 
@@ -788,13 +790,8 @@ function makeSwitchFixture({ fail = {}, home: reuse } = {}) {
   })
 
   const rt = createRuntime(ctx, { home })
-  const preStep = (sessionId, messages = [], step = 2) => {
-    const chain = [...ctx.listeners.get('agent/pre-step')]
-    const run = (i) => i < chain.length
-      ? chain[i]({ agent: agentOf(sessionId), messages, step, signal: AbortSignal.timeout(60_000) }, () => run(i + 1))
-      : Promise.resolve('next')
-    return run(0)
-  }
+  const preStep = (sessionId, messages = [], step = 2) => ctx.listeners.get('agent/pre-step').at(-1)(
+    { agent: agentOf(sessionId), messages, step, signal: AbortSignal.timeout(60_000) }, async () => 'next')
   const state = () => JSON.parse(readFileSync(join(home, 'state.json'), 'utf8'))
   const stop = async ({ keep = false } = {}) => {
     await ctx.dispose()
@@ -950,7 +947,7 @@ test('B2-steer: mid-turn pruning uses turn/start so a mid-turn steer does not ex
   const { rt, agent, calls, runTurn } = await bootRealDshBot(t, {
     contextWindow: 50_000,
     defaultMaxTokens: 4_000,
-    checkRatio: 0.8, // usable=46k, check=36.8k, hard=43.7k
+    checkRatio: 0.7, // usable=46k, check=32.2k, hard=43.7k
     withPruner: true,
     toolExecute: async ({ path }) => (path === 'old.log' ? oldHugeOutput : path === 't2-first.log' ? turn2FirstOutput : turn2SecondOutput),
     onTurn: (step) => {

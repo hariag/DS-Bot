@@ -5,7 +5,8 @@ import { IconSettingsOutlineMedium } from './dsh-primitives.js'
 import { modelLine, modelName } from './bot-models-page.js'
 import { isLocalRoute } from './agent-routes.js'
 import { isImeComposing } from './enter-key.js'
-import { ESCAPE_PRIORITY, topEscapePriority, useCloseLayer, useEscape } from './overlay-hooks.js'
+import { ESCAPE_PRIORITY, topEscapePriority } from './overlay-hooks.js'
+import { Dialog } from './ui/dialog.js'
 import { t } from './i18n.js'
 
 // Every page, part, and key control, with English and Chinese keywords.
@@ -20,6 +21,7 @@ export const SEARCH_ENTRIES = [
   { id: 'network', label: 'Proxy', group: 'General', page: 'general', icon: 'general', requiresDesktopProxy: true, keywords: 'network proxy http https socks socks5 pac system direct custom clash tun 代理 网络 系统代理 直连 自定义' },
   { id: 'memory', label: 'Memory', group: 'General', page: 'general', icon: 'general', expandAdvanced: true, keywords: 'bring up related memory group bot team memory size recall limits 记忆 上限 召回 自动召回' },
   { id: 'memory-review', label: 'Automatic memory review', group: 'General', page: 'general', icon: 'general', expandAdvanced: true, requiresMemoryReview: true, keywords: 'model memory review provider 自动审查 记忆 模型' },
+  { id: 'learning', label: 'Automatic skill & AGENTS.md suggestions', group: 'General', page: 'general', icon: 'general', expandAdvanced: true, requiresLearning: true, keywords: 'learning skill agents md suggestions 自动学习 技能 规则 建议' },
   { id: 'background', label: 'Background work', group: 'General', page: 'general', icon: 'general', expandAdvanced: true, keywords: 'background commands after seconds timeout 后台 命令 超时 秒' },
   { id: 'notifications', label: 'Notifications', group: 'General', page: 'general', icon: 'general', expandAdvanced: true, keywords: 'notify alert desktop badge mute system notifications 通知 提醒 桌面通知 角标 静音' },
   { id: 'permission', label: 'Default permissions', group: 'General', page: 'general', icon: 'general', keywords: 'permission permissions default preset sandbox approval full access workspace read only 权限 默认权限 预设 沙箱 审批' },
@@ -145,7 +147,8 @@ export function searchHits(query, { roster, extra = [], dsh = null, pageAvailabl
     ...SEARCH_ENTRIES.filter(entry => pageAvailable(entry.page)
       && (!entry.requiresSurface || hasSurface)
       && (!entry.requiresDesktopProxy || hasDesktopProxy)
-      && (!entry.requiresMemoryReview || roster.memoryReviewAvailable === true)).map(entry => ({
+      && (!entry.requiresMemoryReview || roster.memoryReviewAvailable === true)
+      && (!entry.requiresLearning || roster.learningAvailable === true)).map(entry => ({
       ...entry,
       kind: 'setting',
       title: t(entry.label),
@@ -242,11 +245,13 @@ export function SettingsPalette({ roster, extra, dsh, icons, pageAvailable, hasS
     h('span', { className: 'bt-set-search-title' }, hit.title),
     hit.meta && hit.meta !== hit.title ? h('span', { className: 'bt-set-search-meta' }, hit.meta) : null))
   })
-  useEscape(onClose, true, { priority: ESCAPE_PRIORITY.PALETTE })
-  useCloseLayer(onClose, true, { priority: ESCAPE_PRIORITY.PALETTE })
-  return h('div', { className: 'bt-set-palette-layer' },
-    h('div', { className: 'bt-set-palette-scrim', onMouseDown: onClose }),
-    h('div', { className: 'bt-set-palette', role: 'dialog', 'aria-label': t('Search settings') },
+  return h(Dialog, {
+    variant: 'palette',
+    local: true,
+    label: t('Search settings'),
+    onClose,
+    className: 'bt-set-palette',
+  },
       h('div', { className: 'bt-set-palette-head' },
         h(SearchIcon),
         h('input', {
@@ -284,7 +289,7 @@ export function SettingsPalette({ roster, extra, dsh, icons, pageAvailable, hasS
       hits.length > 0 || !empty
         ? h('div', { ref: listRef, id: 'bt-set-hits', className: 'bt-set-search-list', role: 'listbox', 'aria-label': t('Search settings') },
             hits.length === 0 ? h('div', { className: 'bt-set-search-empty' }, t('No matching settings')) : rows)
-        : null))
+        : null)
 }
 
 export const isMac = () => typeof navigator !== 'undefined' && /mac|iphone|ipad/i.test(navigator.platform ?? navigator.userAgent ?? '')

@@ -141,7 +141,7 @@ async function bootRealWorkerRuntime(home, { llmHandler, onSessionEvent, registe
   await ctx.plugin(ToolsService)
   await ctx.plugin(nativeToolRegistry)
   await ctx.plugin(AgentRegistry)
-  await ctx.plugin(AgentLoop, { agents: [] })
+  await ctx.plugin(AgentLoop)
 
   const adapter = new RecordingMockAdapter(home, llmHandler ?? (() => textStream('ok')))
   ctx.llm.registerAdapter(['mock'], adapter)
@@ -1875,7 +1875,8 @@ if (process.env.DSB_CRASH_WORKER === '1') {
     })
 
     it('B7c: group room_work yielded via D4 before crash -> settleRoomBatches pauses needs_verification(yielded_before_restart), never settles done', () => {
-      const isNativeDsh = existsSync(join(process.env.DSH_HARNESS ?? '', 'packages/bundle/base/package.json'))
+      const agentLoopFile = join(process.env.DSH_HARNESS ?? '', 'packages/core/agent-loop/lib/index.js')
+      const hasNativeYieldTurn = existsSync(agentLoopFile) && readFileSync(agentLoopFile, 'utf8').includes('yieldTurn')
       const home = makeHome('b7c')
       const crash = spawnPhase(home, 'B7c', 'crash')
       assert.equal(crash.status, 137, `expected hard crash 137, got ${crash.status}: ${crash.stderr}`)
@@ -1889,8 +1890,8 @@ if (process.env.DSB_CRASH_WORKER === '1') {
         const bobWork = works.find(w => w.botId === 'botB')
         assert.ok(bobWork, 'expected persisted Bob room_work')
         // On native DSH (`reason.kind === 'yielded'`), cold D2 sets `yielded: true` -> MUST pause `needs_verification(yielded_before_restart)` even with 0 open waits!
-        // On 0.2.2-rc.5 fallback (whose JSONL format lacks `reason.kind === 'yielded'`), open waits guard it; without an open wait 0.2.2-rc.5 records `completed`.
-        if (isNativeDsh) {
+        // On 0.2.2-rc.5 or official DSH without `exec.yieldTurn`, open waits guard it; without an open wait DSH records `completed`.
+        if (hasNativeYieldTurn) {
           assert.equal(bobWork.status, 'needs_verification')
           assert.equal(bobWork.pauseReason, 'yielded_before_restart')
         } else {

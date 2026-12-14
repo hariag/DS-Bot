@@ -121,7 +121,7 @@ async function bootRealRuntime(tag, { bots, llmHandler, warn } = {}) {
   await ctx.plugin(ToolsService)
   await ctx.plugin(nativeToolRegistry)
   await ctx.plugin(AgentRegistry)
-  await ctx.plugin(AgentLoop, { agents: [] })
+  await ctx.plugin(AgentLoop)
 
   const llmCalls = []
   ctx.llm.registerAdapter(['mock'], new RecordingStreamAdapter(llmCalls, llmHandler))

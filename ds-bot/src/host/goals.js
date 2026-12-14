@@ -686,7 +686,7 @@ export function stopGoal(room, reason, by, now = Date.now()) {
 // the admin calling a member moves its task to working, the member's answer
 // moves it to reported, and a failure or a user stop puts it back to pending.
 // No log line, no round reply — only a new revision.
-export function markTasks(room, botId, from, to, note, now = Date.now()) {
+export function markTasks(room, botId, from, to, note, now = Date.now(), { keepIdle = false } = {}) {
   const goal = room.goal
   if (goal?.status !== 'active') return false
   const stage = goal.stages[goal.current]
@@ -701,7 +701,7 @@ export function markTasks(room, botId, from, to, note, now = Date.now()) {
   }
   if (!changed) return false
   goal.nudges = 0
-  clearAutomaticIdle(goal)
+  if (!keepIdle) clearAutomaticIdle(goal)
   goal.revision += 1
   goal.updatedAt = now
   return true
@@ -779,7 +779,7 @@ export function install(rt) {
   const terminalCheckAt = new WeakMap()
   const terminalChecks = new Set()
   const reviewTurnEnds = new Map()
-  ctx.on('session/event', (session, event) => {
+  ctx.on?.('session/event', (session, event) => {
     if (event.type === 'turn/end') {
       const input = reviewTurnEnds.get(session.id)
       if (input) {
@@ -1240,34 +1240,46 @@ export function install(rt) {
 
   // A goal message into the room's own Session, which relays it as a new round:
   // the user's draft request, a resume after the user continues, or an idle nudge.
-  function goalRelayMessage(room, goal, text, senderName, options = {}) {
+  function goalRelayMessage(room, goal, text, senderName, options = {}, extra = {}) {
     const exchangeId = options.reviewId ?? randomUUID()
+    const stopGen = Number.isInteger(extra.stopGen) ? extra.stopGen : (rt.roomStopGenOf?.(room.id) ?? 0)
+    const goalId = extra.goalId ?? room.goal?.id
     return createUserMessage({
       content: [{ type: 'text', text }],
       source: {
-        kind: SOURCE_KIND, form: 'relay', role: 'goal', goal, goalId: room.goal?.id,
-        exchangeId, senderName, roomId: room.id,
+        kind: SOURCE_KIND, form: 'relay', role: 'goal', goal, goalId, exchangeId, stopGen, senderName, roomId: room.id,
         ...(options.via === undefined ? {} : { via: options.via }),
         ...(options.reviewId ? { reviewId: options.reviewId, ...(options.inspectOnly ? { reviewInspect: true } : {}) } : {}),
       },
     })
   }
-  async function queueGoalRelay(room, goal, text, senderName = 'You', options = {}) {
-    const message = goalRelayMessage(room, goal, text, senderName, options)
+  async function queueGoalRelay(room, goal, text, senderName = 'You', origin, { stopGen: capturedStopGen, goalId: capturedGoalId } = {}) {
+    const options = origin ?? {}
+    const reviewId = options.reviewId
+    const stopGen = Number.isInteger(capturedStopGen) ? capturedStopGen : (rt.roomStopGenOf?.(room.id) ?? 0)
+    const goalId = capturedGoalId ?? room.goal?.id
+    const message = goalRelayMessage(room, goal, text, senderName, options, { stopGen, goalId })
     const exchangeId = message.source.exchangeId
-    if (goal !== 'draft' && !options.reviewId) rt.noteRoomRelayQueued?.(room.id, exchangeId)
+    const isStaleGoalRelay = () => (
+      goal !== 'draft'
+      && ((rt.roomStopGenOf?.(room.id) ?? 0) > stopGen
+        || room.goal?.id !== goalId
+        || room.goal?.status !== 'active')
+    )
+    if (isStaleGoalRelay()) return
+    if (goal !== 'draft' && !reviewId) rt.noteRoomRelayQueued?.(room.id, exchangeId)
     try {
       const agent = options.agent ?? await rt.resolveAgent(rt.sessionOfRoom(room))
-      if (options.valid !== undefined && !options.valid()) {
-        if (goal !== 'draft' && !options.reviewId) rt.roomRelayTaken?.(room.id, exchangeId)
+      if (isStaleGoalRelay() || (options.valid !== undefined && !options.valid())) {
+        if (goal !== 'draft' && !reviewId) rt.roomRelayTaken?.(room.id, exchangeId)
         return false
       }
       agent.followup(message)
       const flushed = await ctx.sessions.flush(agent.session)
-      if (options.reviewId && flushed === false) throw new Error('goal review persistence was not acknowledged')
+      if (reviewId && flushed === false) throw new Error('goal review persistence was not acknowledged')
       return true
     } catch (error) {
-      if (goal !== 'draft' && !options.reviewId) rt.roomRelayTaken?.(room.id, exchangeId)
+      if (goal !== 'draft' && !reviewId) rt.roomRelayTaken?.(room.id, exchangeId)
       throw error
     }
   }
@@ -1323,11 +1335,13 @@ export function install(rt) {
     if (room.goal !== undefined && (room.goal.status === 'active' || room.goal.status === 'paused')) {
       return { error: 'This group already has a goal. Stop it first.' }
     }
+    const entryStopGen = rt.roomStopGenOf?.(room.id) ?? 0
     const result = draftGoal(room, { brief: input, by: 'user' })
     if (result.error !== undefined) return { error: result.error }
+    const goalId = result.goal?.id ?? room.goal?.id
     announce(room, result.reply)
     await rt.save()
-    await queueGoalRelay(room, 'draft', `[Goal request]\n${input}`, 'You', origin)
+    await queueGoalRelay(room, 'draft', `[Goal request]\n${input}`, 'You', origin, { stopGen: entryStopGen, goalId })
     return {}
   }
 
@@ -1543,11 +1557,13 @@ export function install(rt) {
       if (goal.status !== 'paused') return { error: wrongState(room, goal, 'resume', 'paused') }
       const admin = room.members.map(rt.botOf).filter(Boolean).find(bot => rt.isAdminOf(room, bot.id))
       if (admin === undefined) return { error: 'This group has no admin. Set one in the group settings first.' }
+      const entryStopGen = rt.roomStopGenOf?.(room.id) ?? 0
+      const goalId = goal.id
       const result = resumeGoal(room, 'user')
       rt.clearRoomIdleStreak?.(room.id)
       announce(room, result.reply)
       await rt.save({ required: true })
-      if (goal.reviewAttempt === undefined) await queueGoalRelay(room, 'resume', '[Goal resumed]', 'You', origin)
+      if (goal.reviewAttempt === undefined) await queueGoalRelay(room, 'resume', '[Goal resumed]', 'You', origin, { stopGen: entryStopGen, goalId })
       return {}
     }
     if (action === 'stop') {
@@ -1597,7 +1613,7 @@ export function install(rt) {
   // When same-room recovery notes have unknown provenance, let the admin
   // inspect and report, but do not permit tools with possible side effects.
   const reviewBot = sessionId => rt.botOf(rt.selfOf(sessionId))
-  ctx.tools.guard(exec => {
+  ctx.tools?.guard?.(exec => {
     const info = rt.live.get(exec.agent?.id)?.info
     if (info?.reviewReceipt === true) {
       if (!info.reviewId || info.reviewInspect !== true) return 'This status question is not bound to a review.'
@@ -2022,8 +2038,8 @@ export function install(rt) {
   }
   const reviewSweeper = setInterval(() => { void sweepScheduledReviews() }, 5 * 60_000)
   reviewSweeper.unref?.()
-  ctx.effect(() => () => clearInterval(reviewSweeper), 'ds-bot: scheduled review sweeper')
-  ctx.effect(() => () => { reviewDisposed = true }, 'ds-bot: scheduled group checks')
+  ctx.effect?.(() => () => clearInterval(reviewSweeper), 'ds-bot: scheduled review sweeper')
+  ctx.effect?.(() => () => { reviewDisposed = true }, 'ds-bot: scheduled group checks')
 
   // Finalize a relay that was already admitted, including legacy progress.
   // A normal round or a worker finishing never starts a scheduled occurrence.
@@ -2072,12 +2088,14 @@ export function install(rt) {
       notifyMainGoalOutcome(room, goal, { by: 'system', parked: true })
       return
     }
+    const entryStopGen = rt.roomStopGenOf?.(room.id) ?? 0
+    const goalId = goal.id
     goal.nudges += 1
     goal.revision += 1
     goal.updatedAt = Date.now()
     await rt.save()
     try {
-      await queueGoalRelay(room, 'nudge', '[Goal check]', 'DS Bot')
+      await queueGoalRelay(room, 'nudge', '[Goal check]', 'DS Bot', undefined, { stopGen: entryStopGen, goalId })
     } catch (error) {
       rt.warn('ds-bot: goal check relay in %s failed: %s', room.name, error)
       goal.idle = true
@@ -2088,46 +2106,71 @@ export function install(rt) {
     }
   }
 
+  // Per-room durability state for `goalUserStopped`: distinguishes "parked in
+  // memory" from "park confirmed on disk" for a specific `(goalId, revision)`.
+  // Overlapping stops join the in-flight required save; retries after a failed
+  // save re-run `rt.save({ required: true })`; any newer revision or wake clears
+  // it without letting a late stop re-park a woken goal.
+  /** @type {Map<string, {goalId:string, revision:number, persisted:boolean, inFlight?:Promise<void>}>} */
+  const goalParkDurability = new Map()
+
+  const persistGoalPark = (roomId, goal) => {
+    if (typeof rt.save !== 'function') return undefined
+    const goalId = goal.id
+    const revision = goal.revision
+    const prev = goalParkDurability.get(roomId)
+    if (prev?.goalId === goalId && prev.revision === revision) {
+      if (prev.persisted === true) return undefined
+      if (prev.inFlight !== undefined) return prev.inFlight
+    }
+    const entry = { goalId, revision, persisted: false, inFlight: undefined }
+    goalParkDurability.set(roomId, entry)
+    let settled = false
+    let run
+    run = (async () => {
+      try {
+        await rt.save({ required: true })
+        if (goalParkDurability.get(roomId) !== entry) return
+        const current = rt.roomOf(roomId)?.goal
+        if (current?.id === goalId && current.revision === revision && current.idle === true) {
+          entry.persisted = true
+        } else {
+          goalParkDurability.delete(roomId)
+        }
+      } catch (error) {
+        if (goalParkDurability.get(roomId) === entry) entry.persisted = false
+        throw error
+      } finally {
+        settled = true
+        if (run !== undefined && entry.inFlight === run) entry.inFlight = undefined
+      }
+    })()
+    if (!settled) entry.inFlight = run
+    void run.catch(() => {})
+    return run
+  }
+
   // The user pressed stop in the group: the goal waits for them instead of
   // waking the admin through the stop-notice round.
-  const goalUserStopped = async (roomId, memberId) => {
-    const room = rt.roomOf(roomId)
-    const goal = room?.goal
-    if (goal?.status !== 'active') return
-    if (memberId !== undefined && !room.members.includes(memberId)) return
-    if (memberId !== undefined && goal.idleReason === 'user-stop') return
-    const previous = Object.fromEntries(['idle', 'idleReason', 'idleRevision', 'stoppedMembers'].map(key => [key, goal[key]]))
+  const goalUserStopped = (roomId, { expectedRevision } = {}) => {
+    const goal = rt.roomOf(roomId)?.goal
+    if (goal?.status !== 'active') return undefined
+    if (Number.isInteger(expectedRevision) && goal.revision !== expectedRevision) return undefined
+    if (goal.idle === true) return persistGoalPark(roomId, goal)
     goal.idle = true
-    goal.idleReason = memberId === undefined ? 'user-stop' : 'member-stop'
-    if (memberId !== undefined) goal.stoppedMembers = [...new Set([...(goal.stoppedMembers ?? []), memberId])]
+    goal.idleReason = 'user-stop'
     if (goal.reviewAttempt) goal.reviewAttempt.state = 'cancelled-uncertain'
     goal.revision += 1
     goal.updatedAt = Date.now()
-    const revision = goal.revision
-    await rt.save({ required: true })
+    const saved = persistGoalPark(roomId, goal)
     void rt.settleRoomReports?.(roomId).catch(() => {})
-    return { goal, revision, previous }
-  }
-
-  // A stop-member command which proved that there was no running work did not
-  // stop this member. Restore only our own fence, and never overwrite a later
-  // goal update. A review cancelled during the fence stays uncertain.
-  async function goalUndoEmptyMemberStop(roomId, token) {
-    const goal = rt.roomOf(roomId)?.goal
-    if (!token || goal !== token.goal || goal.revision !== token.revision) return
-    for (const key of ['idle', 'idleReason', 'idleRevision', 'stoppedMembers']) {
-      if (token.previous[key] === undefined) delete goal[key]
-      else goal[key] = token.previous[key]
-    }
-    goal.revision += 1
-    if (goal.idle === true && AUTO_IDLE_REASONS.has(goal.idleReason)) goal.idleRevision = goal.revision
-    goal.updatedAt = Date.now()
-    await rt.save({ required: true })
+    return saved
   }
 
   // A user post in the room — its own message or a goal draft — brings the goal
   // out of its idle wait and resets the count of fruitless wakes.
   const goalUserMessage = (roomId) => {
+    goalParkDurability.delete(roomId)
     const goal = rt.roomOf(roomId)?.goal
     if (goal === undefined) return
     const stage = goal.stages?.[goal.current]
@@ -2141,7 +2184,6 @@ export function install(rt) {
       void rt.save().catch(() => {})
     }
     if (goal.idle === undefined && goal.nudges === 0 && !hasReworkStreak) return
-    if (goal.idle === true && !automaticIdle(goal)) return
     clearIdle(goal)
     goal.nudges = 0
     if (hasReworkStreak) stage.reworksSinceResume = 0
@@ -2181,9 +2223,9 @@ export function install(rt) {
     return true
   }
 
-  const mark = (roomId, botId, from, to, note) => {
+  const mark = (roomId, botId, from, to, note, options) => {
     const room = rt.roomOf(roomId)
-    if (room !== undefined && markTasks(room, botId, from, to, note)) void rt.save().catch(() => {})
+    if (room !== undefined && markTasks(room, botId, from, to, note, Date.now(), options)) void rt.save().catch(() => {})
   }
 
   rt.teamTools.push(defineTool({
@@ -2454,9 +2496,9 @@ export function install(rt) {
   }))
 
   Object.assign(rt, {
-    goalBlock, goalLedger, goalDraft, goalControl, goalDrive, goalSettled, goalUserMessage, goalUserStopped, goalUndoEmptyMemberStop, goalStopBegin, goalStopEnd, goalDispatchBlocked, goalRecoveryBlocked, runScheduledRoomReview, goalReviewAllowed, goalReviewBind, goalReviewFinished, goalReviewFailed, goalReviewNotOpened, goalAdminCleared, goalMemberRemoved,
+    goalBlock, goalLedger, goalDraft, goalControl, goalDrive, goalSettled, goalUserMessage, goalUserStopped, goalStopBegin, goalStopEnd, goalDispatchBlocked, goalRecoveryBlocked, runScheduledRoomReview, goalReviewAllowed, goalReviewBind, goalReviewFinished, goalReviewFailed, goalReviewNotOpened, goalAdminCleared, goalMemberRemoved,
     goalTaskWorking: (roomId, botId) => mark(roomId, botId, 'pending', 'working'),
     goalTaskReported: (roomId, botId) => mark(roomId, botId, 'working', 'reported'),
-    goalTaskReset: (roomId, botId, note) => mark(roomId, botId, 'working', 'pending', note),
+    goalTaskReset: (roomId, botId, note, options) => mark(roomId, botId, 'working', 'pending', note, options),
   })
 }
