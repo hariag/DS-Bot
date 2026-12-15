@@ -641,3 +641,109 @@ test('a failed module refresh keeps the last roles, backs off, and a role gap is
   assert.doesNotMatch(posts[0].text, /ONE-2/)
   assert.equal(rt.planeDispatcherStatus().projects[0].roleViolations, 1)
 })
+
+test('reassigned Plane card whose previous bot work is terminal or idle dispatches under a bot-scoped work ID and supports -u redispatch', async t => {
+  const baseMs = Date.parse('2026-01-01T01:00:00.000Z')
+  t.mock.timers.enable({ apis: ['Date'], now: baseMs })
+  const project = boundProject('one', 'ONE', 'MOCK_ONLY')
+  let cardUpdatedAt = '2026-01-01T00:00:00.000Z'
+  let currentBot = { id: 'old-chief', name: 'Chief', sessionId: 'chief-session' }
+  const { rt, db, log } = createDispatcher(t, {
+    planeSettings: { runtimeConfig: () => ({ projects: [project], planePollMs: 0 }) },
+    resolvePlaneDispatchTarget: () => ({ bot: currentBot, sessionId: currentBot.sessionId }),
+  })
+  globalThis.fetch = async request => {
+    const { pathname } = new URL(request)
+    if (pathname.endsWith('/states/')) return Response.json({ results: [{ id: 'todo', group: 'unstarted' }] })
+    if (pathname.endsWith('/work-items/')) return Response.json({ results: [
+      { id: 'reassign-1', identifier: 'ONE-201', name: 'Reassignable card', state: 'todo', priority: 'high', revision: 1, updated_at: cardUpdatedAt, description_html: '<p>负责人: PMO</p>' },
+    ] })
+    if (pathname.endsWith('/dependencies/')) return Response.json({ blocked_by: [] })
+    return new Response(null, { status: 404 })
+  }
+  installPlane(rt)
+
+  // First dispatch to old-chief under base workId, then settle as done.
+  await rt.planeDispatcherTick()
+  assert.equal(log().ready[0].outcome, 'queued')
+  const oldWorkId = log().ready[0].workId
+  db.settleWork({ workId: oldWorkId, outcome: 'done', force: true, summary: 'done by chief' })
+
+  // Reassign card to new-pm: must queue cleanly under -b<8hex> without work-conflict.
+  currentBot = { id: 'new-pm', name: 'PM', sessionId: 'pm-session' }
+  await rt.planeDispatcherTick()
+  assert.equal(log().ready[0].outcome, 'queued')
+  const pmWorkId = log().ready[0].workId
+  assert.match(pmWorkId, /^plane-[0-9a-f]{24}-reassign-1-r1-b[0-9a-f]{8}$/)
+  assert.equal(db.listWorks().length, 2)
+
+  // Next tick deduplicates on the bot-scoped work ID.
+  await rt.planeDispatcherTick()
+  assert.equal(log().ready[0].outcome, 'deduplicated')
+  assert.equal(log().ready[0].workId, pmWorkId)
+  assert.equal(db.listWorks().length, 2)
+
+  // Settling new-pm work and advancing updated_at > 60s re-dispatches with -u<sec>.
+  db.settleWork({ workId: pmWorkId, outcome: 'done', force: true, summary: 'done by pm' })
+  const settledAt = db.getWork(pmWorkId).finishedAt
+  t.mock.timers.tick(130_000)
+  cardUpdatedAt = new Date(settledAt + 120_000).toISOString()
+  await rt.planeDispatcherTick()
+  assert.equal(log().ready[0].outcome, 'queued')
+  assert.match(log().ready[0].workId, /^plane-[0-9a-f]{24}-reassign-1-r1-b[0-9a-f]{8}-u\d+$/)
+  assert.equal(db.listWorks().length, 3)
+
+  // Even an orphaned idle base work owned by old-chief allows reassignment to a third bot.
+  const [, projectKey] = /^plane-([0-9a-f]{24})-/.exec(oldWorkId)
+  const idleWorkId = 'plane-' + projectKey + '-reassign-2-r1'
+  db.createWork({
+    workId: idleWorkId,
+    botId: 'old-chief',
+    kind: 'task',
+    status: 'idle',
+    apiIdempotencyKey: 'plane:' + projectKey + ':reassign-2:1',
+    meta: { plane: { cardId: 'reassign-2', revision: 1, projectKey } },
+  })
+  globalThis.fetch = async request => {
+    const { pathname } = new URL(request)
+    if (pathname.endsWith('/states/')) return Response.json({ results: [{ id: 'todo', group: 'unstarted' }] })
+    if (pathname.endsWith('/work-items/')) return Response.json({ results: [
+      { id: 'reassign-2', identifier: 'ONE-202', name: 'Orphaned idle card', state: 'todo', priority: 'high', revision: 1, description_html: '<p>负责人: PMO</p>' },
+    ] })
+    if (pathname.endsWith('/dependencies/')) return Response.json({ blocked_by: [] })
+    return new Response(null, { status: 404 })
+  }
+  await rt.planeDispatcherTick()
+  assert.equal(log().ready[0].outcome, 'queued')
+  assert.match(log().ready[0].workId, /^plane-[0-9a-f]{24}-reassign-2-r1-b[0-9a-f]{8}$/)
+})
+
+test('reassigned Plane card stays work-conflict while previous bot work is actively running', async t => {
+  const project = boundProject('one', 'ONE', 'MOCK_ONLY')
+  let currentBot = { id: 'old-chief', name: 'Chief', sessionId: 'chief-session' }
+  const { rt, db, log } = createDispatcher(t, {
+    planeSettings: { runtimeConfig: () => ({ projects: [project], planePollMs: 0 }) },
+    resolvePlaneDispatchTarget: () => ({ bot: currentBot, sessionId: currentBot.sessionId }),
+    resolveAgent: async sessionId => ({ session: { id: sessionId }, followup: () => {} }),
+  })
+  globalThis.fetch = async request => {
+    const { pathname } = new URL(request)
+    if (pathname.endsWith('/states/')) return Response.json({ results: [{ id: 'todo', group: 'unstarted' }] })
+    if (pathname.endsWith('/work-items/')) return Response.json({ results: [
+      { id: 'busy-reassign', identifier: 'ONE-203', name: 'Active card', state: 'todo', priority: 'high', revision: 1, description_html: '<p>负责人: PMO</p>' },
+    ] })
+    if (pathname.endsWith('/dependencies/')) return Response.json({ blocked_by: [] })
+    return new Response(null, { status: 404 })
+  }
+  installScheduler(rt)
+  installPlane(rt)
+  await rt.planeDispatcherTick()
+  assert.equal(log().ready[0].outcome, 'queued')
+  const oldWorkId = log().ready[0].workId
+  assert.equal(db.getWork(oldWorkId).status, 'running')
+
+  currentBot = { id: 'new-pm', name: 'PM', sessionId: 'pm-session' }
+  await rt.planeDispatcherTick()
+  assert.equal(log().ready[0].outcome, 'work-conflict')
+  assert.equal(db.listWorks().length, 1)
+})

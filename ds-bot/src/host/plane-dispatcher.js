@@ -413,6 +413,13 @@ function dispatchIdentity(project, item) {
   return { workId, revision, apiIdempotencyKey, dedupKey: `${apiIdempotencyKey}:request` }
 }
 
+function botScopedBase(base, bot) {
+  const tag = createHash('sha256').update(String(bot.id)).digest('hex').slice(0, 8)
+  const workId = `${base.workId}-b${tag}`
+  const apiIdempotencyKey = `${base.apiIdempotencyKey}:b${tag}`
+  return { workId, revision: base.revision, apiIdempotencyKey, dedupKey: `${apiIdempotencyKey}:request` }
+}
+
 function matchesPlaneDispatch(work, bot, project, item, { workId, apiIdempotencyKey, revision }) {
   const plane = work?.meta?.plane
   return work?.workId === workId && work.apiIdempotencyKey === apiIdempotencyKey && work.kind === 'task'
@@ -463,15 +470,27 @@ function groupPlaneWorksByBase(db, bot, botWorksCache) {
 
 function resolveDispatchIdentity(db, project, card, bot, base, botWorksCache) {
   const baseWork = db?.getWork(base.workId)
-  if (!matchesPlaneDispatch(baseWork, bot, project, card.item, base)) return { identity: base, admitted: undefined }
-  const baseAdmitted = admittedPlaneRequest(db, project, card, bot, base)
-  if (!baseAdmitted) return { identity: base, admitted: undefined }
-  if (!['done', 'failed', 'stopped'].includes(baseAdmitted.workStatus)) return { identity: base, admitted: baseAdmitted }
+  let effectiveBase = base
+  let effectiveBaseWork = baseWork
+  if (baseWork && baseWork.botId !== bot.id) {
+    const samePlaneCard = baseWork.kind === 'task'
+      && baseWork.meta?.plane?.cardId === card.item.id
+      && (baseWork.meta?.plane?.projectKey === undefined || baseWork.meta.plane.projectKey === project.projectKey)
+    const oldRows = groupPlaneWorksByBase(db, { id: baseWork.botId }, botWorksCache)?.get(base.workId) ?? [baseWork]
+    const activeOldWork = oldRows.some(w => ['queued', 'running', 'waiting', 'paused'].includes(w.status))
+    if (!samePlaneCard || activeOldWork) return { identity: base, admitted: undefined }
+    effectiveBase = botScopedBase(base, bot)
+    effectiveBaseWork = db?.getWork(effectiveBase.workId)
+  }
+  if (!matchesPlaneDispatch(effectiveBaseWork, bot, project, card.item, effectiveBase)) return { identity: effectiveBase, admitted: undefined }
+  const baseAdmitted = admittedPlaneRequest(db, project, card, bot, effectiveBase)
+  if (!baseAdmitted) return { identity: effectiveBase, admitted: undefined }
+  if (!['done', 'failed', 'stopped'].includes(baseAdmitted.workStatus)) return { identity: effectiveBase, admitted: baseAdmitted }
   const byBase = groupPlaneWorksByBase(db, bot, botWorksCache)
-  const rows = byBase?.get(base.workId) ?? [baseWork]
+  const rows = byBase?.get(effectiveBase.workId) ?? [effectiveBaseWork]
   const candidates = []
   for (const w of rows) {
-    const id = workIdentityFor(base, w.workId)
+    const id = workIdentityFor(effectiveBase, w.workId)
     if (!id || !matchesPlaneDispatch(w, bot, project, card.item, id)) continue
     const admitted = admittedPlaneRequest(db, project, card, bot, id)
     if (!admitted) continue
@@ -488,14 +507,14 @@ function resolveDispatchIdentity(db, project, card, bot, base, botWorksCache) {
       stamp: uMatch ? Number(uMatch[1]) : 0,
     })
   }
-  if (candidates.length === 0) return { identity: base, admitted: baseAdmitted }
+  if (candidates.length === 0) return { identity: effectiveBase, admitted: baseAdmitted }
   candidates.sort((a, b) => (a.endScore - b.endScore) || (a.createdAt - b.createdAt) || (a.stamp - b.stamp))
   const latest = candidates[candidates.length - 1]
   const cardUpdatedAt = Date.parse(card.item?.updated_at ?? '')
   const endedAt = Math.max(latest.work?.finishedAt ?? 0, latest.work?.updatedAt ?? 0, latest.work?.createdAt ?? 0)
   if (Number.isFinite(cardUpdatedAt) && endedAt > 0 && cardUpdatedAt > endedAt + REDISPATCH_GRACE_MS) {
     const stamp = Math.floor(cardUpdatedAt / 1000)
-    const revised = workIdentityFor(base, `${base.workId}-u${stamp}`)
+    const revised = workIdentityFor(effectiveBase, `${effectiveBase.workId}-u${stamp}`)
     return { identity: revised, admitted: admittedPlaneRequest(db, project, card, bot, revised) }
   }
   return { identity: latest.identity, admitted: latest.admitted }
@@ -700,7 +719,7 @@ export function install(rt) {
     }
     let labelPage = { items: [], pages: 0, truncated: false }
     try {
-      labelPage = await readPages(project, `${path}/labels/`, 'plane-labels', token, AbortSignal.timeout(8_000))
+      labelPage = await readPages(project, `${path}/labels/`, 'plane-labels', token, AbortSignal.timeout(20_000))
     } catch { /* Labels are optional: without them the role comes from the owner clause only. */ }
     return {
       ...issuePage,

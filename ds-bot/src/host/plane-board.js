@@ -615,7 +615,7 @@ export function install(rt, { createClient = createPlaneBoardClient } = {}) {
     const binding = requireBinding(scope)
     if (!recordId(task.id) || task.commentEvidence?.projectId !== binding.id) return { status: 'out-of-project' }
     const api = clients(binding)
-    const timeout = AbortSignal.timeout(10000)
+    const timeout = AbortSignal.timeout(45_000)
     const signal = exec?.signal ? AbortSignal.any([timeout, exec.signal]) : timeout
     const options = { signal }
     const stillBound = () => connectionKeyOf(requireBinding(scope, binding.id, keyOf(binding))) === connectionKeyOf(binding)

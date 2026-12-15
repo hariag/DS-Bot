@@ -218,7 +218,7 @@ export function installRoomScheduleDelivery(rt) {
     const exchangeId = createHash('sha256').update(JSON.stringify([room.id,key])).digest('hex')
     if (planeLinked) {
       try {
-        const snapshot = await rt.planeRoomReviewSnapshot(room.id, AbortSignal.timeout(8000))
+        const snapshot = await rt.planeRoomReviewSnapshot(room.id, AbortSignal.timeout(45_000))
         if (snapshot.projectId !== projectId) return 'invalid'
         if (binding.actionWake && snapshot.inventory?.terminalWorkItemIds?.has(binding.actionWake.taskId)) return 'invalid'
         planeSnapshot = snapshot
