@@ -1,6 +1,6 @@
 {
   "name": "ds-bot",
-  "version": "0.4.12+aios.20261215.3",
+  "version": "0.4.12+aios.20261215.4",
   "description": "DS Bot: a team of long-lived Bots for DeepSeek Harness, with Main Bots, Bot-to-Bot messages and group chats",
   "keywords": [
     "dsh-plugin",
@@ -148,7 +148,7 @@
     "ds-bot-mcp": "./bin/ds-bot-mcp.mjs"
   },
   "dsBot": {
-    "build": "aios-20261215.3",
+    "build": "aios-20261215.4",
     "fork": "hariag/DS-Bot",
     "upstreamCommit": "f45bf59c9820616ed0d774d96eb2dc28f51a9288",
     "changes": [
@@ -222,7 +222,8 @@
       "plane-patrol-snapshot-timeout-45s",
       "plane-timing-hyphenated-id-guard",
       "im-taint-non-im-work-guard",
-      "room-chain-anchor-survival"
+      "room-chain-anchor-survival",
+      "plane-unblock-owner-fallback-retry-and-blocker-escalation"
     ],
     "forkCommit": "cf181a7c46326142edb503800c4a310d9620d746"
   }

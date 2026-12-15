@@ -540,3 +540,70 @@ test('retries a single transient UND_ERR_CONNECT_TIMEOUT on /states/ and finishe
   assert.equal(entries[0].decision, 'live')
   assert.equal(f.status().lastError, null)
 })
+
+test('managed follow-up falls back to another Main Bot sender when room.admin owns the stale card', async t => {
+  const chief = { id: 'chief-bot', name: 'Chief' }
+  const pm = { id: 'pm-bot', name: '项目经理' }
+  const posted = []
+  const home = mkdtempSync(join(tmpdir(), 'plane-managed-fallback-sender-'))
+  mkdirSync(join(home, 'plane-dispatcher'))
+  let stop
+  t.after(() => {
+    stop?.()
+    rmSync(home, { recursive: true, force: true })
+  })
+  const bots = { [chief.id]: chief, [chief.name]: chief, [pm.id]: pm, [pm.name]: pm }
+  const rt = {
+    home,
+    secretValue: () => 'mock-placeholder',
+    onHomeDrain: callback => { stop = callback },
+    state: {
+      mainBotIds: [chief.id],
+      rooms: {
+        r1: { id: 'r1', name: '研发协作群', admin: pm.id, members: [pm.id, chief.id] },
+      },
+    },
+    botOf: id => bots[id],
+    findBot: q => bots[q],
+    planeRoomProjectId: roomId => (roomId === 'r1' ? 'proj-1' : undefined),
+    planeSettings: {
+      runtimeConfig: () => ({
+        enabled: true,
+        mode: 'live',
+        tickMs: 100_000,
+        planePollMs: 100_000,
+        projects: [{
+          id: 'proj-1',
+          projectId: 'proj-1',
+          projectIdentifier: 'TOKENFACT',
+          name: 'TokenFactory',
+          baseUrl: 'https://mock.example',
+          workspace: 'workspace',
+          tokenName: 'MOCK_TOKEN',
+        }],
+      }),
+    },
+    postToRoom: async (room, sender, text, options) => {
+      posted.push({ roomId: room.id, senderId: sender.id, text, options })
+      return { seq: 19 }
+    },
+  }
+  install(rt)
+
+  const originalFetch = globalThis.fetch
+  const states = [{ id: 'doing', group: 'started' }]
+  const items = [makeItem(88, 'doing', { updated_at: new Date(0).toISOString(), description_html: '<p>负责人：项目经理</p>' })]
+  globalThis.fetch = async url => ({
+    ok: true,
+    json: async () => ({ results: String(url).includes('/states/') ? states : items }),
+  })
+  t.after(() => { globalThis.fetch = originalFetch })
+
+  await rt.planeDispatcherTick()
+  const logEntry = readFileSync(join(home, 'plane-dispatcher', 'dispatcher.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l))[0]
+  assert.deepEqual(logEntry.followupChecks.map(({ id, outcome }) => [id, outcome]), [['TOKENFACT-88', 'selected']])
+  assert.deepEqual(logEntry.nudgeAttempts, [{ id: 'TOKENFACT-88', route: 'invite', botId: pm.id, outcome: 'posted', seq: 19 }])
+  assert.equal(posted.length, 1)
+  assert.equal(posted[0].senderId, chief.id)
+  assert.deepEqual(posted[0].options.route.to, [pm.id])
+})

@@ -747,3 +747,124 @@ test('reassigned Plane card stays work-conflict while previous bot work is activ
   assert.equal(log().ready[0].outcome, 'work-conflict')
   assert.equal(db.listWorks().length, 1)
 })
+
+test('failed Plane work retries cleanly up to MAX_FAILED_REDISPATCH_ATTEMPTS after cooldown', async t => {
+  const baseMs = Date.parse('2026-01-01T02:00:00.000Z')
+  t.mock.timers.enable({ apis: ['Date'], now: baseMs })
+  const project = boundProject('one', 'ONE', 'MOCK_ONLY')
+  const { rt, db, log } = createDispatcher(t, {
+    planeSettings: { runtimeConfig: () => ({ projects: [project], planePollMs: 0 }) },
+    resolvePlaneDispatchTarget: () => ({ bot: { id: 'builder', name: 'Builder' }, sessionId: 'builder-session' }),
+  })
+  globalThis.fetch = async request => {
+    const { pathname } = new URL(request)
+    if (pathname.endsWith('/states/')) return Response.json({ results: [{ id: 'todo', group: 'unstarted' }] })
+    if (pathname.endsWith('/work-items/')) return Response.json({ results: [
+      { id: 'retry-fail-1', identifier: 'ONE-301', name: 'Transient API 400 card', state: 'todo', priority: 'high', revision: 1, updated_at: '2026-01-01T00:00:00.000Z', description_html: '<p>负责人: Developer</p>' },
+    ] })
+    if (pathname.endsWith('/dependencies/')) return Response.json({ blocked_by: [] })
+    return new Response(null, { status: 404 })
+  }
+  installPlane(rt)
+
+  // Dispatch attempt 0, then mark failed.
+  await rt.planeDispatcherTick()
+  assert.equal(log().ready[0].outcome, 'queued')
+  const baseId = log().ready[0].workId
+  db.settleWork({ workId: baseId, outcome: 'failed', force: true, error: { code: 'INVALID_REQUEST', message: '400' } })
+
+  // Before 15m cooldown expires -> stays deduplicated.
+  t.mock.timers.tick(5 * 60_000)
+  await rt.planeDispatcherTick()
+  assert.equal(log().ready[0].outcome, 'deduplicated')
+  assert.equal(log().ready[0].workId, baseId)
+
+  // After 15m -> retries with -f1.
+  t.mock.timers.tick(11 * 60_000)
+  await rt.planeDispatcherTick()
+  assert.equal(log().ready[0].outcome, 'queued')
+  const retry1Id = log().ready[0].workId
+  assert.equal(retry1Id, `${baseId}-f1`)
+  db.settleWork({ workId: retry1Id, outcome: 'failed', force: true, error: { code: 'INVALID_REQUEST', message: '400' } })
+
+  // After another 15m -> retries with -f2.
+  t.mock.timers.tick(16 * 60_000)
+  await rt.planeDispatcherTick()
+  assert.equal(log().ready[0].outcome, 'queued')
+  const retry2Id = log().ready[0].workId
+  assert.equal(retry2Id, `${baseId}-f2`)
+  db.settleWork({ workId: retry2Id, outcome: 'failed', force: true, error: { code: 'INVALID_REQUEST', message: '400' } })
+
+  // After cap (2 retries), further cooldown stays deduplicated instead of looping infinitely.
+  t.mock.timers.tick(30 * 60_000)
+  await rt.planeDispatcherTick()
+  assert.equal(log().ready[0].outcome, 'deduplicated')
+  assert.equal(log().ready[0].workId, retry2Id)
+  assert.equal(db.listWorks().length, 3)
+})
+
+test('stalledBlockerNotice escalates deduplicated-done upstream blockers when downstream cards are deps-pending', async t => {
+  const baseMs = Date.parse('2026-01-01T04:00:00.000Z')
+  t.mock.timers.enable({ apis: ['Date'], now: baseMs })
+  const project = { ...boundProject('one', 'ONE', 'MOCK_ONLY'), followup: { enabled: true, cooldownMinutes: 120, idleMinutes: 10 } }
+  const chief = { id: 'chief-bot', name: 'Chief' }
+  const pm = { id: 'pm-bot', name: '项目经理' }
+  const dev = { id: 'builder', name: 'Builder', sessionId: 'builder-session' }
+  const posted = []
+  const bots = { [chief.id]: chief, [chief.name]: chief, [pm.id]: pm, [pm.name]: pm, [dev.id]: dev, [dev.name]: dev }
+
+  const { rt, db, log } = createDispatcher(t, {
+    state: {
+      bots,
+      mainBotIds: [chief.id],
+      rooms: {
+        r1: { id: 'r1', name: '研发协作群', admin: pm.id, members: [pm.id, chief.id, dev.id] },
+      },
+    },
+    botOf: id => bots[id],
+    findBot: q => bots[q],
+    planeRoomProjectId: roomId => (roomId === 'r1' ? 'one' : undefined),
+    planeSettings: { runtimeConfig: () => ({ projects: [project], planePollMs: 0 }) },
+    resolvePlaneDispatchTarget: (_p, card) => card.target === '项目经理'
+      ? { bot: pm, sessionId: 'pm-session' }
+      : { bot: dev, sessionId: 'builder-session' },
+    postToRoom: async (room, sender, text, options) => {
+      posted.push({ roomId: room.id, senderId: sender.id, text, options })
+      return { seq: posted.length }
+    },
+  })
+  globalThis.fetch = async request => {
+    const { pathname } = new URL(request)
+    if (pathname.endsWith('/states/')) return Response.json({ results: [{ id: 'todo', group: 'unstarted' }] })
+    if (pathname.endsWith('/work-items/')) return Response.json({ results: [
+      { id: 'upstream-1', identifier: 'ONE-400', name: 'Upstream gate', state: 'todo', priority: 'high', revision: 1, updated_at: '2026-01-01T00:00:00.000Z', description_html: '<p>负责人: Developer</p>' },
+      { id: 'downstream-1', identifier: 'ONE-401', name: 'Downstream task', state: 'todo', priority: 'medium', revision: 1, updated_at: '2026-01-01T00:00:00.000Z', description_html: '<p>负责人: Developer</p>' },
+    ] })
+    if (pathname.endsWith('/dependencies/')) {
+      return pathname.includes('/downstream-1/')
+        ? Response.json({ blocked_by: [{ id: 'upstream-1', project_id: 'one' }] })
+        : Response.json({ blocked_by: [] })
+    }
+    return new Response(null, { status: 404 })
+  }
+  installPlane(rt)
+
+  // Tick 1 dispatches upstream-1 and records ONE-400 blocking ONE-401.
+  await rt.planeDispatcherTick()
+  const upWorkId = log().ready.find(r => r.id === 'ONE-400').workId
+  assert.equal(posted.length, 0)
+  db.settleWork({ workId: upWorkId, outcome: 'done', force: true, summary: 'first pass complete' })
+
+  // Tick 2: ONE-400 is now deduplicated/done yet still unstarted, and ONE-401 is deps-pending -> escalates once to room.admin via Chief.
+  await rt.planeDispatcherTick()
+  assert.equal(log().stalledBlockerNotice?.outcome, 'posted')
+  assert.equal(posted.length, 1)
+  assert.equal(posted[0].senderId, chief.id)
+  assert.deepEqual(posted[0].options.route.to, [pm.id])
+  assert.match(posted[0].text, /ONE-400（阻塞1项｜未改态\(首轮已完成\)｜Developer）/)
+
+  // Tick 3 immediately after -> respects 4h cooldown.
+  await rt.planeDispatcherTick()
+  assert.equal(log().stalledBlockerNotice?.outcome, 'cooldown')
+  assert.equal(posted.length, 1)
+})

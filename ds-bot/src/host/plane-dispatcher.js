@@ -61,6 +61,10 @@ const MODULE_POLL_MS = 5 * 60_000
 const MODULE_RETRY_MS = 60_000
 const MODULE_REFRESH_MS = 180_000
 const REDISPATCH_GRACE_MS = 60_000
+const FAILED_REDISPATCH_COOLDOWN_MS = 15 * 60_000
+const MAX_FAILED_REDISPATCH_ATTEMPTS = 2
+const STALLED_BLOCKER_COOLDOWN_MS = 4 * 60 * 60_000
+const STALLED_ACTIVE_BLOCKER_MIN_IDLE_MS = 120 * 60_000
 const MAX_PLANE_PAGES = 10
 const MAX_DEPENDENCY_CHECKS = 12
 const DEPENDENCY_SCAN_MS = 18_000
@@ -328,7 +332,7 @@ export function computeReady(items, states, config, today = new Date(), labelNam
     if (isParent) { excluded.push({ id, reason: 'parent-card' }); continue }
     if (group !== 'backlog' && group !== 'unstarted') {
       if (group === 'started' || group === 'in_review') {
-        active.push({ id, role, roleSource, state: group, updatedAt: item.updated_at, name: item.name, sequence: item.sequence_id, gate: gateReason(item, config, id) })
+        active.push({ id, cardId: item.id, role, roleSource, state: group, updatedAt: item.updated_at, name: item.name, sequence: item.sequence_id, gate: gateReason(item, config, id) })
       } else {
         excluded.push({ id, reason: state ? 'ineligible-state-group' : 'state-not-found' })
       }
@@ -437,15 +441,16 @@ function admittedPlaneRequest(db, project, card, bot, identity) {
 
 function workIdentityFor(base, workId) {
   if (workId === base.workId) return base
-  const prefix = `${base.workId}-u`
+  const prefix = `${base.workId}-`
   if (!workId.startsWith(prefix)) return undefined
-  const stamp = workId.slice(prefix.length)
-  if (!/^\d+$/.test(stamp)) return undefined
+  const m = /^(?:u(\d+)(?:-f(\d+))?|f(\d+))$/.exec(workId.slice(prefix.length))
+  if (!m) return undefined
+  const keySuffix = m[1] ? (m[2] ? `u${m[1]}:f${m[2]}` : `u${m[1]}`) : `f${m[3]}`
   return {
     workId,
     revision: base.revision,
-    apiIdempotencyKey: `${base.apiIdempotencyKey}:u${stamp}`,
-    dedupKey: `${base.apiIdempotencyKey}:u${stamp}:request`,
+    apiIdempotencyKey: `${base.apiIdempotencyKey}:${keySuffix}`,
+    dedupKey: `${base.apiIdempotencyKey}:${keySuffix}:request`,
   }
 }
 
@@ -456,7 +461,7 @@ function groupPlaneWorksByBase(db, bot, botWorksCache) {
   byBase = new Map()
   for (const w of db.listWorks({ botId: bot.id, kind: 'task', limit: null })) {
     if (typeof w?.workId !== 'string' || !w.workId.startsWith('plane-')) continue
-    const key = w.workId.replace(/-u\d+$/, '')
+    const key = w.workId.replace(/(?:-u\d+)?(?:-f\d+)?$/, '')
     let list = byBase.get(key)
     if (list === undefined) {
       list = []
@@ -497,7 +502,8 @@ function resolveDispatchIdentity(db, project, card, bot, base, botWorksCache) {
     if (!['done', 'failed', 'stopped'].includes(admitted.workStatus)) {
       return { identity: id, admitted }
     }
-    const uMatch = /-u(\d+)$/.exec(w.workId)
+    const uMatch = /-u(\d+)(?:-f\d+)?$/.exec(w.workId)
+    const fMatch = /-f(\d+)$/.exec(w.workId)
     candidates.push({
       work: w,
       identity: id,
@@ -505,10 +511,11 @@ function resolveDispatchIdentity(db, project, card, bot, base, botWorksCache) {
       endScore: Math.max(w.finishedAt ?? 0, w.createdAt ?? 0),
       createdAt: w.createdAt ?? 0,
       stamp: uMatch ? Number(uMatch[1]) : 0,
+      retryNum: fMatch ? Number(fMatch[1]) : 0,
     })
   }
   if (candidates.length === 0) return { identity: effectiveBase, admitted: baseAdmitted }
-  candidates.sort((a, b) => (a.endScore - b.endScore) || (a.createdAt - b.createdAt) || (a.stamp - b.stamp))
+  candidates.sort((a, b) => (a.endScore - b.endScore) || (a.createdAt - b.createdAt) || (a.stamp - b.stamp) || (a.retryNum - b.retryNum))
   const latest = candidates[candidates.length - 1]
   const cardUpdatedAt = Date.parse(card.item?.updated_at ?? '')
   const endedAt = Math.max(latest.work?.finishedAt ?? 0, latest.work?.updatedAt ?? 0, latest.work?.createdAt ?? 0)
@@ -516,6 +523,17 @@ function resolveDispatchIdentity(db, project, card, bot, base, botWorksCache) {
     const stamp = Math.floor(cardUpdatedAt / 1000)
     const revised = workIdentityFor(effectiveBase, `${effectiveBase.workId}-u${stamp}`)
     return { identity: revised, admitted: admittedPlaneRequest(db, project, card, bot, revised) }
+  }
+  if (latest.admitted.workStatus === 'failed' && endedAt > 0 && Date.now() >= endedAt + FAILED_REDISPATCH_COOLDOWN_MS) {
+    const retryBaseId = latest.identity.workId.replace(/-f\d+$/, '')
+    const failedForBase = candidates.filter(c =>
+      (c.work.workId === retryBaseId || c.work.workId.startsWith(`${retryBaseId}-f`))
+      && c.admitted.workStatus === 'failed'
+    ).length
+    if (failedForBase <= MAX_FAILED_REDISPATCH_ATTEMPTS) {
+      const retried = workIdentityFor(effectiveBase, `${retryBaseId}-f${failedForBase}`)
+      if (retried) return { identity: retried, admitted: admittedPlaneRequest(db, project, card, bot, retried) }
+    }
   }
   return { identity: latest.identity, admitted: latest.admitted }
 }
@@ -582,7 +600,7 @@ function admitPlaneWork(db, { card, bot, project, identity, sessionId, execution
   })
 }
 
-const MAX_UNCHANGED_FOLLOWUP_COOLDOWN_MS = 24 * 60 * 60_000
+const MAX_UNCHANGED_FOLLOWUP_COOLDOWN_MS = 8 * 60 * 60_000
 
 function readNudgeRecord(raw) {
   if (typeof raw === 'number' && Number.isFinite(raw)) return { at: raw, updatedAt: null, count: 1 }
@@ -777,6 +795,19 @@ export function install(rt) {
     return { room, sender, blocked }
   }
 
+  function followupSenderFor(project, destination, targetBotId) {
+    const base = destination?.sender
+    if (!project.followup?.sender && destination?.room && base?.id === targetBotId) {
+      const candidates = [...(rt.state?.mainBotIds ?? []), destination.room.admin]
+      for (const id of candidates) {
+        if (typeof id !== 'string' || id === targetBotId) continue
+        if (Array.isArray(destination.room.members) && !destination.room.members.includes(id)) continue
+        return rt.botOf?.(id) ?? { id }
+      }
+    }
+    return base
+  }
+
   function followupOwnerBlock(room, sender, botId) {
     if (Array.isArray(room.members) && !room.members.includes(botId)) return 'owner-not-in-room'
     if (sender.id === botId) return 'sender-is-owner'
@@ -794,7 +825,8 @@ export function install(rt) {
       if (!mayDispatch(project, tokenHash)) { outcomes.push({ id: f.id, outcome: 'binding-changed' }); continue }
       const selected = rt.planeRoomProjectId?.(room.id)
       if (selected != null && selected !== project.projectId) { outcomes.push({ id: f.id, outcome: 'session-project-mismatch' }); continue }
-      const ownerBlock = followupOwnerBlock(room, sender, f.botId)
+      const cardSender = followupSenderFor(project, { room, sender }, f.botId)
+      const ownerBlock = followupOwnerBlock(room, cardSender, f.botId)
       if (ownerBlock) { outcomes.push({ id: f.id, outcome: ownerBlock }); continue }
       let busyReason
       if (rt.roomBusyForPatrol?.(room, undefined, undefined, reason => { busyReason = reason })) {
@@ -806,7 +838,7 @@ export function install(rt) {
       const route = roomInvite([f.botId], { reason: 'plane_followup' })
       const attempt = { id: f.id, route: route.kind, botId: f.botId }
       try {
-        const receipt = await rt.postToRoom(room, sender, text, { route })
+        const receipt = await rt.postToRoom(room, cardSender, text, { route })
         recordCardNudge(key, f.updatedAt)
         const seq = Number.isSafeInteger(receipt?.seq) ? receipt.seq : undefined
         const outcome = receipt?.duplicate ? 'duplicate' : seq !== undefined ? 'posted' : 'post-unconfirmed'
@@ -822,6 +854,41 @@ export function install(rt) {
     }
     if (outcomes.some(result => result.outcome !== 'post-failed')) saveNudges()
     return sent
+  }
+
+  async function stalledBlockerNotice(project, blockers, tokenHash) {
+    if (blockers.length === 0 || !project.followup?.enabled) return undefined
+    const key = `${project.projectKey}:stalled-blockers`
+    if (Date.now() - readNudgeRecord(lastNudge[key]).at < STALLED_BLOCKER_COOLDOWN_MS) return { outcome: 'cooldown' }
+    const destination = followupDestination(project)
+    if (destination.blocked) return { outcome: destination.blocked }
+    if (!mayDispatch(project, tokenHash)) return { outcome: 'binding-changed' }
+    const { room } = destination
+    const selected = rt.planeRoomProjectId?.(room.id)
+    if (selected != null && selected !== project.projectId) return { outcome: 'session-project-mismatch' }
+    let busyReason
+    if (rt.roomBusyForPatrol?.(room, undefined, undefined, reason => { busyReason = reason })) return { outcome: 'room-busy', busyReason }
+    const targetId = typeof room.admin === 'string' && (!Array.isArray(room.members) || room.members.includes(room.admin))
+      ? room.admin
+      : undefined
+    const noticeSender = targetId ? followupSenderFor(project, destination, targetId) : destination.sender
+    const targetBot = targetId ? rt.botOf?.(targetId) : undefined
+    const canInvite = Boolean(targetId && noticeSender?.id && noticeSender.id !== targetId)
+    const mention = canInvite ? `@${inlineUntrusted(targetBot?.name ?? '项目经理', 80)} ` : ''
+    const summary = blockers
+      .map(b => `${inlineUntrusted(b.id, 40)}（阻塞${b.blockedCount}项｜${b.statusLabel}｜${inlineUntrusted(b.target, 40)}）`)
+      .join('；')
+    const text = `${mention}【Plane 上游阻塞收口】当前无可派发就绪卡，以下上游卡已阻塞下游任务，请推动下一步（独立复核/回登改态关单/或整理待用户决断项）：${summary}`
+    const options = canInvite ? { route: roomInvite([targetId], { reason: 'plane_blocker_escalation' }) } : { quiet: true }
+    try {
+      const receipt = await rt.postToRoom(room, noticeSender, text, options)
+      lastNudge[key] = Date.now()
+      saveNudges()
+      return { outcome: receipt?.duplicate ? 'duplicate' : 'posted', count: blockers.length }
+    } catch (error) {
+      if (error?.delivered === true) { lastNudge[key] = Date.now(); saveNudges() }
+      return { outcome: error?.delivered === true ? 'post-accepted-state-error' : 'post-failed' }
+    }
   }
 
   // Work items without a mapped role owner break dispatch, so ask the user (once per cooldown) to fix them
@@ -1103,7 +1170,8 @@ export function install(rt) {
       const unavailableOwners = new Map()
       const picked = followups.filter(card => {
         if (destination.blocked) return true
-        const reason = followupOwnerBlock(destination.room, destination.sender, card.botId)
+        const cardSender = followupSenderFor(project, destination, card.botId)
+        const reason = followupOwnerBlock(destination.room, cardSender, card.botId)
         if (reason) unavailableOwners.set(card.id, reason)
         return reason === undefined
       }).slice(0, project.followup.maxPerTick)
@@ -1129,6 +1197,24 @@ export function install(rt) {
         followupChecks,
         skipped,
       }
+      state.blockerCounts ??= new Map()
+      if (source === 'poll') {
+        const openCardIds = new Set()
+        for (const it of cache.items) {
+          const g = stateGroup(cache.states, it)
+          if (g !== 'completed' && g !== 'cancelled') openCardIds.add(it.id)
+        }
+        for (const blockerId of [...state.blockerCounts.keys()]) {
+          if (!openCardIds.has(blockerId)) state.blockerCounts.delete(blockerId)
+        }
+      }
+      const clearBlockedCard = (blockedId, keepSet) => {
+        for (const [bId, set] of state.blockerCounts.entries()) {
+          if (keepSet?.has(bId)) continue
+          set.delete(blockedId)
+          if (set.size === 0) state.blockerCounts.delete(bId)
+        }
+      }
       const scan = startDependencyScan(project, state)
       const first = scan?.startId ? ready.findIndex(card => card.item.id === scan.startId) : 0
       const indexes = [...ready.keys()]
@@ -1137,7 +1223,22 @@ export function install(rt) {
         if (scan === undefined) return true
         const result = await scan.check(card)
         attempt.dependencies = result.status
-        if (result.status === 'ready') return true
+        if (result.status === 'ready') {
+          clearBlockedCard(card.id)
+          return true
+        }
+        if (result.status === 'incomplete') {
+          const blockerSet = new Set(result.blockers)
+          clearBlockedCard(card.id, blockerSet)
+          for (const blockerId of blockerSet) {
+            let blockedByIt = state.blockerCounts.get(blockerId)
+            if (blockedByIt === undefined) {
+              blockedByIt = new Set()
+              state.blockerCounts.set(blockerId, blockedByIt)
+            }
+            blockedByIt.add(card.id)
+          }
+        }
         const blockers = result.blockers.map(scan.identifier)
         if (result.status === 'incomplete') attempt.outcome = 'deps-pending'
         else if (result.status === 'out-of-project') attempt.outcome = 'external-dependency'
@@ -1257,6 +1358,47 @@ export function install(rt) {
       entry.nudgeAttempts = [...unavailableOwners].map(([id, outcome]) => ({ id, outcome }))
       const nudged = await nudge(project, picked, entry.nudgeAttempts, projectStatus, state.tokenHash)
       if (nudged.length > 0) entry.nudged = nudged
+      if (project.followup?.enabled && !(entry.dispatched > 0) && nudged.length === 0 && state.blockerCounts.size > 0) {
+        const readyByCardId = new Map()
+        for (let i = 0; i < ready.length; i++) {
+          readyByCardId.set(ready[i].item.id, { card: ready[i], attempt: entry.ready[i] })
+        }
+        const activeByCardId = new Map()
+        for (const a of active) {
+          if (a.cardId) activeByCardId.set(a.cardId, a)
+        }
+        const stalledBlockers = []
+        for (const [blockerId, blockedSet] of state.blockerCounts.entries()) {
+          if (blockedSet.size === 0) continue
+          const readyMatch = readyByCardId.get(blockerId)
+          if (readyMatch?.attempt?.outcome === 'deduplicated' && readyMatch.attempt.workStatus === 'done') {
+            stalledBlockers.push({
+              id: readyMatch.card.id,
+              blockedCount: blockedSet.size,
+              statusLabel: '未改态(首轮已完成)',
+              target: readyMatch.card.target,
+            })
+            continue
+          }
+          const activeMatch = activeByCardId.get(blockerId)
+          if (activeMatch) {
+            const updatedAtMs = Date.parse(activeMatch.updatedAt)
+            if (Number.isFinite(updatedAtMs) && (Date.now() - updatedAtMs) >= STALLED_ACTIVE_BLOCKER_MIN_IDLE_MS) {
+              const idleHours = Math.floor((Date.now() - updatedAtMs) / 3_600_000)
+              stalledBlockers.push({
+                id: activeMatch.id,
+                blockedCount: blockedSet.size,
+                statusLabel: `started(停滞${idleHours}h)`,
+                target: (activeMatch.role ? mapRoleTarget(activeMatch.role, project) : undefined) ?? activeMatch.role ?? '未分配',
+              })
+            }
+          }
+        }
+        if (stalledBlockers.length > 0) {
+          stalledBlockers.sort((a, b) => (b.blockedCount - a.blockedCount) || a.id.localeCompare(b.id))
+          entry.stalledBlockerNotice = await stalledBlockerNotice(project, stalledBlockers.slice(0, 8), state.tokenHash)
+        }
+      }
       entry.roleViolations = roleViolations.slice(0, 50)
       const moduleRolesReady = project.legacy || (state.lastModulePollAt ?? 0) > 0 || state.moduleRolesError != null
       if (roleViolations.length > 0 && moduleRolesReady) {
@@ -1282,14 +1424,16 @@ export function install(rt) {
         followupChecks: (entry.followupChecks ?? []).map(c => `${c.id}|${c.outcome ?? ''}|${c.reason ?? ''}`).sort(),
         nudgeAttempts: countBy(entry.nudgeAttempts, a => `${a.id}|${a.outcome}`),
         roleGapNotice: entry.roleGapNotice?.outcome ?? null,
+        stalledBlockerNotice: entry.stalledBlockerNotice?.outcome ?? null,
       })
       const nowMs = Date.now()
       const PASSIVE_NUDGE_OUTCOMES = new Set(['sender-is-owner', 'owner-not-in-room', 'room-busy'])
       const hasActionableNudgeAttempt = (entry.nudgeAttempts ?? []).some(a => !PASSIVE_NUDGE_OUTCOMES.has(a.outcome))
       const hasActionableRoleGapNotice = entry.roleGapNotice != null && !['cooldown', 'room-busy'].includes(entry.roleGapNotice.outcome)
+      const hasActionableStalledBlockerNotice = entry.stalledBlockerNotice != null && !['cooldown', 'room-busy'].includes(entry.stalledBlockerNotice.outcome)
       const isNoOpLive = config.mode === 'live' && entry.decision === 'live'
         && !(entry.dispatched > 0) && !(entry.nudged?.length > 0)
-        && !hasActionableNudgeAttempt && !hasActionableRoleGapNotice
+        && !hasActionableNudgeAttempt && !hasActionableRoleGapNotice && !hasActionableStalledBlockerNotice
       if (isNoOpLive && state.lastLoggedFingerprint === fingerprint && (state.sameFingerprintLogged ?? 0) >= 2 && (nowMs - (state.lastLoggedAt ?? 0)) < DISPATCH_LOG_HEARTBEAT_MS) {
         state.suppressedLogTicks = (state.suppressedLogTicks ?? 0) + 1
         projectStatus.decision = entry.decision
