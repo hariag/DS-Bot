@@ -89,6 +89,7 @@ export function install(rt) {
         if (targetBots !== undefined && roomId !== undefined) {
           for (const memberId of targetBots) {
             for (const work of db.listWorks({ botId: memberId, roomId, activeOnly: true, limit: 1000 })) {
+              if (work.meta?.kind === 'room_chain') continue
               candidateIds.add(work.workId)
             }
           }
@@ -103,6 +104,7 @@ export function install(rt) {
         } else if (targetBots !== undefined) {
           for (const memberId of targetBots) {
             for (const work of db.listWorks({ botId: memberId, activeOnly: true, limit: 1000 })) {
+              if (work.meta?.kind === 'room_chain') continue
               candidateIds.add(work.workId)
             }
           }

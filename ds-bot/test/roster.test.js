@@ -3051,3 +3051,53 @@ test('a Session whose creation fails mid-way is archived, never orphaned', async
   assert.equal(archived.length, 2, 'the half-made relay session of a failed group create must be archived too')
   assert.equal(Object.keys(rt.state.rooms).length, 0)
 })
+
+test('removing a room member preserves the room_chain stagnation anchor while stopping member room works', async (t) => {
+  const { call, stop } = start(undefined, { models: ['deepseek-v4-flash'] })
+  t.after(stop)
+  await rt.load()
+  await rt.bootstrap()
+  await rt.adoptLiveWork()
+
+  const chief = Object.keys(rt.state.bots)[0]
+  await rt.createBot({ name: 'WorkerA', model: 'deepseek/deepseek-v4-flash', createdBy: null })
+  await rt.createBot({ name: 'WorkerB', model: 'deepseek/deepseek-v4-flash', createdBy: null })
+  const workerA = Object.values(rt.state.bots).find(bot => bot.name === 'WorkerA')
+  const workerB = Object.values(rt.state.bots).find(bot => bot.name === 'WorkerB')
+
+  const created = await call('create-room', {
+    members: [chief, workerA.id, workerB.id],
+    admin: workerA.id,
+    name: 'Ops',
+  })
+  assert.equal(created.ok, true)
+  const room = rt.roomOf(created.value.id)
+
+  const db = rt.existingCoordDb()
+  // Create both a room_chain anchor and a regular room_work owned by WorkerA.
+  db.createWork({
+    workId: `rw_chain:${room.id}`,
+    botId: workerA.id,
+    kind: 'room_work',
+    logicalAddress: `room:${room.id}:chain`,
+    status: 'idle',
+    priority: 'background',
+    roomId: room.id,
+    originKind: 'group',
+    visibility: 'room',
+    privacyScoped: false,
+    meta: { kind: 'room_chain', roomId: room.id },
+  })
+  const memberCall = rt.openRoomCall(room, workerA.id, [workerB])
+  assert.equal(memberCall.parentWork.botId, workerA.id)
+
+  // Remove WorkerA from the group: its normal room_work stops, but rw_chain stays idle.
+  const updated = await call('update-room', {
+    id: room.id,
+    members: [chief, workerB.id],
+    admin: chief,
+  })
+  assert.equal(updated.ok, true)
+  assert.equal(db.getWork(memberCall.parentWork.workId).status, 'stopped')
+  assert.equal(db.getWork(`rw_chain:${room.id}`).status, 'idle')
+})

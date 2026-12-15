@@ -1658,6 +1658,46 @@ export function openCoordinationDb({
     })
   }
 
+  function reviveRoomChainWork(workId, { botId } = {}) {
+    nonEmptyString(workId, 'workId')
+    if (botId !== undefined) nonEmptyString(botId, 'botId')
+    return transaction(() => {
+      const existing = stmt.getWork.get(workId)
+      if (!existing) throw new CoordinationError('coordination/not_found', `Work ${workId} not found`)
+      const meta = fromJson(existing.meta_json)
+      if (existing.kind !== 'room_work' || meta?.kind !== 'room_chain') {
+        throw new CoordinationError('coordination/invalid_argument', `Work ${workId} is not a room_chain anchor`)
+      }
+      if (!TERMINAL_WORK_STATUSES.has(existing.status)) {
+        return mapWork(existing)
+      }
+      const ts = now()
+      db.prepare(`
+        UPDATE works
+        SET status = 'idle',
+            bot_id = COALESCE(?, bot_id),
+            claim_token = NULL,
+            claim_owner = NULL,
+            claimed_at = NULL,
+            active_delivery_key = NULL,
+            active_turn = NULL,
+            pause_reason = NULL,
+            pause_detail_json = NULL,
+            stagnation_count = 0,
+            stagnation_key = NULL,
+            progress_signature = NULL,
+            result_summary = NULL,
+            result_ref = NULL,
+            error_json = NULL,
+            finished_at = NULL,
+            updated_at = ?
+        WHERE work_id = ?
+      `).run(toSql(botId), ts, workId)
+      stmt.deleteReady.run(workId)
+      return mapWork(stmt.getWork.get(workId))
+    })
+  }
+
   function updateApiMeta(workId, patch) {
     nonEmptyString(workId, 'workId')
     return transaction(() => {
@@ -5123,6 +5163,7 @@ export function openCoordinationDb({
     ensureForegroundWork,
     createWork,
     rebindSession,
+    reviveRoomChainWork,
     updateApiMeta,
     clearApiIdempotencyKey,
     updateWorkMeta,

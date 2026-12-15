@@ -353,3 +353,96 @@ test('groups multi-round stagnation pauses on 3rd identical no-file-changes roun
     db.close()
   }
 })
+
+test('stopped rw_chain anchor revives on next room delegation and on resetRoomChainProgress', () => {
+  const db = openCoordinationDb({ path: ':memory:' })
+  try {
+    const room = { id: 'room-revive', name: 'Ops', admin: 'bot-a', members: ['bot-a', 'bot-b', 'bot-c'], seq: 0, log: [], seen: {}, sessions: { 'bot-a': 's-a', 'bot-b': 's-b', 'bot-c': 's-c' } }
+    const bots = new Map([
+      ['bot-a', { id: 'bot-a', name: 'Alice', color: '#111' }],
+      ['bot-b', { id: 'bot-b', name: 'Bob', color: '#222' }],
+      ['bot-c', { id: 'bot-c', name: 'Carol', color: '#333' }],
+    ])
+    const records = []
+    const rt = {
+      home: '/tmp/dsb-room-protocol-revive-test',
+      coordDb: db,
+      state: { questions: {}, views: {}, switching: {} },
+      ctx: { on: () => {}, effect: () => {} },
+      teamTools: [],
+      live: new Map(),
+      roomInbox: new Map(),
+      roomProgress: new Map(),
+      roomWaiters: new Map(),
+      groupOwners: new Map(),
+      pastOwners: new Map(),
+      chatOwners: new Map(),
+      readOnly: () => undefined,
+      load: async () => {},
+      save: async () => {},
+      warn: () => {},
+      botOf: id => bots.get(id),
+      roomOf: id => (id === room.id ? room : undefined),
+      sessionOfRoom: r => `sess-${r.id}`,
+      isAdminOf: (r, id) => r.admin === id,
+      resolveAgent: async () => ({ followup: () => {}, session: {} }),
+      ledger: {
+        importer: () => {},
+        open: () => ({ bySeq: new Map() }),
+        after: () => [],
+        append: (_book, rec) => { records.push(rec) },
+        records: () => records,
+        range: () => [],
+      },
+    }
+    installGroups(rt)
+
+    // Create initial chain anchor owned by bot-a, then simulate a historical stopped state.
+    const r0 = rt.openRoomCall(room, 'bot-a', [bots.get('bot-b')])
+    db.settleWork({ workId: r0.children[0].work.workId, outcome: 'done', force: true })
+    db.settleWork({ workId: r0.parentWork.workId, outcome: 'done', force: true })
+    db.stopWork('rw_chain:room-revive', { reason: 'Member was removed from the group', by: 'user' })
+    assert.equal(db.getWork('rw_chain:room-revive').status, 'stopped')
+
+    // Admin changes to bot-c; next delegation round must revive `rw_chain` back to `idle` owned by `bot-c`
+    // and track stagnation all the way to pause on round 3.
+    room.admin = 'bot-c'
+    let round3
+    for (let round = 1; round <= 3; round += 1) {
+      const r = rt.openRoomCall(room, 'bot-c', [bots.get('bot-b')])
+      assert.equal(r.parentWork.rootWorkId, 'rw_chain:room-revive')
+      const chain = db.getWork('rw_chain:room-revive')
+      assert.equal(chain.botId, 'bot-c')
+      const check = rt.checkRoomProgressStagnation(room, r.children[0].work.workId, {
+        callerId: 'bot-c', calleeId: 'bot-b', text: 'no new progress',
+      })
+      assert.equal(check.count, round)
+      assert.equal(check.paused, round === 3)
+      if (round < 3) {
+        db.settleWork({ workId: r.children[0].work.workId, outcome: 'done', force: true })
+        db.settleWork({ workId: r.parentWork.workId, outcome: 'done', force: true })
+      } else {
+        round3 = r
+      }
+    }
+    assert.equal(db.getWork('rw_chain:room-revive').status, 'paused')
+
+    // Settle round 3 works so no paused child works remain, then stop and revive via clearRoomIdleStreak.
+    db.settleWork({ workId: round3.children[0].work.workId, outcome: 'stopped', force: true })
+    db.settleWork({ workId: round3.parentWork.workId, outcome: 'stopped', force: true })
+    db.stopWork('rw_chain:room-revive', { reason: 'stopped manually', by: 'user' })
+    assert.equal(db.getWork('rw_chain:room-revive').status, 'stopped')
+    rt.clearRoomIdleStreak(room.id)
+    const revived = db.getWork('rw_chain:room-revive')
+    assert.equal(revived.status, 'idle')
+    assert.equal(revived.stagnationCount, 0)
+    assert.equal(revived.error, null)
+    assert.equal(db.peekReady().length, 0)
+    assert.throws(
+      () => db.reviveRoomChainWork(round3.parentWork.workId),
+      err => err?.code === 'coordination/invalid_argument',
+    )
+  } finally {
+    db.close()
+  }
+})

@@ -4118,8 +4118,13 @@ export function install(rt) {
   const ensureRoomChainWork = (handle, room, fallbackBotId) => {
     const chainId = roomChainWorkId(room.id)
     const existing = handle.getWork(chainId)
-    if (existing && !TERMINAL_STATUSES.has(existing.status)) return existing
     const anchorBotId = room.admin ?? fallbackBotId ?? room.members[0] ?? 'room'
+    if (existing) {
+      if (!TERMINAL_STATUSES.has(existing.status)) return existing
+      if (isChainWork(existing) && typeof handle.reviveRoomChainWork === 'function') {
+        return handle.reviveRoomChainWork(chainId, { botId: anchorBotId })
+      }
+    }
     return handle.createWork({
       workId: chainId,
       botId: anchorBotId,
@@ -4148,7 +4153,14 @@ export function install(rt) {
     const chainId = roomChainWorkId(room.id)
     handle.transaction(() => {
       const chain = handle.getWork(chainId)
-      if (!chain || TERMINAL_STATUSES.has(chain.status)) return
+      if (!chain) return
+      if (TERMINAL_STATUSES.has(chain.status)) {
+        if (isChainWork(chain) && typeof handle.reviveRoomChainWork === 'function') {
+          const anchorBotId = room.admin ?? room.members[0] ?? 'room'
+          handle.reviveRoomChainWork(chainId, { botId: anchorBotId })
+        }
+        return
+      }
       if (chain.status === 'idle' && (chain.stagnationCount ?? 0) === 0 && !chain.progressSignature) return
       if (chain.status !== 'paused') {
         handle.pauseWork(chainId, { reason: 'reset_progress', pauseChain: false })
