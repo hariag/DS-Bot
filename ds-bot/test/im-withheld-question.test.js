@@ -348,3 +348,38 @@ test('group ask_user cards stay separate and do not receive private imWithheld s
   assert.equal(projected?.imOrigin, undefined)
 })
 
+test('non-IM delegated work interrupted by non-IM session activity never taints or logs IM reply withheld', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  const warnings = []
+  s.rt.warn = (...args) => warnings.push(args)
+  await s.rt.bootstrap()
+  const db = s.rt.coordDb
+  assert.ok(db, 'coordDb should be initialized')
+  const workId = 'w-non-im-task'
+  db.createWork({
+    workId,
+    botId: 'a',
+    kind: 'task',
+    status: 'running',
+    sessionId: 'a-task',
+    title: 'Pure Web delegated task',
+  })
+
+  // Interrupting the task session drops its session origin; non-IM coord work must NOT become { mixed: true }.
+  s.emitEvent('a-task', 'turn/start', { turn: 1 })
+  s.emitEvent('a-task', 'user/message', { source: { kind: 'session-reference', form: 'recall' }, content: [{ type: 'text', text: 'recall' }] })
+  s.emitEvent('a-task', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+
+  // Delivering a task report/completion on the parent Web session must not withhold or warn with source=unknown.
+  s.emitEvent('a', 'turn/start', { turn: 1 })
+  s.emitEvent('a', 'user/message', {
+    source: { kind: 'dispatch', id: workId },
+    content: [{ type: 'text', text: 'task finished' }],
+  })
+  s.emitEvent('a', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  await s.flush()
+
+  assert.equal(warnings.filter(args => String(args[0]).includes('IM reply withheld')).length, 0)
+})
+

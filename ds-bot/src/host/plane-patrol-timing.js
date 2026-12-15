@@ -12,7 +12,7 @@ export function exactPlaneClause(source, proposed) {
 const calendar = /(?<![\d/-])(?:(?<year>\d{4})[-/](?<month>\d{1,2})[-/](?<day>\d{1,2})(?![\d/-])|(?:(?<zhYear>\d{4})年)?(?<zhMonth>\d{1,2})月(?<zhDay>\d{1,2})(?!\d)日?)/gu
 const clock = /(?<![\d:：+-])([01]?\d|2[0-3])[:：]([0-5]\d)(?:[:：]([0-5]\d))?(?![\d:：])/gu
 const clockFollowingDate = /^(?:T|[ \t]+(?:at\b[ \t]*)?)?(?:北京时间|UTC|凌晨|上午|下午|晚间|晚)?\s*((?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d)?)(?![\d:])/iu
-const otherTiming = /\b(?:midnight|noon|today|tomorrow|yesterday|tonight|this (?:morning|afternoon|evening)|next (?:week|month|year|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)|\d{1,2}\s*[ap]\.m\.|\d+(?:\.\d+)?\s*(?:hours?|minutes?|days?|weeks?|hrs?|h|mins?|am|pm))\b|(?:今[日天晚]|明[日天晚早]|昨[日天晚]|后天|下[轮周月]|周[一二三四五六日天]|星期[一二三四五六日天]|凌晨|中午|午夜|\d{1,2}[点時时](?:半|\d{1,2}分?)?|\d+\s*(?:个?小时|分钟|天|周))/iu
+const otherTiming = /\b(?:midnight|noon|today|tomorrow|yesterday|tonight|this (?:morning|afternoon|evening)|next (?:week|month|year|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday))\b|(?<![A-Za-z0-9_-])(?:\d{1,2}\s*[ap]\.m\.|\d+(?:\.\d+)?\s*(?:hours?|minutes?|days?|weeks?|hrs?|h|mins?|am|pm))(?![A-Za-z0-9_])|(?:今[日天晚]|明[日天晚早]|昨[日天晚]|后天|下[轮周月]|周[一二三四五六日天]|星期[一二三四五六日天]|凌晨|中午|午夜|\d{1,2}[点時时](?:半|\d{1,2}分?)?|\d+\s*(?:个?小时|分钟|天|周))/iu
 const clocks = value => [...String(value ?? '').matchAll(clock)]
   .map(([, hours, minutes, seconds]) => hours.padStart(2, '0') + ':' + minutes + (seconds && seconds !== '00' ? ':' + seconds : ''))
 

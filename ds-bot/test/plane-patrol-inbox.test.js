@@ -4,7 +4,7 @@ import { once } from 'node:events'
 import { createServer } from 'node:http'
 import { test } from 'node:test'
 import { installPlanePatrol } from '../src/host/plane-patrol.js'
-import { verifiedExecutionWake } from '../src/host/plane-patrol-timing.js'
+import { hasPlaneTiming, verifiedExecutionWake, verifyPlaneDecisionTiming } from '../src/host/plane-patrol-timing.js'
 import { openHost } from './inbox-team.js'
 
 const roomId = 'release-room'
@@ -896,4 +896,19 @@ test('Plane patrol preserves a decision through timestamp-only comment edits and
   assert.equal(changed.status, 'published')
   assert.notEqual(changed.viewId, initial.viewId)
   assert.deepEqual(rt.inboxView().items.map(item => item.ref), [changed.viewId])
+})
+
+test('hasPlaneTiming ignores hyphenated/underscore gate IDs like DX-OPS-G1-24H while matching real durations', () => {
+  assert.equal(hasPlaneTiming('门禁 DX-OPS-G1-24H 待确认'), false)
+  assert.equal(hasPlaneTiming('G1_24H 和 SLA-30M 均未开启'), false)
+  assert.equal(hasPlaneTiming('等待 24h 后再试'), true)
+  assert.equal(hasPlaneTiming('24h soak'), true)
+  assert.equal(hasPlaneTiming('3pm'), true)
+  assert.deepEqual(
+    verifyPlaneDecisionTiming(
+      { action: '批准', reason: '门禁 DX-OPS-G1-24H 尚未满足' },
+      '门禁 DX-OPS-G1-24H 尚未满足',
+    ).unsupported,
+    [],
+  )
 })

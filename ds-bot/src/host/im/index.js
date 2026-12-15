@@ -897,7 +897,7 @@ export function install(rt) {
     if (!db || !sessionId) return
     try {
       const work = db.getWorkBySessionId(sessionId)
-      if (work && work.kind !== 'foreground') markCoordTainted(work.workId)
+      if (work && work.kind !== 'foreground' && extractWorkImOrigin(work) !== undefined) markCoordTainted(work.workId)
     } catch { /* best-effort */ }
   }
   const taintCoordForRoom = (roomId, incomingOrigin) => {
