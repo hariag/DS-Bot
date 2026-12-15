@@ -846,3 +846,14 @@ test('scheduled group board check appends unseen group messages and advances roo
   await fEmpty.step([single(entry())])
   assert.doesNotMatch(fEmpty.delivered[0].text, /自你上次查看以来群内的新消息/)
 })
+
+test('hasPendingRoomReview reports true while a deferred review retry is pending and false otherwise', async () => {
+  const f = fixture({ id: 'room', admin: 'pm', seq: 15, seen: { pm: 15 }, sessions: { pm: 'pm-in-room' } })
+  assert.equal(f.rt.hasPendingRoomReview('room'), false)
+  assert.equal(f.rt.hasPendingRoomReview(''), false)
+
+  f.rt.roomBusyForPatrol = () => true
+  await f.step([single(entry())])
+  assert.equal(f.rt.hasPendingRoomReview('room'), true)
+  assert.equal(f.rt.hasPendingRoomReview('other-room'), false)
+})

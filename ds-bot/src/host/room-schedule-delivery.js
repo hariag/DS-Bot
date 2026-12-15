@@ -480,6 +480,15 @@ export function installRoomScheduleDelivery(rt) {
   }, { prepend: true })
 
   rt.consumeSkippedPatrolTurn = (sessionId, turn) => Number.isSafeInteger(turn) && skippedTurns.get(sessionId) === turn && skippedTurns.delete(sessionId)
+  rt.hasPendingRoomReview = (roomId) => {
+    if (typeof roomId !== 'string' || roomId === '') return false
+    if (retriggers.has(roomId)) return true
+    const room = rt.roomOf?.(roomId)
+    const deferred = room?.scheduledPlaneReview
+    if (deferred?.phase !== 'pending' || !planeLinkedFor(room) || deferred.scopeHash !== planeScopeOf(room)) return false
+    const occurrence = occurrenceOf(deferred.key)
+    return Boolean(occurrence && replayable(room, deferred.key, occurrence.at))
+  }
 }
 
 // Plugin modules are installed through the shared `install(rt)` contract.

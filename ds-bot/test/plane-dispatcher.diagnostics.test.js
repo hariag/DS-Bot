@@ -607,3 +607,36 @@ test('managed follow-up falls back to another Main Bot sender when room.admin ow
   assert.equal(posted[0].senderId, chief.id)
   assert.deepEqual(posted[0].options.route.to, [pm.id])
 })
+
+test('nudge yields with scheduled-review-pending while rt.hasPendingRoomReview is true and posts once cleared', async t => {
+  const owner = { id: 'owner', name: 'Engineering Bot' }
+  const sender = { id: 'sender', name: '项目经理' }
+  const room = { id: 'room', name: 'VoiceInsight 项目组', members: [sender.id, owner.id] }
+  let pendingReview = true
+  let posted = 0
+  const f = setup(t, {
+    mode: 'live',
+    items: [makeItem(91, 'started', { updated_at: new Date(0).toISOString() })],
+    runtime: {
+      state: { rooms: { room } },
+      findBot: name => (name === 'Engineering Bot' ? owner : sender),
+      roomBusyForPatrol: () => false,
+      hasPendingRoomReview: roomId => roomId === room.id && pendingReview,
+      postToRoom: async () => {
+        posted++
+        return { seq: posted }
+      },
+    },
+  })
+
+  await f.tick()
+  const [deferred] = f.log()
+  assert.deepEqual(deferred.nudgeAttempts, [{ id: 'PROJ-91', outcome: 'room-busy', busyReason: 'scheduled-review-pending' }])
+  assert.equal(posted, 0)
+
+  pendingReview = false
+  await f.tick()
+  const [, sent] = f.log()
+  assert.deepEqual(sent.nudgeAttempts, [{ id: 'PROJ-91', route: 'invite', botId: owner.id, outcome: 'posted', seq: 1 }])
+  assert.equal(posted, 1)
+})

@@ -868,3 +868,78 @@ test('stalledBlockerNotice escalates deduplicated-done upstream blockers when do
   assert.equal(log().stalledBlockerNotice?.outcome, 'cooldown')
   assert.equal(posted.length, 1)
 })
+
+test('cold-room nudge (post-unconfirmed) skips same-tick stalledBlockerNotice and allows it on the next tick', async t => {
+  const baseMs = Date.parse('2026-01-01T06:00:00.000Z')
+  t.mock.timers.enable({ apis: ['Date'], now: baseMs })
+  const project = { ...boundProject('one', 'ONE', 'MOCK_ONLY'), followup: { enabled: true, cooldownMinutes: 120, idleMinutes: 10 } }
+  const chief = { id: 'chief-bot', name: 'Chief' }
+  const pm = { id: 'pm-bot', name: '项目经理' }
+  const dev = { id: 'builder', name: 'Builder', sessionId: 'builder-session' }
+  const bots = { [chief.id]: chief, [chief.name]: chief, [pm.id]: pm, [pm.name]: pm, [dev.id]: dev, [dev.name]: dev }
+  const posted = []
+  let upState = 'todo'
+  let allowColdPost = true
+
+  const { rt, db, log } = createDispatcher(t, {
+    state: {
+      bots,
+      mainBotIds: [chief.id],
+      rooms: {
+        r1: { id: 'r1', name: '研发协作群', admin: pm.id, members: [pm.id, chief.id, dev.id] },
+      },
+    },
+    botOf: id => bots[id],
+    findBot: q => bots[q],
+    planeRoomProjectId: roomId => (roomId === 'r1' ? 'one' : undefined),
+    planeSettings: { runtimeConfig: () => ({ projects: [project], planePollMs: 0 }) },
+    resolvePlaneDispatchTarget: (_p, card) => card.target === '项目经理'
+      ? { bot: pm, sessionId: 'pm-session' }
+      : { bot: dev, sessionId: 'builder-session' },
+    postToRoom: async (room, sender, text, options) => {
+      posted.push({ senderId: sender.id, text, options })
+      if (allowColdPost && text.includes('回一行进展')) return undefined
+      return { seq: posted.length }
+    },
+  })
+  globalThis.fetch = async request => {
+    const { pathname } = new URL(request)
+    if (pathname.endsWith('/states/')) {
+      return Response.json({ results: [{ id: 'todo', group: 'unstarted' }, { id: 'doing', group: 'started' }] })
+    }
+    if (pathname.endsWith('/work-items/')) {
+      return Response.json({
+        results: [
+          { id: 'upstream-1', identifier: 'ONE-500', name: 'Upstream', state: upState, priority: 'high', revision: 1, updated_at: '2026-01-01T00:00:00.000Z', description_html: '<p>负责人: Developer</p>' },
+          { id: 'downstream-1', identifier: 'ONE-501', name: 'Downstream', state: 'todo', priority: 'medium', revision: 1, updated_at: '2026-01-01T00:00:00.000Z', description_html: '<p>负责人: Developer</p>' },
+        ],
+      })
+    }
+    if (pathname.endsWith('/dependencies/')) {
+      return pathname.includes('/downstream-1/')
+        ? Response.json({ blocked_by: [{ id: 'upstream-1', project_id: 'one' }] })
+        : Response.json({ blocked_by: [] })
+    }
+    return new Response(null, { status: 404 })
+  }
+  installPlane(rt)
+
+  // Tick 1 dispatches ONE-500 and records ONE-500 blocking ONE-501.
+  await rt.planeDispatcherTick()
+  const upWorkId = log().ready.find(r => r.id === 'ONE-500').workId
+  db.settleWork({ workId: upWorkId, outcome: 'done', force: true, summary: 'done' })
+
+  // Tick 2: upstream-1 moves to started & is stale -> nudge returns undefined (post-unconfirmed); stalledBlockerNotice must wait.
+  upState = 'doing'
+  await rt.planeDispatcherTick()
+  assert.equal(log().nudgeAttempts[0].outcome, 'post-unconfirmed')
+  assert.equal(log().stalledBlockerNotice, undefined)
+  assert.equal(posted.length, 1)
+
+  // Tick 3: nudge is in cooldown so no nudge was submitted; now stalledBlockerNotice fires cleanly.
+  allowColdPost = false
+  await rt.planeDispatcherTick()
+  assert.equal(log().stalledBlockerNotice?.outcome, 'posted')
+  assert.equal(posted.length, 2)
+  assert.match(posted[1].text, /ONE-500（阻塞1项｜started\(停滞6h\)｜Developer）/)
+})

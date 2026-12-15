@@ -813,6 +813,17 @@ export function install(rt) {
     if (sender.id === botId) return 'sender-is-owner'
   }
 
+  function roomBusyForDispatcher(room, onBlocked) {
+    const reviewPending = typeof rt.hasPendingRoomReview === 'function'
+      ? rt.hasPendingRoomReview(room.id) === true
+      : room?.scheduledPlaneReview?.phase === 'pending'
+    if (reviewPending) {
+      onBlocked?.('scheduled-review-pending')
+      return true
+    }
+    return Boolean(rt.roomBusyForPatrol?.(room, undefined, undefined, onBlocked))
+  }
+
   async function nudge(project, followups, outcomes, projectStatus, tokenHash) {
     if (followups.length === 0) return []
     const { room, sender, blocked } = followupDestination(project)
@@ -829,7 +840,7 @@ export function install(rt) {
       const ownerBlock = followupOwnerBlock(room, cardSender, f.botId)
       if (ownerBlock) { outcomes.push({ id: f.id, outcome: ownerBlock }); continue }
       let busyReason
-      if (rt.roomBusyForPatrol?.(room, undefined, undefined, reason => { busyReason = reason })) {
+      if (roomBusyForDispatcher(room, reason => { busyReason = reason })) {
         outcomes.push({ id: f.id, outcome: 'room-busy', busyReason })
         continue
       }
@@ -867,7 +878,7 @@ export function install(rt) {
     const selected = rt.planeRoomProjectId?.(room.id)
     if (selected != null && selected !== project.projectId) return { outcome: 'session-project-mismatch' }
     let busyReason
-    if (rt.roomBusyForPatrol?.(room, undefined, undefined, reason => { busyReason = reason })) return { outcome: 'room-busy', busyReason }
+    if (roomBusyForDispatcher(room, reason => { busyReason = reason })) return { outcome: 'room-busy', busyReason }
     const targetId = typeof room.admin === 'string' && (!Array.isArray(room.members) || room.members.includes(room.admin))
       ? room.admin
       : undefined
@@ -904,7 +915,7 @@ export function install(rt) {
     const selected = rt.planeRoomProjectId?.(room.id)
     if (selected != null && selected !== project.projectId) return { outcome: 'session-project-mismatch' }
     let busyReason
-    if (rt.roomBusyForPatrol?.(room, undefined, undefined, reason => { busyReason = reason })) return { outcome: 'room-busy', busyReason }
+    if (roomBusyForDispatcher(room, reason => { busyReason = reason })) return { outcome: 'room-busy', busyReason }
     const ids = violations.slice(0, 20).map(v => inlineUntrusted(v.id, 40)).join('、')
     const more = violations.length > 20 ? ` 等 ${violations.length} 项` : ''
     const text = `【Plane 角色缺失】以下工作项没有可用的负责人角色（含父卡）：${ids}${more}。每个工作项都必须指定负责角色：在描述中写「负责人：<角色>」，或加标签「角色：<角色>」，或归入对应角色模块；父卡同样需要。补齐前这些卡不会被派发。`
@@ -1358,7 +1369,10 @@ export function install(rt) {
       entry.nudgeAttempts = [...unavailableOwners].map(([id, outcome]) => ({ id, outcome }))
       const nudged = await nudge(project, picked, entry.nudgeAttempts, projectStatus, state.tokenHash)
       if (nudged.length > 0) entry.nudged = nudged
-      if (project.followup?.enabled && !(entry.dispatched > 0) && nudged.length === 0 && state.blockerCounts.size > 0) {
+      const nudgeSubmitted = nudged.length > 0 || (entry.nudgeAttempts ?? []).some(a =>
+        a.outcome === 'posted' || a.outcome === 'post-unconfirmed' || a.outcome === 'post-accepted-state-error'
+      )
+      if (project.followup?.enabled && !(entry.dispatched > 0) && !nudgeSubmitted && state.blockerCounts.size > 0) {
         const readyByCardId = new Map()
         for (let i = 0; i < ready.length; i++) {
           readyByCardId.set(ready[i].item.id, { card: ready[i], attempt: entry.ready[i] })
