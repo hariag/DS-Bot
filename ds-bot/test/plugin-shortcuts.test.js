@@ -42,7 +42,9 @@ const uiPrimitives = {
 const ShortcutsService = registration.factory((name) => {
   if (name === '@deepseek-ai/dsh-client-store') return clientStore
   if (name === '@deepseek-ai/cordis') return cordis
-  if (name === '@deepseek-ai/dsh-client-ui-primitives') return uiPrimitives
+  // RC.3 uses the explicit browser entry for the same DOM helper contract.
+  if (name === '@deepseek-ai/dsh-client-ui-primitives/client'
+    || name === '@deepseek-ai/dsh-client-ui-primitives') return uiPrimitives
   throw new Error(`Unexpected shortcuts dependency: ${name}`)
 })
 
