@@ -1,5 +1,5 @@
 // Check a packaged app: copy files that end in .asar with its copy of a user's folders, process an image with its sharp, convert a Word document with its LibreOffice engine, then start it on throwaway folders with the ds-bot mock model, choose a model,
-// send a message, wait for the reply, toggle DevTools with F12, then close the window the way a user does: the window hides
+// send a message, wait for the reply, verify F12 does not enable DevTools in the installed app, then close the window the way a user does: the window hides
 // and the app goes on. The window comes back when the app is started again, and the app ends the
 // way the tray's Quit ends it. Fails on a page error or a non-zero exit.
 // Usage: node scripts/check-packed.mjs [app executable] [screenshot.png]
@@ -446,22 +446,28 @@ function devtools(url, problems) {
   return { opened, call, close: () => { socket.close() } }
 }
 
-async function checkDevTools(windowState) {
+async function checkPackagedDevToolsShortcut(windowState) {
+  if (await windowState('app.isPackaged') !== true) {
+    throw new Error('DevTools shortcut check requires a packaged app')
+  }
   const opened = 'win.webContents.isDevToolsOpened()'
   if (await windowState(opened) !== false) throw new Error('DevTools were open at startup')
-  for (const expected of [true, false]) {
-    await windowState(`(
-      win.focus(), win.webContents.focus(),
-      win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'F12' }),
-      win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'F12' })
-    )`)
-    const deadline = Date.now() + 10_000
-    while (await windowState(opened) !== expected) {
-      if (Date.now() >= deadline) throw new Error(`F12 did not ${expected ? 'open' : 'close'} DevTools`)
-      await sleep(100)
+  // F12 is a development-only accelerator. Keep a negative check on the
+  // installed app and leave the development shortcut unchanged.
+  await windowState(`(
+    win.focus(), win.webContents.focus(),
+    win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'F12' }),
+    win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'F12' })
+  )`)
+  const deadline = Date.now() + 1_000
+  for (;;) {
+    if (await windowState(opened) !== false) {
+      throw new Error('F12 unexpectedly opened DevTools in a packaged app')
     }
+    if (Date.now() >= deadline) break
+    await sleep(50)
   }
-  console.log('check-packed: F12 opened and closed DevTools')
+  console.log('check-packed: F12 does not open DevTools in the installed app')
 }
 
 // material.css and macos.css style the app's own frame; every rule must still match an element
@@ -763,7 +769,7 @@ try {
   if (await windowState('BrowserWindow.getAllWindows().length === 1 && win !== undefined && !win.isDestroyed() && win.isVisible()') !== true) {
     throw new Error('timed out waiting for the start window to hand off to the team window')
   }
-  await checkDevTools(windowState)
+  await checkPackagedDevToolsShortcut(windowState)
   await windowState('win.focus(), win.webContents.focus(), true')
   await cdp.call('Page.bringToFront').catch(() => {})
   const chatError = await chat(cdp).then(() => undefined, error => error)
