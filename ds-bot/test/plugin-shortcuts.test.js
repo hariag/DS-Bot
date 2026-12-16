@@ -309,7 +309,9 @@ function mountRealShortcutsService(runtime, platform) {
   const ctx = new cordis.Context()
   ctx.provide('locale')
   ctx.set('locale', { subscribe: () => () => {} })
-  const service = new ShortcutsService(ctx)
+  // The browser loader passes a live host config ref as the second argument.
+  // This fixture has no host timing update; exercise the service's own default.
+  const service = new ShortcutsService(ctx, { stopSequenceMs: { get: () => undefined } })
   // Mark preferences ready so the registry populates its live dispatch table.
   service.registry.configure({
     revision: 'rev-ready',
