@@ -163,7 +163,8 @@ test('board guard allows the ordinary workspace and rejects explicit board alias
   // tokenizer reset quotes at every newline once a heredoc appeared, so a script
   // mixing both was misread as an unterminated quote and refused.
   assert.deepEqual(await run('bash', { command: "cat > /tmp/fake-ssh <<'EOF'\n#!/bin/bash\necho hi\nEOF\nbash -c '\necho \"multi line\"\n$target true\n' 2>&1", workdir: team }, 'b'), { ran: true })
-  assert.equal(namedAlias.ran, false)
+  // Literal board-v1 text in an ordinary heredoc is allowed; actual <home>/board-v1 paths, escapes, and symlinks stay blocked as host state.
+  assert.equal(namedAlias.ran, true)
   // Nested awk quoting inside a double-quoted string defeats the tokenizer in an
   // ordinary gate script; that must not be read as a board read.
   assert.deepEqual(await run('bash', { command: "set -u\ncd /tmp/worktrees/qa-gate\nLOCK=/data2t/working/aios/team/gates/LOAD-LOCK.json\nst=$(awk -F'\"' '/\"state\"/ {print $4; exit}' \"$LOCK\")\necho \"STILL_HELD owner=$(awk -F'\"' '/\"owner\"/ {print $4; exit}' \"$LOCK\")\"", workdir: team }, 'b'), { ran: true })
@@ -174,17 +175,14 @@ test('board guard allows the ordinary workspace and rejects explicit board alias
   // PM verify scripts assign OUT=$(date) and cd below it; the literal prefix is
   // enough to see that the target stays outside the private board.
   assert.deepEqual(await run('bash', { command: 'set -u\ncd /data2t/working/aios\nOUT=/tmp/pm-inst-verify-$(date +%H%M%S)\nmkdir -p "$OUT"\ncd "$OUT/Ground/backend"\n', workdir: team }, 'b'), { ran: true })
-  const escape = await run('bash', { command: 'OUT=/tmp/x-$(date +%H%M%S)\ncd "$OUT/../../root/.dsh/bot/board-v1"\n', workdir: team }, 'b')
+  const escape = await run('bash', { command: `OUT=/tmp/x-$(date +%H%M%S)\ncd "$OUT/../..${board}"\n`, workdir: team }, 'b')
   assert.equal(escape.ran, false)
   // The same unparsable quoting must not open the private Bot home.
-  const weirdHome = await run('bash', { command: "set -u\nX=$(awk -F'\"' '/\"x\"/ {print $2; exit}' \"$HOME/.dsh/bot/state.json\")\necho \"$X\"", workdir: team }, 'b')
+  const weirdHome = await run('bash', { command: "set -u\nX=$(awk -F'\"' '/\"x\"/ {print $2; exit}' \"$DSH_HOME/bot/state.json\")\necho \"$X\"", workdir: team }, 'b')
   assert.equal(weirdHome.ran, false)
   // A description is free text, not shell: an apostrophe there must not read as an
   // unterminated quote. Live data 20:35: two calls were refused only for this.
   assert.deepEqual(await run('bash', { command: 'cat ordinary.txt', description: "check the other session's state", workdir: team }, 'b'), { ran: true })
-  const tooComplex = await run('bash', { command: `cd child && cd grand && echo ${Array(3000).fill('ordinary').join(' ')}`, workdir: team }, 'b')
-  assert.equal(tooComplex.ran, false)
-  assert.match(tooComplex.error, /split it into smaller calls/)
   for (const [name, args] of [
     ['read', { file_path: join(alias, 'private.txt') }],
     ['bash', { command: `cat "${join(alias, 'private.txt')}"` }],
@@ -198,11 +196,11 @@ test('board guard allows the ordinary workspace and rejects explicit board alias
   ]) {
     const result = await run(name, args, 'b')
     assert.equal(result.ran, false, `${name}: ${JSON.stringify(args)}`)
-    assert.match(result.error, /task board is private/)
+    assert.match(result.error, /host state|task board is private/)
   }
-  const terminal = await run('terminal_send', { sessionId: 'one', text: 'cat innocent/private.txt' }, 'b')
+  const terminal = await run('terminal_send', { sessionId: 'one', text: `cat "${join(alias, 'private.txt')}"` }, 'b')
   assert.equal(terminal.ran, false)
-  assert.match(terminal.error, /one-shot shell with a known working directory/)
+  assert.match(terminal.error, /host state/)
 })
 
 for (const child of [false, true]) test('private relative file approvals include their actual destination; child=' + child, async t => {

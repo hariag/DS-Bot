@@ -197,6 +197,7 @@ test('privacy.js derives host protection lists from storage-manifest.js and prot
   assert.equal(manifestEntry('connectors')?.privacyClass, 'home-generic', 'connectors must be a home-generic name so inline-interpreter dynamic paths are anchored')
   assert.equal(manifestEntry('connectors')?.bareKnownHostDir, true, 'connectors must be a bare-known host dir like credentials')
   assert.ok(lists.hostProtectedBotHomeDirs.includes('connectors'), 'hostProtectedBotHomeDirs missing connectors')
+  assert.ok(lists.hostProtectedBotHomeDirs.includes('board-v1'))
   assert.ok(lists.sharedBotHomeDirs.includes('connectors'), 'sharedBotHomeDirs keeps connectors fenced in private teams')
   assert.ok(lists.homeGenericFiles.includes('connectors'), 'homeGenericFiles missing connectors')
   assert.ok(lists.hostGenericFiles.includes('connectors'), 'hostGenericFiles missing connectors')

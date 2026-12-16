@@ -7,6 +7,7 @@ function fixture() {
   const sent = [], session = {}, agent = {session, followup:message => sent.push(message), steer:message => sent.push(message)}
   const rt = {
     ctx:{sessionController:{resolveAgent:async()=>({agent})}, sessions:{flush:async value=>assert.equal(value, session)}},
+    resolveAgent: async () => agent,
     state:{exchanges:[], works:{}}, ledger:{importer(){},records(){return []}},
     botOf:id=>id==='bot'?{id:'bot',name:'Bot'}:undefined, roomOf:()=>undefined, chatOf:()=> 'session',
     ensureCapabilities:async()=>{}, hideBotUnusedTools(){}, save:async()=>{},
