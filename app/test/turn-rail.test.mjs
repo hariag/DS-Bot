@@ -1,12 +1,9 @@
 import assert from 'node:assert/strict'
-import { createRequire } from 'node:module'
+import { JSDOM } from 'jsdom'
 import { test } from 'node:test'
 import { act, createElement as h } from 'react'
 import { conversationTurnMarks, turnMarkTarget, TurnRail } from '../ui/src/turn-rail.js'
 import { findMessageRow } from '../../ds-bot/src/client/message-jump.js'
-
-const require = createRequire(new URL('../../ds-bot/dev/harness/package.json', import.meta.url))
-const { JSDOM } = require('jsdom')
 
 test('committed prompt marks exclude queued rows and distinguish equal turns across group parts', () => {
   const group = [
