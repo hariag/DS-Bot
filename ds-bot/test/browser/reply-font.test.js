@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { readFileSync, readdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { runInNewContext } from 'node:vm'
 import { chromium } from 'playwright-core'
 import { allThemes, themeCss } from '../../src/client/themes.js'
 import { DSH_CONVERSATION_CSS, DSH_SHELL_CSS, dshThemeCss } from '../../src/client/styles-dsh.js'
@@ -17,17 +18,37 @@ import { REPLY_FAMILY } from '../../src/shared/reply-fonts.js'
 const packageDir = name => dirname(fileURLToPath(import.meta.resolve(`@deepseek-ai/${name}/package.json`)))
 const assets = join(packageDir('dsh-web-frontend'), 'dist', 'assets')
 const frontendCss = readdirSync(assets).filter(file => file.endsWith('.css')).map(file => readFileSync(join(assets, file), 'utf8')).join('\n')
+// RC.3 ships the renderer CSS as a browser module resource, not shell CSS.
+// Record only its stylesheet declarations. Do not invoke component factories.
+const markdownResource = 'src/client/markdown/MarkdownText.module.css'
+const markdownSheets = []
+const primitivesEntry = fileURLToPath(import.meta.resolve('@deepseek-ai/dsh-client-ui-primitives/client'))
+const primitivesDir = dirname(primitivesEntry)
+const clientFiles = readdirSync(primitivesDir).filter(file => /^client(?:\.(?!node\.)[^.]+)?\.js$/.test(file))
+for (const file of clientFiles) {
+  const metadata = { load({ id, meta }) {
+    if (id !== '@deepseek-ai/dsh-client-ui-primitives') return
+    const sheet = meta?.().stylesheets?.[markdownResource]
+    if (sheet) markdownSheets.push(sheet.text({
+      asset() { assert.fail('MarkdownText stylesheet unexpectedly requires a package asset') },
+    }))
+  } }
+  runInNewContext(readFileSync(join(primitivesDir, file), 'utf8'), {
+    window: { __ModuleLoader__: metadata },
+  }, { timeout: 5000, filename: file })
+}
+assert.ok(markdownSheets.length > 0, 'published DSH MarkdownText stylesheet metadata')
+const markdownCss = [...new Set(markdownSheets)].join('\n')
+// Get the real class names from their declarations, not the build's hash.
+const markdown = markdownCss.match(/\.([\w-]+_markdown)\s*\{[^}]*\bfont:\s*var\(--dsw-font-markdown-base\)/)?.[1]
+const tableScroll = markdownCss.match(/\.([\w-]+_tableScroll)\s+td\s*[{,]/)?.[1]
 // Use the theme package's shipped source stylesheets. They are the same inputs
 // loaded by its client, regardless of how the build names or registers them.
 const tokensCss = ['base.css', 'gradient-shadow-text.css'].map(file =>
   readFileSync(fileURLToPath(import.meta.resolve(`@deepseek-ai/dsh-client-ui-theme/src/styles/${file}`)), 'utf8'),
 ).join('\n')
 assert.match(tokensCss, /--dsw-font-markdown-base:/)
-// The hashed class names of this DSH build, found by the rules that define them: the
-// Markdown renderer draws its text with the base token (another `_markdown_` class only
-// colors a file icon).
-const markdown = frontendCss.match(/\.(_markdown_\w+?_\d+)\{[^}]*font:var\(--dsw-font-markdown-base\)/)?.[1]
-const tableScroll = frontendCss.match(/\.(_tableScroll_[\w]+?_\d+) td\{/)?.[1]
+
 
 const reply = `<div class="${markdown}">
   <p id="p">Hello 你好，世界 <strong id="strong">粗体 bold</strong> <em id="em">italic 斜体</em> <code id="code">inline()</code></p>
@@ -35,7 +56,7 @@ const reply = `<div class="${markdown}">
   <div class="${tableScroll}"><table><tr><th id="th">表头</th></tr><tr><td id="td">单元格 cell</td></tr></table></div>
   <pre id="pre"><code>const x = 1</code></pre>
 </div>`
-const page = (css) => `<!doctype html><html lang="zh-CN"><head><style>${tokensCss}</style><style>${frontendCss}</style><style>${css}</style></head>
+const page = (css) => `<!doctype html><html lang="zh-CN"><head><style>${tokensCss}</style><style>${frontendCss}</style><style>${markdownCss}</style><style>${css}</style></head>
 <body><div class="bt-bubble">${reply}<span class="bt-fold"><span class="bt-fold-note" id="note">显示全部 · Show all</span></span></div><div class="bt-model-dock"><div class="bt-bubble" id="greeting">你好，我是 Bot。Pick a model</div></div><div class="${markdown}"><p id="outside">Not a reply 不是回复</p></div></body></html>`
 
 async function launchBrowser() {
