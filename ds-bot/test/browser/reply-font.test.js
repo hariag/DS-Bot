@@ -3,7 +3,6 @@ import assert from 'node:assert/strict'
 import { readFileSync, readdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { runInNewContext } from 'node:vm'
 import { chromium } from 'playwright-core'
 import { allThemes, themeCss } from '../../src/client/themes.js'
 import { DSH_CONVERSATION_CSS, DSH_SHELL_CSS, dshThemeCss } from '../../src/client/styles-dsh.js'
@@ -18,18 +17,11 @@ import { REPLY_FAMILY } from '../../src/shared/reply-fonts.js'
 const packageDir = name => dirname(fileURLToPath(import.meta.resolve(`@deepseek-ai/${name}/package.json`)))
 const assets = join(packageDir('dsh-web-frontend'), 'dist', 'assets')
 const frontendCss = readdirSync(assets).filter(file => file.endsWith('.css')).map(file => readFileSync(join(assets, file), 'utf8')).join('\n')
-const themeSource = readFileSync(join(packageDir('dsh-client-ui-theme'), 'lib', 'client.js'), 'utf8')
-// The bundle keeps each sheet in a `var <name>_css_default` string; builds differ in quotes
-// and spacing. The literal is evaluated alone, as a string, after checking it interpolates nothing.
-const tokenSheet = (name) => {
-  const literal = themeSource.match(new RegExp(`var ${name}\\s*=\\s*(\`(?:[^\`\\\\]|\\\\.)*\`|"(?:[^"\\\\]|\\\\.)*")`))?.[1]
-  assert.ok(literal, `DSH theme sheet ${name}`)
-  assert.ok(!literal.includes('${'), `DSH theme sheet ${name} is a plain string`)
-  const css = runInNewContext(literal)
-  assert.equal(typeof css, 'string')
-  return css
-}
-const tokensCss = [tokenSheet('base_css_default'), tokenSheet('gradient_shadow_text_css_default')].join('\n')
+// Use the theme package's shipped source stylesheets. They are the same inputs
+// loaded by its client, regardless of how the build names or registers them.
+const tokensCss = ['base.css', 'gradient-shadow-text.css'].map(file =>
+  readFileSync(fileURLToPath(import.meta.resolve(`@deepseek-ai/dsh-client-ui-theme/src/styles/${file}`)), 'utf8'),
+).join('\n')
 assert.match(tokensCss, /--dsw-font-markdown-base:/)
 // The hashed class names of this DSH build, found by the rules that define them: the
 // Markdown renderer draws its text with the base token (another `_markdown_` class only
