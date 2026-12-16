@@ -3,7 +3,8 @@ import { readFile, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import assert from 'node:assert/strict'
-import { DICTIONARY } from '../src/client/i18n.js'
+import { build } from 'esbuild'
+import { ZH } from '../src/client/locales/zh.js'
 import { harnessRequire, playwrightOf, reactDirOf } from './harness-root.mjs'
 
 const plugin = resolve(import.meta.dirname, '..')
@@ -24,7 +25,18 @@ assert.ok(groupStart >= 0 && groupEnd > groupStart && groupEnd <= start, 'produc
 const production = bundle.slice(groupStart, groupEnd) + '\n' + bundle.slice(start, end)
 const reactBinding = production.match(/\bimport_react\d+\b/)?.[0]
 assert.ok(reactBinding, 'production React binding not found')
-const icons = [...new Set(production.match(/\b[A-Za-z][A-Za-z0-9]*Icon\b/g) ?? [])]
+// The packed slice is a Cordis module fragment; seed only its external platform
+// modules and re-use the genuine source helpers that live outside the slice.
+const { outputFiles: [helpers] } = await build({
+  stdin: { resolveDir: plugin, contents: `
+    import { maskSecrets } from './src/shared/secret-mask.js';
+    import { isImeComposing } from './src/client/enter-key.js';
+    import { useEscape } from './src/client/overlay-hooks.js';
+    import * as icons from './src/client/icons.js';
+    Object.assign(globalThis, { maskSecrets, isImeComposing, useEscape }, icons);
+  ` },
+  bundle: true, write: false, platform: 'browser', format: 'iife', external: ['react', 'react-dom'],
+})
 const work = await mkdtemp(join(tmpdir(), 'ds-bot-queue-test-'))
 // Playwright and Chrome both create transient files; keep them under our owned directory.
 const priorTmpDir = process.env.TMPDIR
@@ -42,10 +54,15 @@ try {
   await page.addScriptTag({ path: react })
   await page.addScriptTag({ path: reactDom })
   await page.addScriptTag({ content: `
+    const require=(name)=>{
+      if (name==='react') return window.React;
+      if (name==='react-dom') return window.ReactDOM;
+      throw Error('Unsupported fixture module '+name);
+    };
     var ${reactBinding}=window.React;
-    const queueZh=${JSON.stringify(DICTIONARY.zh)};
+    const queueZh=${JSON.stringify(ZH)};
     var t=(key,params={})=>(queueZh[key]??key).replace(/\\{(\\w+)\\}/g,(_,k)=>String(params[k]??''));
-    for(const name of ${JSON.stringify(icons)}) globalThis[name]=()=>React.createElement('span',{'aria-hidden':true},'·');
+    ${helpers.text}
     ${production}
     const style=document.createElement('style');style.textContent=QUEUE_CSS;document.head.append(style);
     globalThis.fixtureInbox={'next-turn':[],'next-step':[]};
@@ -70,6 +87,7 @@ try {
     const root=ReactDOM.createRoot(document.getElementById('root'));
     globalThis.renderFixture=(inbox,sessionId,group=[])=>{globalThis.fixtureInbox=inbox;globalThis.fixtureSession=sessionId;globalThis.fixtureGroup=group;ReactDOM.flushSync(()=>root.render(React.createElement(QueueDock,{...props,sessionId,inspectQueue:globalThis.fixtureInspect})))};
   ` })
+  assert.equal(await page.evaluate(() => typeof globalThis.renderFixture), 'function', failures.join('\n'))
   const bot = (id, text, role = 'reply') => ({ id, source: { kind: 'bot', form: 'relay', role, senderName: '测试 Bot', exchangeId: `exchange-${id}` }, content: [{ type: 'text', text }] })
   const user = { id: 'user-1', source: { kind: 'user', rpcId: 'fixture-request' }, content: [{ type: 'text', text: '用户消息测试' }] }
   const fixture = async (inbox, sessionId = 'fixture-session-a') => page.evaluate(({ inbox: value, sessionId: id }) => globalThis.renderFixture(value, id), { inbox, sessionId })
@@ -132,7 +150,7 @@ try {
   const longText = '长消息内容。'.repeat(80)
   const file = { id: 'file', source: { kind: 'bot', role: 'request', senderName: '测试 Bot' }, content: [{ type: 'text', text: longText }, { type: 'file', attachment: { attachmentId: 'file-1', name: 'fixture.txt', bytes: 2048 } }] }
   await fixture({ 'next-turn': [user, file], 'next-step': [bot('step', '插入当前回合'), { id: 'tool', source: { kind: 'tool-jobs' }, content: [{ type: 'text', text: '工具内部上下文' }] }] })
-  assert.match(await page.locator('[data-queue-dock]').innerText(), /用户消息测试/)
+  assert.match(await page.locator('.bt-queue-dock[data-queue-dock]').innerText(), /用户消息测试/)
   assert.equal(await head.getAttribute('aria-expanded'), 'false', 'user queue must not open Bot queue')
   await head.click()
   assert.equal(await rows.count(), 2)
@@ -144,7 +162,7 @@ try {
   assert.ok((await list.textContent()).includes(longText), 'long message must be available in full')
   assert.equal(await rows.locator('button').count(), 0, 'Bot rows must be read-only')
   assert.doesNotMatch(await inspect.innerText(), /用户消息测试/)
-  assert.equal(await inspect.getByRole('button', {name:DICTIONARY.zh['Edit queued message']}).count(), 0)
+  assert.equal(await inspect.getByRole('button', {name:ZH['Edit queued message']}).count(), 0)
 
   // A long Bot message scrolls internally and does not prevent reaching later entries.
   await fixture({ 'next-step': [file], 'next-turn': [bot('after', '后续 Bot 消息')] })
@@ -177,14 +195,14 @@ try {
   await head.click()
 
   // Existing user controls stay separate; real-time changes must update the count and rows.
-  assert.equal(await page.locator('[data-queue-dock]').getByRole('button', {name:DICTIONARY.zh['Edit queued message']}).count(), 1)
+  assert.equal(await page.locator('.bt-queue-dock[data-queue-dock]').getByRole('button', {name:ZH['Edit queued message']}).count(), 1)
   await fixture({ 'next-turn': [user, bot('new', '实时新增')], 'next-step': [] })
   assert.equal(await rows.count(), 1)
   assert.match(await list.innerText(), /实时新增/)
   await fixture({ 'next-turn': [user], 'next-step': [] })
   assert.equal(await head.count(), 1, 'the read action still opens an empty inbox')
   await expectHeader(0)
-  assert.match(await page.locator('[data-queue-dock]').innerText(), /用户消息测试/)
+  assert.match(await page.locator('.bt-queue-dock[data-queue-dock]').innerText(), /用户消息测试/)
 
   // Bot text is untrusted and must remain literal, never create executable markup.
   await fixture({ 'next-turn': [bot('escaped', '<img src=x onerror=alert(1)>')], 'next-step': [] })

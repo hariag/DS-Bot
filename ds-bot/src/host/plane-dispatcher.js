@@ -216,18 +216,15 @@ export function roleFromMemberRecord(entry) {
   return ''
 }
 
-// Fallback for cards whose owner is set via Plane `assignees` (UUID list or member objects).
+// The card selects user IDs; the independently read project roster supplies routing hints.
 export function roleFromAssignees(item, memberRoles = {}) {
   const list = Array.isArray(item?.assignees) ? item.assignees : []
+  const roles = new Set()
   for (const entry of list) {
     const id = referenceId(entry)
-    if (id && Object.hasOwn(memberRoles, id) && memberRoles[id]) return memberRoles[id]
-    if (entry && typeof entry === 'object') {
-      const inlineRole = roleFromMemberRecord(entry)
-      if (inlineRole) return inlineRole
-    }
+    if (id && Object.hasOwn(memberRoles, id) && memberRoles[id]) roles.add(memberRoles[id])
   }
-  return ''
+  return roles.size === 1 ? roles.values().next().value : ''
 }
 
 function roleFromModuleName(name) {
@@ -951,6 +948,10 @@ export function install(rt) {
       state.moduleRetryAt = 0
       state.moduleRoles = undefined
       state.memberRoles = undefined
+      state.memberRosterEpoch = {}
+      state.lastMemberPollAt = 0
+      state.memberRetryAt = 0
+      state.memberRolesError = undefined
       state.relationRetryAt = undefined
       state.relationsClient = undefined
     }
@@ -1006,24 +1007,8 @@ export function install(rt) {
             if (id && !Object.hasOwn(next, id)) next[id] = role
           }
         }
-        let nextMembers
-        try {
-          const token = rt.secretValue?.(project.tokenName)
-          if (credentialHash(token) === tokenHash) {
-            const membersPath = `/api/v1/workspaces/${encodeURIComponent(project.workspace)}/projects/${encodeURIComponent(project.projectId)}/members/`
-            const rawMembers = await plane(project, membersPath, 'plane-members', token, signal)
-            const rows = Array.isArray(rawMembers) ? rawMembers : Array.isArray(rawMembers?.results) ? rawMembers.results : []
-            nextMembers = {}
-            for (const row of rows) {
-              const id = referenceId(row?.member ?? row)
-              const role = roleFromMemberRecord(row)
-              if (id && role && !Object.hasOwn(nextMembers, id)) nextMembers[id] = role
-            }
-          }
-        } catch { /* best-effort; missing /members/ must not break module roles */ }
         if (state.tokenHash !== tokenHash) return
         state.moduleRoles = next
-        if (nextMembers !== undefined) state.memberRoles = nextMembers
         state.lastModulePollAt = Date.now()
         state.moduleRolesError = null
       } catch (error) {
@@ -1034,6 +1019,52 @@ export function install(rt) {
         state.moduleRefresh = undefined
       }
     })()
+  }
+
+  // Project membership is a different read from module/work-item membership. In particular,
+  // a deployment without modules can still route by a current, explicitly assigned user.
+  function startMemberRolesRefresh(project, state) {
+    if (state.memberRefresh) return
+    const tokenHash = state.tokenHash
+    const epoch = state.memberRosterEpoch
+    const isCurrent = () => {
+      try {
+        return !stopped && projectStates.get(project.projectKey) === state && state.memberRosterEpoch === epoch
+          && state.tokenHash === tokenHash && credentialHash(rt.secretValue?.(project.tokenName)) === tokenHash
+      } catch {
+        return false
+      }
+    }
+    state.memberRefresh = Promise.resolve().then(async () => {
+      try {
+        const token = rt.secretValue?.(project.tokenName)
+        if (credentialHash(token) !== tokenHash) return
+        const path = `/api/v1/workspaces/${encodeURIComponent(project.workspace)}/projects/${encodeURIComponent(project.projectId)}/project-members/`
+        const roster = await plane(project, path, 'plane-members', token, AbortSignal.timeout(8_000))
+        const rows = Array.isArray(roster) ? roster : roster?.next_page_results === true ? undefined : roster?.results
+        if (!Array.isArray(rows)) throw new Error('member-roster-format')
+        const roles = Object.create(null)
+        for (const row of rows) {
+          const id = referenceId(row?.member_id ?? row?.member ?? row)
+          if (typeof id !== 'string' || !id) throw new Error('member-roster-format')
+          const role = roleFromMemberRecord(row)
+          if (Object.hasOwn(roles, id) && roles[id] !== role) throw new Error('member-roster-format')
+          roles[id] = role
+        }
+        if (!isCurrent()) return
+        state.memberRoles = Object.fromEntries(Object.entries(roles).filter(([, role]) => role))
+        state.lastMemberPollAt = Date.now()
+        state.memberRolesError = undefined
+      } catch {
+        if (!isCurrent()) return
+        state.memberRoles = undefined
+        state.lastMemberPollAt = 0
+        state.memberRetryAt = Date.now() + MODULE_RETRY_MS
+        state.memberRolesError = 'unavailable'
+      } finally {
+        state.memberRefresh = undefined
+      }
+    })
   }
 
   function startDependencyScan(project, state) {
@@ -1129,14 +1160,20 @@ export function install(rt) {
         && Date.now() >= (state.moduleRetryAt ?? 0) && Date.now() - (state.lastModulePollAt ?? 0) >= MODULE_POLL_MS) {
         startModuleRolesRefresh(project, state)
       }
-      const { ready, skipped, active, excluded, terminal, roleViolations } = computeReady(cache.items, cache.states, project, todayUtc(), cache.labels, state.moduleRoles ?? {}, state.memberRoles ?? {})
+      const memberRosterFresh = (state.lastMemberPollAt ?? 0) > 0 && Date.now() - state.lastMemberPollAt < MODULE_POLL_MS
+      if (!project.legacy && state.tokenHash !== null && !state.memberRefresh && !memberRosterFresh
+        && Date.now() >= (state.memberRetryAt ?? 0)) startMemberRolesRefresh(project, state)
+      const memberRoles = memberRosterFresh ? state.memberRoles ?? {} : {}
+      const { ready, skipped, active, excluded, terminal, roleViolations } = computeReady(cache.items, cache.states, project, todayUtc(),
+        cache.labels, state.moduleRoles ?? {}, memberRoles)
       projectStatus.open = cache.items.length - terminal
       projectStatus.ready = ready.length
       projectStatus.skipped = skipped.slice(0, 20)
       projectStatus.roleViolations = roleViolations.length
       projectStatus.roleViolationCards = roleViolations.slice(0, 20).map(v => v.id)
       projectStatus.moduleRoles = Object.keys(state.moduleRoles ?? {}).length
-      projectStatus.memberRoles = Object.keys(state.memberRoles ?? {}).length
+      projectStatus.memberRoles = Object.keys(memberRoles).length
+      if (state.memberRolesError) projectStatus.memberRolesError = state.memberRolesError
       if (state.moduleRolesError) projectStatus.moduleRolesError = state.moduleRolesError
       const busyView = typeof rt.workView === 'function' ? rt.workView() : {}
       const followups = []
@@ -1215,8 +1252,17 @@ export function install(rt) {
           const g = stateGroup(cache.states, it)
           if (g !== 'completed' && g !== 'cancelled') openCardIds.add(it.id)
         }
-        for (const blockerId of [...state.blockerCounts.keys()]) {
-          if (!openCardIds.has(blockerId)) state.blockerCounts.delete(blockerId)
+        const eligibleDownstreamIds = new Set(ready.map(card => card.id))
+        for (const [blockerId, blockedIds] of state.blockerCounts.entries()) {
+          if (!openCardIds.has(blockerId)) {
+            state.blockerCounts.delete(blockerId)
+            continue
+          }
+          // Only count a downstream card still eligible in this fresh snapshot.
+          for (const blockedId of blockedIds) {
+            if (!eligibleDownstreamIds.has(blockedId)) blockedIds.delete(blockedId)
+          }
+          if (blockedIds.size === 0) state.blockerCounts.delete(blockerId)
         }
       }
       const clearBlockedCard = (blockedId, keepSet) => {
@@ -1414,8 +1460,9 @@ export function install(rt) {
         }
       }
       entry.roleViolations = roleViolations.slice(0, 50)
-      const moduleRolesReady = project.legacy || (state.lastModulePollAt ?? 0) > 0 || state.moduleRolesError != null
-      if (roleViolations.length > 0 && moduleRolesReady) {
+      const moduleRolesReady = (state.lastModulePollAt ?? 0) > 0 || state.moduleRolesError != null
+      const memberRolesReady = memberRosterFresh || state.memberRolesError != null
+      if (roleViolations.length > 0 && (project.legacy || (moduleRolesReady && memberRolesReady))) {
         entry.roleGapNotice = await roleGapNotice(project, roleViolations, state.tokenHash)
       }
       const countBy = (rows, keyFn) => {

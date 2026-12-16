@@ -1,0 +1,10 @@
+# DS-Bot React 19 / Mafs compatibility probe
+
+Purpose: use the real visualization added by official DS-Bot v0.4.12 without lowering React or relaxing the npm peer guard. This is a development-only reproducible compatibility package, not a release.
+
+- Official npm artifact: `https://registry.npmjs.org/mafs/-/mafs-0.21.0.tgz`; pinned SHA-512 in the generator. Package contents and MIT notice retained, except stale source maps, since the emitted imports change.
+- Run `python build-patched-mafs.py mafs-0.21.0.tgz mafs-0.21.0-dsb.1.tgz`. Deterministic output SHA-256: `0147c471cbb8daec151b501bc5606a525ded7cc84c52a4d3cbd85142362e5858`.
+- Exact upstream source: `Fei-Craft/DS-Bot@f45bf59c9820616ed0d774d96eb2dc28f51a9288`; test entry imports the real `ds-bot/src/deep-view/react/math.jsx` from that commit under `fixture/`. No stub replacement.
+- v10 named import change applied to both ESM and CJS. The patch sets the actual ResizeObserver dependency to 10.0.0. No compatibility claim from a package override alone.
+- Render fixture dependencies: React and React DOM 19.3.0, esbuild 0.28.2 and Playwright Core 1.64.1, plus local Mafs archive. Strict install worked. Bundle `render.jsx` with `esbuild render.jsx --bundle --format=iife --outdir=. --entry-names=fixture --loader:.woff2=file --loader:.woff=file --loader:.ttf=file`, then `CHROME_BIN=/path/to/chromium node browser-check.mjs`. The measured 240→560 px is actual SVG width under an outer 320→640 px container; no arbitrary assertion relaxation. Test verifies first hidden mount, visible recovery, real plotted path, pan changing viewBox, wheel zoom changing scale transform, hide/show again, and fixed width.
+- If adopting on the full fork candidate, place tarball and generator at `vendor/mafs/`, add manifest `mafs: file:../vendor/mafs/mafs-0.21.0-dsb.1.tgz` to both `app` and `ds-bot` devDependencies, regenerate locks, then rerun the desktop renderer and packaging gates. Verify the vendor archive path is included in source/CI packaging. No main/PR/tag or release writes occurred in this probe.

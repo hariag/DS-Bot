@@ -3,6 +3,7 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
+import { desktopPlaneSources } from '../desktop-plane-sources.mjs'
 
 const assistantStream = fileURLToPath(import.meta.resolve('@deepseek-ai/dsh-llm/assistant-stream'))
 const utilValues = fileURLToPath(import.meta.resolve('@deepseek-ai/dsh-util-values'))
@@ -89,6 +90,7 @@ const entryCode = `
 `
 
 const { outputFiles } = await build({
+  alias: desktopPlaneSources,
   stdin: {
     contents: entryCode,
     resolveDir: fileURLToPath(new URL('..', import.meta.url)),
@@ -997,6 +999,28 @@ test('ClassicPlanReviewTail approves, requests changes with feedback, uses real 
   } finally {
     cardInst.unmount()
   }
+})
+
+test('DesktopQueueDock scopes the presenter by conversation even when queue row IDs coincide', () => {
+  const queues = {
+    first: [{ id: 'same', source: { kind: 'user' }, content: [{ type: 'text', text: 'first-chat prompt' }] }],
+    second: [{ id: 'same', source: { kind: 'user' }, content: [{ type: 'text', text: 'second-chat prompt' }] }],
+  }
+  const props = { useSessionQueues: select => select(queues), actions: {} }
+  const inst = mount(mod.DesktopQueueDock, { ...props, sessionId: 'first' })
+  try {
+    const before = inst.render()
+    assert.ok(textOf(before).includes('first-chat prompt'))
+    const edit = all(before, node => node.type === 'button' && node.props?.['aria-label'] === 'Edit queued message')[0]
+    assert.ok(edit)
+    edit.props.onClick()
+    const editing = inst.render()
+    assert.ok(all(editing, node => node.props?.className === 'bt-queue-edit').length > 0)
+    const after = inst.render({ ...props, sessionId: 'second' })
+    assert.ok(textOf(after).includes('second-chat prompt'))
+    assert.ok(!textOf(after).includes('first-chat prompt'))
+    assert.equal(all(after, node => node.props?.className === 'bt-queue-edit').length, 0)
+  } finally { inst.unmount() }
 })
 
 test('DesktopQueueDock uses shared presenter defaults, supports cross-chat Withdraw, inline Edit Escape via useEscape, Enter-to-steer placeholder/guard, and pending queued rows', async () => {

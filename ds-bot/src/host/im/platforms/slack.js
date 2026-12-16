@@ -402,7 +402,7 @@ export default {
         }
         const envelopeId = packet.envelope_id
         const ack = () => {
-          if (envelopeId === undefined || stopped || next.readyState !== 1) return
+          if (envelopeId === undefined || stopped || generation !== gen || socket !== next || next.readyState !== 1) return
           try { next.send(JSON.stringify({ envelope_id: envelopeId })) } catch { /* closing */ }
         }
         // Slack asks for a reconnect with a disconnect frame, not a close. A
@@ -411,11 +411,25 @@ export default {
         // timeout (30s) while the status still said ready, so the close gets
         // the bounded terminate() fallback like every other teardown here.
         if (packet.type === 'disconnect') { ack(); closeOrTerminate(next, 4000, 'disconnect'); return }
-        ack()
         if (packet.type === 'events_api' && packet.payload?.type === 'event_callback') {
-          void enqueueInbound(() => onEvent(packet.payload.event ?? {})).catch(error => env.log?.warn?.('ds-bot im: slack event failed: %s', error?.message ?? error))
+          const payload = packet.payload
+          const event = payload.event ?? {}
+          const id = payload.event_id
+            ? JSON.stringify(['event', payload.event_id])
+            : event.channel && event.ts
+              ? JSON.stringify(['message', payload.team_id, event.type, event.channel, event.ts])
+              : JSON.stringify(['envelope', envelopeId ?? ++fallbackSequence])
+          deliver(id, 'event', () => enqueueInbound(() => onEvent(event)), ack)
         } else if (packet.type === 'interactive') {
-          void enqueueInbound(() => onInteractive(packet.payload ?? {})).catch(error => env.log?.warn?.('ds-bot im: slack action failed: %s', error?.message ?? error))
+          const payload = packet.payload ?? {}
+          const action = payload.actions?.[0]
+          const channel = payload.channel?.id ?? payload.container?.channel_id
+          const id = action?.action_ts && action.action_id && channel && payload.user?.id
+            ? JSON.stringify(['action', payload.team?.id, channel, payload.user.id, action.action_id, action.action_ts])
+            : JSON.stringify(['envelope', envelopeId ?? ++fallbackSequence])
+          deliver(id, 'action', () => enqueueInbound(() => onInteractive(payload)), ack)
+        } else {
+          ack()
         }
       })
       next.addEventListener('close', () => {

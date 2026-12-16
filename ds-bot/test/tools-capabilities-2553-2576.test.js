@@ -19,6 +19,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import repl from 'node:repl'
 import { fileURLToPath } from 'node:url'
+import { inspect as inspectValue } from 'node:util'
 import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import { createScope } from '@deepseek-ai/dsh-scope'
@@ -923,8 +924,8 @@ test('#2553 P1-5 real DSH PtcExecutor root: local-agent bridge discovers and exe
   const fakeAcp = fileURLToPath(new URL('./fixtures/fake-acp.mjs', import.meta.url))
 
   for (const variant of [
-    { label: 'DSH 0.2.2 PTC root (function-body)', programFormat: 'function-body', hideBulkEnumeration: false },
-    { label: 'DSH 0.2.3 PTC root run_code-only getAll (repl expression)', programFormat: 'repl', hideBulkEnumeration: true },
+    { label: 'DSH RC.1 PTC root (function-body)', programFormat: 'function-body', hideBulkEnumeration: false },
+    { label: 'DSH RC.1 PTC root with scoped binding lookup (REPL)', programFormat: 'repl', hideBulkEnumeration: true },
   ]) {
     await t.test(variant.label, async t => {
       const ctx = new Context()
@@ -936,13 +937,15 @@ test('#2553 P1-5 real DSH PtcExecutor root: local-agent bridge discovers and exe
         get programFormat() { return format }
         resolve(request) { return { ...request, cwd: process.cwd(), timeoutMs: 120_000 } }
         async run(spec) {
-          const logs = []
+          const output = []
           const bindings = spec.bindings.find(binding => binding.global === 'tools').functions
-          const console_ = { log: value => logs.push(String(value)) }
+          const append = text => output.push({ type: 'text', text: text + '\n' })
+          const console_ = { log: value => append(String(value)) }
+          const inspect = value => append(typeof value === 'string' ? value : inspectValue(value, { depth: null }))
           try {
             let value
             if (format === 'function-body') {
-              value = await new AsyncFunction('tools', 'console', spec.program)(bindings, console_)
+              value = await new AsyncFunction('tools', 'console', 'inspect', spec.program)(bindings, console_, inspect)
             } else {
               // Mirror the real node-runtime REPL contract faithfully: a bare
               // top-level `return` is a parse error, a `return` nested inside a
@@ -951,6 +954,7 @@ test('#2553 P1-5 real DSH PtcExecutor root: local-agent bridge discovers and exe
               try {
                 replServer.context.tools = bindings
                 replServer.context.console = console_
+                replServer.context.inspect = inspect
                 value = await new Promise(resolve => replServer.eval(`${spec.program}\n`, replServer.context, 'ptc-repl', (error, result) => {
                   if (error) resolve({ error })
                   else resolve({ result })
@@ -961,9 +965,9 @@ test('#2553 P1-5 real DSH PtcExecutor root: local-agent bridge discovers and exe
                 replServer.close()
               }
             }
-            return { logs, ...(value === undefined ? {} : { value }) }
+            return { output, ...(spec.discardCompletion || value === undefined ? {} : { value }) }
           } catch (error) {
-            return { logs, error: { kind: 'exception', message: error.message } }
+            return { output, error: { kind: 'exception', message: error.message } }
           }
         }
       }
@@ -996,11 +1000,14 @@ test('#2553 P1-5 real DSH PtcExecutor root: local-agent bridge discovers and exe
       const messageBotDef = defineTool({
         name: 'message_bot',
         description: 'Message another Bot',
-        parameters: { bot: { type: 'string' }, text: { type: 'string' } },
+        parameters: {
+          to: { type: 'string', required: true },
+          message: { type: 'string', required: true },
+        },
         output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
         execute: async (args) => {
           receivedCalls.push(args)
-          return `Kai replied to ${args.bot ?? 'team'}: ${args.text ?? ''}`
+          return `Kai replied to ${args.to}: ${args.message}`
         },
       })
       await agent.ctx.plugin({
@@ -1023,15 +1030,16 @@ test('#2553 P1-5 real DSH PtcExecutor root: local-agent bridge discovers and exe
       assert.equal(directAttempt.results[0].result.isError, true, 'real PtcExecutor rejects direct calls to bound tools')
       assert.match(directAttempt.results[0].result.content.map(block => block.text).join('\n'), /run_code/)
 
-      // Simulate DSH 0.2.3 PTC root where bulk enumeration returns run_code-only while
-      // tools.get(name, agent) resolves bound tools (keeping ctx.tools.schemas intact
-      // for PtcExecutor's internal binding loop).
+      // RC.1 get() answers only model-facing root entries, while the scoped
+      // registration lookup finds permitted bindings under run_code. Keep
+      // the installed registry (including its scope checks) behind the adapter.
       const bridgeCtx = variant.hideBulkEnumeration
         ? {
           get: name => (name === 'agents' ? { get: id => (id === 'ptc-bot' ? agent : undefined), list: () => [agent] } : ctx.get(name)),
           tools: {
             getAll: () => [{ name: 'run_code', description: 'PTC', parameters: {} }],
             get: (name, scope) => ctx.tools.get(name, scope),
+            registered: (name, scope) => ctx.tools.registered(name, scope),
           },
         }
         : {
@@ -1125,7 +1133,8 @@ test('#2553 P1-5 real DSH PtcExecutor root: local-agent bridge discovers and exe
       })
       assert.equal(batch.results.length, 1)
       assert.equal(batch.results[0].result.isError, false, `real PtcExecutor executed wrapped tool call cleanly: ${JSON.stringify(batch.results[0].result)}`)
-      assert.equal(receivedCalls.length, 1, 'real bound message_bot tool ran once')
+      assert.deepEqual(receivedCalls.map(({ to, message }) => ({ to, message })), [{ to: 'Chief', message: 'hi 0' }],
+        'the real bound tool receives the exact ACP payload once')
 
       const resultText = batch.results[0].result.content.map(block => block.text ?? '').join('\n')
       const toolResultMsg = {
@@ -1145,7 +1154,7 @@ test('#2553 P1-5 real DSH PtcExecutor root: local-agent bridge discovers and exe
         signal: AbortSignal.timeout(30_000),
       }))
       assert.equal(second.finish?.kind, 'stop', 'CLI turn completes after PTC tool result')
-      assert.match(second.text, /tool said: Kai replied to/, `CLI received real PTC tool result, got: ${second.text}`)
+      assert.match(second.text, /tool said: Kai replied to Chief: hi 0/, `CLI received real PTC tool result, got: ${second.text}`)
     })
   }
 })
@@ -1259,17 +1268,20 @@ test('#2576 R2b real PtcExecutor partial sandbox output still allows Allow once 
     get programFormat() { return 'function-body' }
     resolve(request) { return { ...request, cwd: process.cwd(), timeoutMs: 120_000 } }
     async run(spec) {
-      const logs = []
+      const output = []
       const bindings = spec.bindings.find(binding => binding.global === 'tools').functions
+      const append = text => output.push({ type: 'text', text: text + '\n' })
+      const console_ = { log: value => append(String(value)) }
+      const inspect = value => append(typeof value === 'string' ? value : inspectValue(value, { depth: null }))
       try {
-        const value = await new AsyncFunction('tools', 'console', spec.program)(bindings, { log: value => logs.push(String(value)) })
+        const value = await new AsyncFunction('tools', 'console', 'inspect', spec.program)(bindings, console_, inspect)
         return {
-          logs,
-          ...(value === undefined ? {} : { value }),
+          output,
+          ...(spec.discardCompletion || value === undefined ? {} : { value }),
           sandbox: { mode: 'workspace-write', denied: false, enforcement: 'partial' },
         }
       } catch (error) {
-        return { logs, error: { kind: 'exception', message: error.message }, sandbox: { mode: 'workspace-write', denied: false, enforcement: 'partial' } }
+        return { output, error: { kind: 'exception', message: error.message }, sandbox: { mode: 'workspace-write', denied: false, enforcement: 'partial' } }
       }
     }
   }

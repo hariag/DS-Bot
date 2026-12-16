@@ -254,6 +254,8 @@ test('a goal starts, passes its stages, and completes', async (t) => {
   assert.equal(await host.tool('group_goal', { action: 'complete', evidence: 'e', summary: 's' }, 'ga'), 'Stage 1 "Draft" has not passed yet. Pass every stage before complete.')
   assert.equal(await host.tool('group_goal', { action: 'pass', evidence: 'reviewed' }, 'ga'), 'Stage 1 has 1 task(s) not reported yet (write the draft); check each result before pass.')
 
+  await host.tool('group_goal', { action: 'task', bot: 'Writer', status: 'reported', note: 'The fixture draft is ready for review.' }, 'ga')
+  assert.equal(goal(host).stages[0].tasks[0].status, 'reported')
   const passedReply = await host.tool('group_goal', { action: 'pass', evidence: 'reviewed' }, 'ga')
   assert.match(passedReply, /Stage 1 passed\. Stage 2 "Check" is current\. Use delegate_work/)
   assert.match(passedReply, /completed delegation.*reference as follow_up_to/)
@@ -341,6 +343,8 @@ test('group_goal guides a caller in a private chat to post named requests into t
   const run = args => host.tool('group_goal', { group: 'Ops', ...args }, 'a')
   const startReply = await run({ action: 'start', objective: 'Ship it', acceptance: 'shipped', stages: STAGES })
   const reworkReply = await run({ action: 'rework', reason: 'missing tests' })
+  await run({ action: 'task', bot: 'Writer', status: 'reported', note: 'The fixture draft was reviewed after rework.' })
+  assert.equal(goal(host).stages[0].tasks[0].status, 'reported')
   const passReply = await run({ action: 'pass', evidence: 'reviewed' })
   for (const reply of [startReply, reworkReply, passReply]) {
     assert.match(reply, /Use post_to_group with intent "request" to send the tasks to "Ops"/)
@@ -364,7 +368,12 @@ test('the next goal stage can use the result reference to delegate a new task', 
   const result = host.begin('ga')
   const reference = result.source.resultRef
   assert.match(reference, /^G\d+$/)
-  assert.match(await host.tool('group_goal', { action: 'pass', evidence: 'draft reviewed' }, 'ga'), /completed delegation.*reference as follow_up_to/)
+  const stageTask = host.rt.roomOf('r1').goal.stages[0].tasks[0]
+  const stagePass = { action: 'pass', evidence: 'draft reviewed' }
+  assert.match(await host.tool('group_goal', { ...bindGoal(host), ...stagePass }, 'ga'), /without evidence/)
+  await host.tool('group_goal', { ...bindGoal(host), action: 'task', task_id: stageTask.id,
+    note: `Read ${reference}: Writer returned the draft and it matches the requested scope.` }, 'ga')
+  assert.match(await host.tool('group_goal', { ...bindGoal(host), ...stagePass }, 'ga'), /completed delegation.*reference as follow_up_to/)
   const task = { to: 'Tester', goal: 'run the checks' }
   await assert.rejects(host.tool('delegate_work', task, 'ga'), /cite .* in follow_up_to/)
   assert.match(await host.tool('delegate_work', { ...task, follow_up_to: reference }, 'ga'), /^Called Tester in "Ops"/)
@@ -624,7 +633,9 @@ test('an idle round wakes the admin for a goal check; [PASS] keeps an unfinished
   host.begin('ga')
   host.finish('ga', '[PASS]')
   await settle(() => check() !== undefined)
-  assert.equal(goal(host).idle, true)
+  assert.equal(goal(host).status, 'active', 'PASS is not goal completion')
+  assert.equal(goal(host).idle, undefined, 'PASS defers, it is not a park or user stop')
+  assert.ok(goal(host).ownerReviewAt > Date.now(), 'the next owner review is still scheduled')
   assert.equal(host.agentOf('r1').calls.filter(call => call.source?.role === 'goal' && call.source.goal === 'nudge').length, 0)
 })
 
@@ -1104,6 +1115,31 @@ test('concurrent and admin-interleaved goalSettled calls back off at the immedia
   assert.equal(nudges().length, 6)
   assert.equal(goal(host).idle, undefined)
   assert.ok(goal(host).ownerReviewAt > Date.now())
+})
+
+test('a deferred immediate budget survives restart and late settlements without moving the next review', async (t) => {
+  const first = await start(t)
+  await startGoal(first)
+  const room = first.rt.roomOf('r1')
+  const originalDeadline = goal(first).ownerReviewAt
+  for (let i = 0; i < 4; i++) await first.rt.goalSettled(room)
+  assert.equal(goal(first).idle, undefined)
+  assert.equal(goal(first).ownerReviewAt, originalDeadline, 'defer must not delay an earlier review')
+  const persisted = JSON.parse(readFileSync(join(first.home, 'state.json'), 'utf8')).rooms.r1.goal
+  const restored = await start(t, { goal: persisted })
+  const restoredRoom = restored.rt.roomOf('r1')
+  const late = { goalNudge: true, stoppedOnly: false, slots: [{ id: 'a', status: 'posted', worked: true }] }
+  for (let i = 0; i < 4; i++) await restored.rt.goalSettled(restoredRoom)
+  await restored.rt.goalDrive(restoredRoom, late)
+  assert.equal(goal(restored).status, 'active')
+  assert.equal(goal(restored).idle, undefined)
+  assert.equal(goal(restored).ownerReviewAt, originalDeadline)
+  assert.equal(restored.agentOf('r1').calls.length, 0)
+  assert.equal(restored.agentOf('a').calls.some(call => String(call.content?.[0]?.text ?? '').includes('is parked')), false)
+  restored.rt.goalUserMessage('r1')
+  await restored.rt.goalSettled(restoredRoom)
+  assert.equal(goal(restored).nudges, 1)
+  assert.equal(restored.agentOf('r1').calls.filter(call => call.source?.role === 'goal' && call.source.goal === 'nudge').length, 1)
 })
 
 test('fallback polling waits thirty minutes and skips paused room schedules', async t => {
@@ -1653,8 +1689,9 @@ test('group_goal pass clears room progress stagnation so calling the same member
   assert.equal(check.paused, true)
   assert.equal(host.rt.coordDb.getWork(callWorkId).status, 'paused')
 
-  // Passing stage 1 is real goal progression and must clear room stagnation / resume paused room works.
-  await host.tool('group_goal', { action: 'pass', evidence: 'stage 1 verified' }, 'ga')
+  // An explicit dated result check is required before stage progression.
+  await host.tool('group_goal', { action: 'task', bot: 'Writer', status: 'reported', note: 'Draft fixture read and verified' }, 'ga')
+  assert.match(await host.tool('group_goal', { action: 'pass', evidence: 'stage 1 verified' }, 'ga'), /Stage 1 passed/)
   assert.notEqual(host.rt.coordDb.getWork(callWorkId).status, 'paused')
   const fresh = host.rt.checkRoomProgressStagnation(r1, callWorkId, { callerId: 'a', calleeId: 'b', text: 'same output' })
   assert.equal(fresh.paused, false)
@@ -1724,8 +1761,10 @@ test('a goal parked after every stage passed tells the Main Bot to complete it, 
   await startGoal(host)
   // Both stages pass, so goal.current is now stages.length and there is no stage to name.
   // Parking here means the admin never finished the final acceptance.
-  await host.tool('group_goal', { action: 'pass', evidence: 'stage 1 ok' }, 'ga')
-  await host.tool('group_goal', { action: 'pass', evidence: 'stage 2 ok' }, 'ga')
+  await host.tool('group_goal', { action: 'task', bot: 'Writer', status: 'reported', note: 'Draft fixture inspected' }, 'ga')
+  assert.match(await host.tool('group_goal', { action: 'pass', evidence: 'stage 1 ok' }, 'ga'), /Stage 1 passed/)
+  await host.tool('group_goal', { action: 'task', bot: 'Tester', status: 'reported', note: 'Fixture check output inspected' }, 'ga')
+  assert.match(await host.tool('group_goal', { action: 'pass', evidence: 'stage 2 ok' }, 'ga'), /Every stage passed/)
   assert.equal(goal(host).current, 2)
   const first = host.round('c1', host.say('@Chief go'))
   await settle(() => host.agentOf('ga').calls.length === 1)
@@ -1764,8 +1803,7 @@ test('a park resumed while its save is in flight is not reported as parked', asy
   const host = await start(t)
   await startGoal(host)
   const room = host.rt.roomOf('r1')
-  // Drive the goal to the budget without going through rounds: park it once, then call
-  // goalDrive directly with the budget already spent.
+  // Simulate a settled, real last goal-check round with the immediate budget already spent.
   room.goal.nudges = 2
   let released
   const held = new Promise(resolve => { released = resolve })
@@ -1775,7 +1813,7 @@ test('a park resumed while its save is in flight is not reported as parked', asy
     if (!heldOnce) { heldOnce = true; await held }
     return realSave.apply(host.rt, args)
   }
-  const drive = host.rt.goalDrive(room, { stoppedOnly: false, slots: [{ id: '', worked: false }] })
+  const drive = host.rt.goalDrive(room, { goalNudge: true, stoppedOnly: false, slots: [{ id: 'a', status: 'posted', worked: true }] })
   // While the park's save is held, the user speaks: goalUserMessage is what clears idle in
   // the real host. The report must not go out describing a park that no longer holds.
   host.rt.goalUserMessage('r1')

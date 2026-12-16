@@ -1,3 +1,4 @@
+import { ToolRegistryUnavailableError } from '@deepseek-ai/dsh-tools'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { Context } from '@deepseek-ai/cordis'
@@ -493,11 +494,11 @@ test('bot-code-mode disposes native fallback fiber when an archived Agent is rel
   t.after(() => root.fiber.dispose())
   const executors = new Map()
   const toolsService = {
-    setExecutor() {
+    setRoot() {
       return () => {}
     },
-    selectExecutor(key) {
-      if (!executors.has(key)) throw new Error('no executor')
+    getAll(key) {
+      if (!executors.has(key)) throw new ToolRegistryUnavailableError()
       return executors.get(key)
     },
   }
@@ -515,7 +516,7 @@ test('bot-code-mode disposes native fallback fiber when an archived Agent is rel
     if (pluginObj?.name === 'ds-bot-code-mode-fallback') {
       const child = {
         tools: {
-          setExecutor(exec) {
+          setRoot(exec) {
             executors.set(fakeAgent, exec)
             return () => {
               fallbackExecutorDisposed = true
@@ -548,7 +549,7 @@ test('bot-code-mode disposes native fallback fiber when an archived Agent is rel
 
   const fakePlugin = {
     apply: () => {},
-    createFallbackExecutor: () => fakeFallbackExec,
+    createFallbackRegistry: () => fakeFallbackExec,
   }
   installBotCodeMode(rt, { ctx: root, plugin: fakePlugin, config: {} })
 
@@ -575,7 +576,7 @@ test('bot-code-mode disposes native fallback fiber when an archived Agent is rel
     list: () => [fakeAgent],
   })
   await root.parallel('workspace/session-unarchiving', { sessionId: 'cm-old' })
-  assert.equal(toolsService.selectExecutor(fakeAgent), fakeFallbackExec, 'restored non-Bot live Agent must regain native executor on unarchive')
+  assert.equal(toolsService.getAll(fakeAgent), fakeFallbackExec, 'restored non-Bot live Agent must regain native executor on unarchive')
 
   // Simulate archive -> hot-reload (new installBotCodeMode instance) -> unarchive.
   root.emit('workspace/session-archived', { sessionId: 'cm-old' })
@@ -589,7 +590,7 @@ test('bot-code-mode disposes native fallback fiber when an archived Agent is rel
   })
   t.after(() => reloadedScope.dispose())
   await root.parallel('workspace/session-unarchiving', { sessionId: 'cm-old' })
-  assert.equal(toolsService.selectExecutor(fakeAgent), fakeFallbackExec, 'reloaded code-mode instance still restores native executor on unarchive')
+  assert.equal(toolsService.getAll(fakeAgent), fakeFallbackExec, 'reloaded code-mode instance still restores native executor on unarchive')
 })
 
 test('session-lifecycle tracks async teardown barrier and drains it during workspace/session-unarchiving', async (t) => {

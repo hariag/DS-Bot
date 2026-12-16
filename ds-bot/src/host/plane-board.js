@@ -358,13 +358,36 @@ export function install(rt, { createClient = createPlaneBoardClient } = {}) {
       const dependencies = body.dependencies === undefined ? previous : ids(body.dependencies)
       if (body.dependencies !== undefined) await validateDependencies(item?.id, dependencies)
       const fields = await taskFields(states, create ? undefined : item, dependencies)
-      if (item === undefined) item = await update(api.createWorkItem, { ...fields, external_source: source, external_id: operationId })
       const remove = !create && body.dependencies !== undefined ? previous.filter(id => !dependencies.includes(id)) : []
-      for (const old of remove) await update(api.removeWorkItemRelation, item.id, old)
       const add = dependencies.filter(id => !previous.includes(id))
-      if (add.length > 0) await update(api.addWorkItemRelations, item.id, 'blocked_by', add)
-      if (!create && Object.keys(fields).length > 0) item = await update(api.updateWorkItem, item.id, fields)
-      else if (add.length > 0 || remove.length > 0) item = await api.getWorkItem(item.id)
+      const fieldsChanged = Object.keys(fields).length > 0
+      let acknowledged = false
+      const writeTask = async (write, ...args) => {
+        const result = await update(write, ...args)
+        acknowledged = true
+        return result
+      }
+      try {
+        if (item === undefined) item = await writeTask(api.createWorkItem, { ...fields, external_source: source, external_id: operationId })
+        for (const old of remove) await writeTask(api.removeWorkItemRelation, item.id, old)
+        if (add.length > 0) await writeTask(api.addWorkItemRelations, item.id, 'blocked_by', add)
+        if (!create && fieldsChanged) await writeTask(api.updateWorkItem, item.id, fields)
+      } catch (error) {
+        if (!acknowledged) throw error
+        // These are separate provider writes. A compensating write could undo someone else's change.
+        throw new PlaneBoardError('partial-write', 'Some work item changes may already be saved. Review the updated board, then reopen the item before saving again.', {
+          status: error?.status, uncertain: true,
+        })
+      }
+      if (fieldsChanged || add.length > 0 || remove.length > 0) {
+        // Plane's write serializer can omit fields that the board hashes for edits.
+        guard()
+        try { item = await api.getWorkItem(item.id) } catch (error) {
+          throw new PlaneBoardError('readback-failed', 'Plane did not confirm the saved work item. Refresh the board before retrying.', {
+            status: error?.status, uncertain: true,
+          })
+        }
+      }
       return taskView(item, states, project, dependencies)
     }
 

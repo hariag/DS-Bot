@@ -12,6 +12,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:pat
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { crc32 } from 'node:zlib'
+import { readForkPackageIdentity } from './fork-package-identity.mjs'
 import { hostExecutable } from '../src/host-process.mjs'
 import { APP_ID, mockKeychainArgs } from '../src/legacy.mjs'
 import { collectMacAppExecutables, deriveMachOUuid, formatUuid, readMachOUuids } from './macho-uuid.mjs'
@@ -177,7 +178,7 @@ function checkAsarCopy(app) {
 
 // Run a script with the Host's runtime and the app's dependencies as the Host loads them,
 // outside the checkout and not with the CI runner's Node.
-function runInHost(app, what, script, timeout) {
+function runInHost(app, what, script, timeout, { quiet = false } = {}) {
   const resources = process.platform === 'darwin' ? resolve(app, '..', '..', 'Resources') : join(dirname(app), 'resources')
   const linux = process.platform === 'linux'
   const prelude = `
@@ -191,7 +192,9 @@ function runInHost(app, what, script, timeout) {
     encoding: 'utf8', timeout,
   })
   if (result.error || result.status !== 0) throw new Error(`packaged ${what} failed (exit ${String(result.status)}, signal ${String(result.signal)}): ${result.error?.message ?? ''}\n${result.stderr ?? ''}`)
-  console.log(result.stdout.trim())
+  const stdout = result.stdout.trim()
+  if (!quiet) console.log(stdout)
+  return stdout
 }
 
 function checkHostNode(app) {
@@ -203,6 +206,27 @@ function checkHostNode(app) {
     assert.ok(satisfies(node, required), 'Harness ' + harness.version + ' requires Node ' + required + ', packaged Host is ' + node)
     console.log('check-packed: Harness ' + harness.version + ' runs on supported Host Node ' + node)
   `, 30_000)
+}
+
+function checkForkIdentity(app, tag) {
+  const captured = runInHost(app, 'fork package identity', `
+    const { join } = require('node:path')
+    const { readFileSync } = require('node:fs')
+    const entry = appRequire.resolve('ds-bot/package.json')
+    const archive = ${JSON.stringify(process.platform === 'darwin'
+      ? resolve(app, '..', '..', 'Resources', 'app.asar')
+      : join(dirname(app), 'resources', process.platform === 'linux' ? 'app' : 'app.asar'))}
+    assert.equal(entry, join(archive, 'node_modules', 'ds-bot', 'package.json'),
+      'packaged plugin must resolve inside the tested app')
+    const { name, version } = JSON.parse(readFileSync(join(archive, 'package.json'), 'utf8'))
+    const bot = JSON.parse(readFileSync(entry, 'utf8'))
+    console.log(JSON.stringify({ app: { name, version }, bot: {
+      name: bot.name, version: bot.version, dsBot: { build: bot.dsBot?.build, fork: bot.dsBot?.fork },
+    } }))
+  `, 30_000, { quiet: true })
+  const { app: manifest, bot } = JSON.parse(captured)
+  const identity = readForkPackageIdentity(tag, manifest, bot)
+  console.log('check-packed: verified bundled fork identity ' + JSON.stringify(identity))
 }
 
 function checkSharp(app) {
@@ -690,6 +714,8 @@ let failed = false
 const problems = []
 try {
   const packedApp = outsideCheckout(resolve(executable))
+  const forkTag = process.env.DS_BOT_EXPECTED_FORK_TAG
+  if (forkTag !== undefined) checkForkIdentity(packedApp, forkTag)
   checkAsarCopy(packedApp)
   checkHostNode(packedApp)
   checkSharp(packedApp)

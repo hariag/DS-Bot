@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
+import { MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
 import LocalJobRegistry from '@deepseek-ai/dsh-jobs-local'
 import { bindScopeParent, createScope } from '@deepseek-ai/dsh-scope'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
@@ -707,6 +708,7 @@ test('setPrefs validates backgroundAfterSec bounds and integer requirement', asy
 // handling instead of mocking bash's internal behavior.
 async function startRealBash({ approveDelayMs = 0, maxConcurrentJobsPerOwner = 10, delayJobsPlugin = false, wireToolsChange = false, redactSecrets, shellPlugin = toolBash, toolName = 'bash', agentScoped = false, presetParent = false, beforeShadow, vaultHome, approve = () => 'allowed-once' } = {}) {
   const ctx = new Context()
+  await ctx.plugin(MemorySessionDataService)
   await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(ToolRuntime)
@@ -1713,6 +1715,7 @@ test('createRuntime with pre-existing live agent: steerShellExecute defers until
   }))
 
   ctx = new Context()
+  await ctx.plugin(MemorySessionDataService)
   await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(ToolRuntime)

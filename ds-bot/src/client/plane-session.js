@@ -1,59 +1,21 @@
-import { createElement as h, useEffect, useRef, useState } from 'react'
-import { call } from './api.js'
+import { createElement as h } from 'react'
 import { t } from './i18n.js'
 import { SelectMenu, StatusAlert } from './ui/controls.js'
+import { usePlaneSessionState } from './plane-session-state.js'
 
-const settingsListeners = new Set()
+export { planeSettingsChanged, subscribePlaneProjects } from './plane-session-state.js'
 
-export function planeSettingsChanged() {
-  for (const notify of settingsListeners) notify()
+export function PlaneSessionPicker({ sessionId, ...props }) {
+  return sessionId ? h(SessionPicker, { key: sessionId, sessionId, ...props }) : null
 }
 
-export function subscribePlaneProjects(notify) {
-  settingsListeners.add(notify)
-  return () => settingsListeners.delete(notify)
+function SessionPicker({ sessionId, readOnly, ...props }) {
+  const state = usePlaneSessionState(sessionId, readOnly)
+  return h(PlaneSessionPickerView, { state, readOnly, ...props })
 }
 
-export function PlaneSessionPicker({ sessionId, readOnly, label, openSettings }) {
-  if (!sessionId) return null
-  return h(SessionPicker, { key: sessionId, sessionId, readOnly, label, openSettings })
-}
-
-function SessionPicker({ sessionId, readOnly, label = t('Plane project'), openSettings }) {
-  const [context, setContext] = useState(undefined)
-  const [revision, refresh] = useState(0)
-  const [saving, setSaving] = useState(false)
-  const [error, setError] = useState('')
-  const reading = useRef(null)
-  const writing = useRef(false)
-  useEffect(() => {
-    const notify = () => {
-      reading.current?.abort()
-      refresh(value => value + 1)
-    }
-    return subscribePlaneProjects(notify)
-  }, [])
-  useEffect(() => {
-    const controller = new AbortController()
-    reading.current = controller
-    void call('plane-session-context', { sessionId }, controller.signal).then(
-      result => { if (!controller.signal.aborted) setContext(result) },
-      () => { if (!controller.signal.aborted) setContext(null) },
-    )
-    return () => controller.abort()
-  }, [sessionId, revision])
-
-  const choose = (projectId) => {
-    if (writing.current || readOnly) return
-    writing.current = true
-    reading.current?.abort()
-    setSaving(true)
-    setError('')
-    void call('plane-session-context', { sessionId, projectId: projectId || null }).then(
-      result => { setContext(result); planeSettingsChanged() },
-      () => setError(t('Could not change the Plane project. Try again.')),
-    ).finally(() => { writing.current = false; setSaving(false) })
-  }
+export function PlaneSessionPickerView({ state, readOnly, label = t('Plane project'), openSettings }) {
+  const { context, saving, error, choose } = state
   const projects = context?.projects ?? []
   const unavailable = context?.unavailable === true
   const settingsButton = typeof openSettings === 'function'

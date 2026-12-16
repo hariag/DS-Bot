@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
-import { build } from 'esbuild'
+import { buildDesktopTest as build } from './helpers/desktop-test-build.mjs'
 import { visibleClassicSessions } from '../../ds-bot/src/client/shortcuts-model.js'
 
 const stubs = {

@@ -4,7 +4,7 @@ import { noteClientError } from './diagnostics.js'
 import { hostText, t } from './i18n.js'
 import { GlobeIcon, RefreshIcon, SpinnerIcon } from './icons.js'
 import { PlaneWorkItems, workItemMetadata } from './plane-board-layouts.js'
-import { subscribePlaneProjects } from './plane-session.js'
+import { subscribePlaneProjects } from './plane-session-state.js'
 import { Choice, EmptyState, SearchInput, SelectMenu, SettingRow, SettingSection, StatusAlert } from './ui/controls.js'
 import { Dialog } from './ui/dialog.js'
 
@@ -103,7 +103,7 @@ function TextField({ label, value, onChange, disabled, multiline = false, requir
     error ? h('div', { id, className: 'bt-plane-board-field-error' }, h(StatusAlert, { error })) : null)
 }
 
-function TaskEditor({ item, states, tasks, busy, canWrite, save }) {
+function TaskEditor({ item, states, tasks, busy, canWrite, reviewRequired, save }) {
   const [initial] = useState(() => item)
   const [title, setTitle] = useState(item?.title ?? '')
   const [description, setDescription] = useState(item?.description ?? '')
@@ -116,7 +116,7 @@ function TaskEditor({ item, states, tasks, busy, canWrite, save }) {
   const dateInvalid = Boolean(startDate && targetDate && targetDate < startDate)
   const submit = event => {
     event.preventDefault()
-    if (disabled || dateInvalid || title.trim() === '') return
+    if (disabled || reviewRequired || dateInvalid || title.trim() === '') return
     const previous = initial?.dependencies ?? []
     const changedDependencies = previous.length !== dependencies.length || dependencies.some(id => !previous.includes(id))
     const fields = {
@@ -142,7 +142,7 @@ function TaskEditor({ item, states, tasks, busy, canWrite, save }) {
         error: dateInvalid ? t('End date must be on or after the start date.') : undefined })),
     h(SettingSection, { title: t('Dependencies') },
       h(WorkItemChecks, { tasks: tasks.filter(task => task.id !== initial?.id && (canWrite || dependencies.includes(task.id))), states, selected: dependencies, setSelected: setDependencies, disabled }),
-      canWrite ? h(SettingRow, { label: null }, h('button', { type: 'submit', className: 'bt-send bt-soft-sm', disabled: disabled || dateInvalid || title.trim() === '' }, t('Save'))) : null))
+      canWrite ? h(SettingRow, { label: null }, h('button', { type: 'submit', className: 'bt-send bt-soft-sm', disabled: disabled || reviewRequired || dateInvalid || title.trim() === '' }, t('Save'))) : null))
 }
 
 function WorkItemChecks({ tasks, states, selected, setSelected, disabled }) {
@@ -266,7 +266,8 @@ function BoardRefresh({ pending, run }) {
 export function PlaneBoardFrame({ title, close, compact = false, children }) {
   return h(Dialog, {
     title, label: title, portal: true, focusTrap: true, onClose: close,
-    className: compact ? 'bt-plane-board-dialog bt-plane-board-picker' : 'bt-plane-board-dialog', maskClassName: 'bt-plane-board-mask',
+    variant: 'modal', scrim: 'dim',
+    className: compact ? 'bt-plane-board-dialog bt-plane-board-picker' : 'bt-plane-board-dialog',
   }, children)
 }
 
@@ -286,6 +287,7 @@ export function PlaneBoard({ scope, project, request = call, initialCardId, read
   const [error, setError] = useState('')
   const [readError, setReadError] = useState('')
   const [busy, setBusy] = useState(false)
+  const [reviewRequired, setReviewRequired] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
   const content = useRef(null)
   const listing = useRef(null)
@@ -319,12 +321,15 @@ export function PlaneBoard({ scope, project, request = call, initialCardId, read
     const focused = globalThis.document?.activeElement
     previousList.current = { trigger: listing.current?.contains(focused) ? focused : null, scrollTop: content.current?.scrollTop ?? 0 }
   }
-  const openRecord = useCallback(async (type, id) => {
+  const openRecord = useCallback(async (type, id, { preserveDraft = false } = {}) => {
     readingDetail.current?.abort()
     const controller = new AbortController()
     readingDetail.current = controller
-    setSelected({ type, id, loading: true })
-    setError('')
+    if (!preserveDraft) {
+      setSelected({ type, id, loading: true })
+      setReviewRequired(false)
+      setError('')
+    }
     try {
       const item = await readBoard(request, 'plane-board-detail', {
         scope: { kind: 'room', id: roomId }, expectedProjectId: project.id, type, id,
@@ -332,9 +337,11 @@ export function PlaneBoard({ scope, project, request = call, initialCardId, read
       if (!active.current || controller.signal.aborted) return
       const links = type === 'tasks' ? item?.dependencies : item?.taskIds
       if (item?.id !== id || typeof item.revision !== 'string' || !Array.isArray(links)) throw new Error(t('Invalid board response'))
-      setSelected({ type, id, item })
+      if (preserveDraft) {
+        setSelected(current => current?.type === type && current.id === id ? { type, id, item } : current)
+      } else setSelected({ type, id, item })
     } catch (caught) {
-      if (active.current && readingDetail.current === controller) {
+      if (!preserveDraft && active.current && readingDetail.current === controller) {
         setSelected({ type, id, error: hostText(caught?.message) || t('Unable to load board') })
       }
     } finally {
@@ -346,6 +353,7 @@ export function PlaneBoard({ scope, project, request = call, initialCardId, read
     readingDetail.current = null
     detail?.abort()
     setSelected(null)
+    setReviewRequired(false)
     setError('')
   }
   const load = useCallback(async () => {
@@ -423,7 +431,7 @@ export function PlaneBoard({ scope, project, request = call, initialCardId, read
 
   const canWrite = !readOnly && data?.readOnly !== true && typeof globalThis.crypto?.randomUUID === 'function'
   const save = async payload => {
-    if (!canWrite || saving.current) return
+    if (!canWrite || reviewRequired || saving.current) return
     const cycleChange = payload.type.startsWith('cycle-')
     reading.current?.abort()
     reading.current = null
@@ -438,6 +446,7 @@ export function PlaneBoard({ scope, project, request = call, initialCardId, read
     setError('')
     const signature = JSON.stringify(payload)
     if (attempt.current?.signature !== signature) attempt.current = { signature, id: globalThis.crypto.randomUUID() }
+    let recoverTask = false
     try {
       const result = await request('plane-board-command', { scope, expectedProjectId: project.id, operationId: attempt.current.id, ...payload })
       attempt.current = null
@@ -448,10 +457,18 @@ export function PlaneBoard({ scope, project, request = call, initialCardId, read
       }
     } catch (caught) {
       if (active.current) setError(hostText(caught?.message) || t('The change could not be saved.'))
-      return
+      recoverTask = active.current && payload.type.startsWith('task-')
+        && ['partial-write', 'readback-failed'].includes(caught?.details?.planeCode)
+      if (!recoverTask) return
+      setReviewRequired(true)
     } finally {
       saving.current = false
       if (active.current) setBusy(false)
+    }
+    if (recoverTask) {
+      // Refresh the server snapshot without replacing the unsaved editor fields.
+      await Promise.all([load(), payload.taskId ? openRecord('tasks', payload.taskId, { preserveDraft: true }) : undefined])
+      return
     }
     if (cycleChange) await Promise.all([load(), loadCycles()])
     else await load()
@@ -474,7 +491,7 @@ export function PlaneBoard({ scope, project, request = call, initialCardId, read
     setLayout(id)
     if (content.current) content.current.scrollTop = 0
   }
-  const createRecord = () => { rememberList(); setSelected({ type: view }); setError('') }
+  const createRecord = () => { rememberList(); setSelected({ type: view }); setReviewRequired(false); setError('') }
   return h('div', { className: 'bt-plane-board-content', ref: content, 'data-initial': !loaded ? '' : undefined },
     !loaded ? h(BoardLoadState, { error: refreshing ? '' : readError, retry: load, list: true }) : null,
     loaded ? h('div', { className: 'bt-plane-board-list', ref: listing, tabIndex: -1, hidden: detailOpen },
@@ -502,5 +519,5 @@ export function PlaneBoard({ scope, project, request = call, initialCardId, read
         h(PlaneLink, { href: selected.item?.url })),
       error ? h(StatusAlert, { error, className: 'bt-plane-board-feedback' }) : null,
       selected.loading || selected.error ? h(BoardLoadState, { error: selected.error, retry: () => void openRecord(selected.type, selected.id) })
-        : h(Editor, { key: `${selected.type}:${selected.item?.id ?? 'new'}`, item: selected.item, tasks: data.tasks, states: data.states, busy, canWrite, save })) : null)
+        : h(Editor, { key: `${selected.type}:${selected.item?.id ?? 'new'}`, item: selected.item, tasks: data.tasks, states: data.states, busy, canWrite, reviewRequired, save })) : null)
 }

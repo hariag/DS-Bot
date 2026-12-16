@@ -1,4 +1,5 @@
 import { join } from 'node:path'
+import { ToolRegistryUnavailableError } from '@deepseek-ai/dsh-tools'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { createScope, scopeOf } from '@deepseek-ai/dsh-scope'
 import { carryPrefixReusableCompaction } from './cache-prefix.js'
@@ -129,48 +130,38 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
     if (entry === undefined) return
     fallbacks.delete(key)
     if (!dispose) return
-    try {
-      if (scopeCtx.tools.selectExecutor(key) === entry.executor) {
-        return entry.dispose()
-      }
-    } catch { /* executor already unavailable or replaced */ }
-    // Even if another executor replaced ours, still dispose our own fallback fiber.
-    try {
-      const done = entry.fiber?.dispose?.()
-      return done !== null && done !== undefined && typeof done.then === 'function' ? Promise.resolve(done).catch(() => {}) : undefined
-    } catch { /* ignore fallback disposal error */ }
+    // Dispose only the mount we recorded; never inspect or replace another root.
+    return entry.dispose()
   }
 
-  // DSH's tools.setExecutor() leaves a disposed scope fail-closed (record.executor = undefined)
-  // rather than falling back to the root executor. Re-mount a native executor on the Agent's own
-  // context so live Sessions keep working after losing Bot ownership, turning off codeMode, or unload.
+  // Disposed RC.2 scoped roots stay unavailable until explicitly restored.
   const restoreNative = async (id, agent, key) => {
     if (agent === undefined || key === undefined || disposedAgents.has(agent) || releasedAgents.has(agent)) return
-    if (typeof plugin.createFallbackExecutor !== 'function' || typeof agent.ctx?.plugin !== 'function') return
+    if (typeof plugin.createFallbackRegistry !== 'function' || typeof agent.ctx?.plugin !== 'function') return
     if (agent.ctx.fiber?.disposed === true) return
     try {
-      scopeCtx.tools.selectExecutor(key)
+      scopeCtx.tools.getAll(key)
       return
-    } catch { /* expected: scope is currently unavailable and needs a native fallback */ }
+    } catch (error) {
+      if (!(error instanceof ToolRegistryUnavailableError)) throw error
+    }
     try {
       let fiber
       fiber = agent.ctx.plugin({
         name: 'ds-bot-code-mode-fallback',
         inject: ['tools'],
         apply(child) {
-          if (scopes.get(id)?.agent === agent || disposedAgents.has(agent) || releasedAgents.has(agent)) {
+          if (scopes.has(id) || disposedAgents.has(agent) || releasedAgents.has(agent)) {
             void fiber?.dispose?.().catch?.(() => {})
             return
           }
-          const executor = plugin.createFallbackExecutor(child)
-          const disposeExecutor = child.tools.setExecutor(executor)
+          const registry = plugin.createFallbackRegistry()
+          const disposeRoot = child.tools.setRoot(registry)
           fallbackKeys.set(id, { agent, key })
           fallbacks.set(key, {
-            executor,
             fiber,
             dispose: () => {
-              // Dispose the tools.setExecutor() effect synchronously so a same-tick re-scope succeeds.
-              disposeExecutor?.()
+              disposeRoot?.()
               try {
                 const done = fiber?.dispose?.()
                 return done !== null && done !== undefined && typeof done.then === 'function' ? Promise.resolve(done).catch(() => {}) : undefined
@@ -183,13 +174,13 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
     } catch { /* Agent context is already disposing or replaced */ }
   }
 
-  const disposeSessionManager = id => {
-    const manager = managers.get(id)
-    if (manager === undefined) return
+  const disposeSessionManager = (id, agent) => {
+    const held = managers.get(id)
+    if (held === undefined || (agent !== undefined && held.agent !== agent)) return
     managers.delete(id)
     try {
-      manager.disposeSession(id)
-      manager.disposeAll()
+      held.manager.disposeSession(id)
+      held.manager.disposeAll()
     } catch (error) {
       rt.warn?.('ds-bot: disposing code-mode run manager for %s failed: %s', id, error)
     }
@@ -197,77 +188,84 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
 
   const releaseEntry = async (id, held, { restore, disposeManager = false }) => {
     if (scopes.get(id) === held) scopes.delete(id)
-    if (disposeManager && !scopes.has(id)) disposeSessionManager(id)
+    if (disposeManager) disposeSessionManager(id, held.agent)
     try {
       await held.scope.dispose()
     } catch (error) {
       rt.warn?.('ds-bot: disposing code-mode scope for %s failed: %s', id, error)
     }
-    if (restore && scopes.get(id)?.agent !== held.agent) await restoreNative(id, held.agent, held.key)
+    if (restore && !scopes.has(id)) await restoreNative(id, held.agent, held.key)
   }
 
-  const deliverBackgroundNotice = (sessionId, text) => {
-    const agent = scopes.get(sessionId)?.agent ?? scopeCtx.get?.('agents')?.get?.(sessionId)
-    if (!agent || disposedAgents.has(agent) || releasedAgents.has(agent)) return false
+  const deliverBackgroundNotice = (agent, sessionId, text) => {
+    if (managers.get(sessionId)?.agent !== agent
+      || scopes.get(sessionId)?.agent !== agent
+      || disposedAgents.has(agent) || releasedAgents.has(agent)) return false
     return deliverCodeModeNotice(agent, text, (_fmt, error) => {
       rt.warn?.('ds-bot: failed to deliver background script notice to %s: %s', sessionId, error)
     })
   }
 
-  const onBackgroundComplete = ({ sessionId, toolCallId, status, blocks, closingLine, error }) => {
+  const onBackgroundComplete = (agent, { sessionId, toolCallId, status, blocks, closingLine, error }) => {
     const textParts = [
       `[Background script ${toolCallId} ${status}]`,
       ...(blocks ?? []).filter(b => b.type === 'text').map(b => b.text),
       closingLine,
       error ? `Error: ${error}` : '',
     ].filter(Boolean)
-    deliverBackgroundNotice(sessionId, textParts.join('\n'))
+    deliverBackgroundNotice(agent, sessionId, textParts.join('\n'))
   }
 
-  const onNotify = ({ sessionId, toolCallId, message }) => {
-    deliverBackgroundNotice(sessionId, `[Script notify (${toolCallId})]: ${message}`)
+  const onNotify = (agent, { sessionId, toolCallId, message }) => {
+    deliverBackgroundNotice(agent, sessionId, `[Script notify (${toolCallId})]: ${message}`)
   }
 
-  const getSessionManager = id => {
-    let manager = managers.get(id)
-    if (manager === undefined) {
-      manager = new ScriptRunManager({
-        foregroundWaitMs: config.foregroundWaitMs,
-        onBackgroundComplete,
-        onNotify,
-      })
-      managers.set(id, manager)
-    }
+  const getSessionManager = (id, agent) => {
+    const held = managers.get(id)
+    if (held?.agent === agent) return held.manager
+    if (held !== undefined) disposeSessionManager(id, held.agent)
+    const manager = new ScriptRunManager({
+      foregroundWaitMs: config.foregroundWaitMs,
+      onBackgroundComplete: payload => onBackgroundComplete(agent, payload),
+      onNotify: payload => onNotify(agent, payload),
+    })
+    managers.set(id, { agent, manager })
     return manager
   }
 
   const scopeCodeMode = agent => {
     const id = agent?.session?.id
-    if (id === undefined) return
+    if (id === undefined || disposedAgents.has(agent) || releasedAgents.has(agent)) return
     const held = scopes.get(id)
     const mode = effectiveModeFor(id)
     if (mode === 'off') {
-      if (held === undefined) {
-        disposeSessionManager(id)
+      if (held?.agent !== agent) {
+        disposeSessionManager(id, agent)
         return undefined
       }
       return releaseEntry(id, held, { restore: true, disposeManager: true })
     }
     if (held?.agent === agent && held.mode === mode) return
+    const key = scopeOf(agent.ctx)
+    if (key !== agent) throw new Error('DS Bot CodeMode requires its owning Agent registration')
     if (held !== undefined) {
-      // Synchronously detach prior executor before re-mounting on the same agent key;
-      // the session's ScriptRunManager stays intact so active/background runs survive hot-switches.
+      // An in-flight run is visible after a mode switch only to the same live Agent.
+      // Retiring its root invalidates old nested bindings; already-dispatched calls
+      // can settle without transferring execution or approval to a replacement.
       scopes.delete(id)
+      if (held.agent !== agent) {
+        releasedAgents.add(held.agent)
+        disposeSessionManager(id, held.agent)
+      }
       try {
         held.executor?.disposeSync?.()
-        void held.scope.dispose()
+        void Promise.resolve(held.scope.dispose()).catch(error => {
+          rt.warn?.('ds-bot: disposing replaced code-mode scope for %s failed: %s', id, error)
+        })
       } catch (error) {
         rt.warn?.('ds-bot: disposing replaced code-mode scope for %s failed: %s', id, error)
       }
     }
-    const key = scopeOf(agent.ctx)
-    if (key === undefined) throw new Error('DS Bot code-mode requires an Agent registration scope')
-    releasedAgents.delete(agent)
     clearFallback(key, true, id)
     const scope = createScope(scopeCtx, key)
     const filterTools = tools => {
@@ -278,11 +276,12 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
       const prefixes = rt.connectorOffFor?.(rt.selfOf?.(id)) ?? []
       return prefixes.length === 0 ? tools : tools.filter(tool => !prefixes.some(prefix => prefix && tool.name.startsWith(prefix)))
     }
-    const hadManager = managers.has(id)
-    const manager = getSessionManager(id)
+    const hadManager = managers.get(id)?.agent === agent
+    const manager = getSessionManager(id, agent)
     const effectiveConfig = { ...config, mode }
     try {
       const executor = plugin.apply(scope.ctx, effectiveConfig, {
+        owner: agent,
         filterTools: tools => filterConnectorTools(filterTools(tools)),
         filterConnectorTools,
         workerPool: getWorkerPool(),
@@ -290,12 +289,12 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
         logDir: rt.home ? join(rt.home, 'script-logs') : undefined,
         redactSecrets: rt.redactSecrets,
         getUnloadedPacks,
-        onBackgroundComplete,
-        onNotify,
+        onBackgroundComplete: payload => onBackgroundComplete(agent, payload),
+        onNotify: payload => onNotify(agent, payload),
       })
       scopes.set(id, { agent, key, scope, mode, executor })
     } catch (error) {
-      if (!hadManager) disposeSessionManager(id)
+      if (!hadManager) disposeSessionManager(id, agent)
       void Promise.resolve().then(() => scope.dispose()).catch(disposeError => {
         rt.warn?.('ds-bot: disposing failed code-mode scope for %s failed: %s', id, disposeError)
       })
@@ -390,10 +389,11 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
     const tasks = []
     if (held !== undefined && (agent === undefined || held.agent === agent)) {
       tasks.push(releaseEntry(id, held, { restore: false, disposeManager: true }))
-    } else if (held === undefined && (agent === undefined || trackedFallback?.agent === agent || trackedFallback === undefined)) {
-      disposeSessionManager(id)
+    } else if (held === undefined) {
+      disposeSessionManager(id, targetAgent)
     }
-    const key = held?.key ?? trackedFallback?.key ?? (targetAgent?.ctx === undefined ? undefined : scopeOf(targetAgent.ctx))
+    const matchingFallback = trackedFallback?.agent === targetAgent ? trackedFallback : undefined
+    const key = matchingFallback?.key ?? (targetAgent?.ctx === undefined ? undefined : scopeOf(targetAgent.ctx))
     // Archived Agents stay alive in DSH without firing `agent/disposed`, so actively dispose
     // any mounted native fallback fiber instead of dropping its only disposer.
     if (key !== undefined) {
@@ -405,11 +405,13 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
   const offUnarchiving = rt.onSessionUnarchiving?.(async (id, { agent } = {}) => {
     const targetAgent = agent ?? scopeCtx.get?.('agents')?.get?.(id) ?? scopeCtx.agents?.get?.(id)
     if (targetAgent === undefined) return
+    const current = scopes.get(id)?.agent
+    if (current !== undefined && current !== targetAgent) return
     releasedAgents.delete(targetAgent)
     if (disposedAgents.has(targetAgent) || rt.isBotSession?.(id)) return
     // Idempotent even across plugin hot-reloads: `restoreNative` returns immediately when
-    // `tools.selectExecutor(key)` already resolves, and remounts a native fallback when
-    // an earlier code-mode scope teardown left the live Agent's executor slot fail-closed.
+    // `tools.getAll(key)` already resolves, and remounts a native fallback when
+    // an earlier code-mode scope teardown left the live Agent's registry slot fail-closed.
     const key = targetAgent.ctx === undefined ? undefined : scopeOf(targetAgent.ctx)
     if (key !== undefined) await restoreNative(id, targetAgent, key)
   })
@@ -423,8 +425,8 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
       const held = scopes.get(id)
       if (held !== undefined && held.agent === agent) {
         void releaseEntry(id, held, { restore: false, disposeManager: true })
-      } else if (held === undefined && fallbackKeys.get(id)?.agent === agent) {
-        disposeSessionManager(id)
+      } else if (held === undefined) {
+        disposeSessionManager(id, agent)
       }
       if (fallbackKeys.get(id)?.agent === agent) fallbackKeys.delete(id)
     }

@@ -1,7 +1,5 @@
 // Scoped equivalents for the desktop renderer, where the Harness theme is not loaded.
 export const PLANE_BOARD_CSS = `
-.bt-plane-board-mask{--bt-plane-board-edge:16px;--bt-plane-board-frame-top:var(--dsh-frame-top-clearance,var(--bt-top-clearance,0px));padding:max(var(--bt-plane-board-edge),var(--bt-plane-board-frame-top),env(safe-area-inset-top,0px)) max(var(--bt-plane-board-edge),env(safe-area-inset-right,0px)) max(var(--bt-plane-board-edge),env(safe-area-inset-bottom,0px)) max(var(--bt-plane-board-edge),env(safe-area-inset-left,0px))}
-html:is([data-windows-titlebar],[data-platform=darwin]):not([data-fullscreen]) .bt-plane-board-mask{--bt-plane-board-frame-top:var(--dsh-frame-top-clearance,var(--bt-titlebar-h,var(--dsb-band,40px)))}
 .bt-plane-board-dialog{--bt-plane-board-gutter:clamp(12px,2vw,24px);box-sizing:border-box;width:min(1560px,100%);height:min(900px,100%);max-height:100%;min-width:0;border:0;border-radius:var(--dsw-radius-panel,28px);corner-shape:superellipse(1.5);background:var(--dsw-alias-bg-layer-1,var(--bt-main));box-shadow:var(--dsw-elevation-panel,var(--bt-dialog-shadow));font-family:var(--dsw-font-family,var(--bt-font))}
 .bt-plane-board-dialog.bt-plane-board-picker{width:min(420px,100%);height:auto}
 .bt-plane-board-picker>.bt-plane-board-content{padding-block:12px 16px}
@@ -63,7 +61,7 @@ div.bt-menu.bt-sel-menu.bt-plane-board-menu{isolation:isolate;padding:4px;border
 @media (hover:hover){.bt-plane-board-link:hover{text-decoration:underline dotted;text-underline-offset:3px}}
 @media (hover:none){.bt-plane-board-dialog .bt-soft:hover{background:var(--bt-hover)}.bt-plane-board-dialog .bt-ui-dialog-close:hover{background:transparent;color:var(--bt-ink-2)}.bt-plane-board-dialog .bt-sel[aria-expanded=false]:hover:not(:disabled){background:var(--bt-card);border-color:var(--bt-line-2)}.bt-plane-board-dialog .bt-seg button[aria-pressed=false]:hover:not(:disabled){color:var(--bt-ink-2)}.bt-plane-board-menu button.bt-sel-opt[aria-selected=false]:hover{background:transparent}}
 @media (min-width:740px) and (min-height:540px){.bt-plane-board-controls{position:sticky;top:0;z-index:3}}
-@media (max-width:600px){.bt-plane-board-mask{--bt-plane-board-edge:8px}.bt-plane-board-actions,.bt-plane-board-toolbar>.bt-send{margin-inline-start:0}.bt-plane-board-dialog .bt-plane-board-search{max-width:none}}
+@media (max-width:600px){.bt-plane-board-actions,.bt-plane-board-toolbar>.bt-send{margin-inline-start:0}.bt-plane-board-dialog .bt-plane-board-search{max-width:none}}
 @media (pointer:coarse){.bt-plane-board-dialog :is(.bt-ui-search-input,.bt-plane-board-input){font-size:16px;line-height:22px}.bt-plane-board-dialog :is(.bt-soft,.bt-send,.bt-sel,.bt-ui-search,.bt-ui-dialog-close),.bt-plane-board-views button,.bt-plane-board-menu button.bt-sel-opt,.bt-plane-board-link{min-height:40px}.bt-plane-board-dialog .bt-ui-dialog-close{min-width:40px;border-radius:var(--dsw-radius-md,12px)}}
 @media (prefers-reduced-motion:reduce){.bt-plane-board-refresh[aria-busy=true] svg,.bt-plane-board-loading svg{animation:none}}
 `

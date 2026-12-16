@@ -12,13 +12,15 @@ import { pageBefore, writingBlocks } from '../../../ds-bot/src/client/session-lo
 import { mentionableBots } from '../../../ds-bot/src/client/user-message.js'
 import { AgentEmptyHero } from './classic-sidebar.js'
 import { SessionTranscript, UserAttachments, useSessionFollow } from './session-chat.js'
-import { isBareHandoffTurn, resolvePendingInboxUsers } from './session-transcript.js'
+import { committedConversationRows, isBareHandoffTurn, resolvePendingInboxUsers } from './session-transcript.js'
+import { conversationTurnMarks, turnMarkTarget, TurnRail, TURN_RAIL_HIGHLIGHT_EVENT } from './turn-rail.js'
 import { resolveSubagentCatalog } from './subagent-job-tool-views.js'
 import { SubagentLineageBar } from './subagent-viewer.js'
 import { UserMessageText } from './user-text.js'
 
 // The chat follows its end while the user is this close to it.
 const FOLLOW_PX = 80
+const EMPTY_TURN_MARKS = Object.freeze([])
 // Window after a pointer/keyboard interaction inside the transcript flow during which
 // column-only resizes (expanding/collapsing cards, tools, long messages, chart tables)
 // keep the clicked control anchored instead of pinning the tail.
@@ -61,7 +63,6 @@ export function clearScrollPositionCache() {
 }
 
 const scrollEnd = node => Math.max(0, node.scrollHeight - node.clientHeight)
-const EMPTY_LIST = Object.freeze([])
 const EMPTY_OBJ = {}
 const EMPTY_WORK = { bots: {}, approvals: [] }
 const EMPTY_SESSIONS = { ids: [], byId: {} }
@@ -680,76 +681,6 @@ const TRANSCRIPT_ROSTER_FIELDS = [
   'btwCards', 'browser', 'computer', 'readOnly', 'ready',
 ]
 
-function TurnRail({ scroller, revision, resetKey }) {
-  const [items, setItems] = useState(EMPTY_LIST)
-  const [active, setActive] = useState(null)
-  const [previewTurn, setPreviewTurn] = useState(null)
-  const marks = useMemo(() => items.filter(item => Number.isInteger(item?.turn) && item.turn >= 0), [items])
-  const preview = marks.find(item => item.turn === previewTurn)
-  useLayoutEffect(() => {
-    const element = scroller.current
-    if (!element || typeof element.querySelector !== 'function') { setItems(EMPTY_LIST); return }
-    const flow = element.querySelector('[data-bt-flow]')
-    if (!flow) { setItems(EMPTY_LIST); return }
-    const grouped = new Map()
-    const anchors = typeof flow.querySelectorAll === 'function' ? [...flow.querySelectorAll('[data-bt-chat-turn]')] : []
-    for (const anchor of anchors) {
-      if (!anchor.firstElementChild) continue
-      const turn = Number(anchor.getAttribute('data-bt-chat-turn'))
-      if (!Number.isInteger(turn) || turn < 0) continue
-      const text = String(anchor.textContent ?? '').replace(/\s+/g, ' ').trim().slice(0, 240)
-      const item = grouped.get(turn) ?? { turn, prompt: '', response: '' }
-      if (item.prompt === '') item.prompt = text
-      else item.response = text
-      grouped.set(turn, item)
-    }
-    setItems(Object.freeze([...grouped.values()].sort((left, right) => left.turn - right.turn)))
-    setPreviewTurn(null)
-  }, [scroller, revision, resetKey])
-  useEffect(() => {
-    const element = scroller.current
-    if (!element || typeof element.querySelectorAll !== 'function' || marks.length < 2) return undefined
-    const update = () => {
-      const nodes = [...element.querySelectorAll('[data-bt-chat-turn]')].filter(node => node.firstElementChild)
-      const anchor = element.getBoundingClientRect().top + 96
-      let current = null
-      for (const node of nodes) {
-        const box = node.firstElementChild.getBoundingClientRect()
-        if (box.top > anchor) break
-        current = Number(node.getAttribute('data-bt-chat-turn'))
-      }
-      if (!Number.isInteger(current) && nodes.length) current = Number(nodes[0].getAttribute('data-bt-chat-turn'))
-      setActive(Number.isInteger(current) ? current : null)
-    }
-    update()
-    element.addEventListener('scroll', update, { passive: true })
-    return () => element.removeEventListener('scroll', update)
-  }, [scroller, marks.length])
-  if (marks.length < 2) return null
-  const jump = (item) => {
-    const target = [...(scroller.current?.querySelectorAll?.(`[data-bt-chat-turn="${item.turn}"]`) ?? [])].find(node => node.firstElementChild)
-    if (!target) return
-    target.firstElementChild.scrollIntoView({ block: 'center', behavior: 'smooth' })
-    setActive(item.turn)
-  }
-  return h('nav', { className: 'dsb-turn-rail', 'aria-label': t('Turn navigation') },
-    h('div', { className: 'dsb-turn-rail-marks' }, marks.map(item => h('button', {
-      key: item.turn,
-      type: 'button',
-      className: 'dsb-turn-mark',
-      'data-turn': item.turn,
-      'aria-label': t('Jump to turn {turn}', { turn: item.turn }),
-      'aria-current': active === item.turn ? 'true' : undefined,
-      onMouseEnter: () => setPreviewTurn(item.turn),
-      onMouseLeave: () => setPreviewTurn(current => (current === item.turn ? null : current)),
-      onFocus: () => setPreviewTurn(item.turn),
-      onBlur: () => setPreviewTurn(null),
-      onClick: () => jump(item),
-    }))),
-    preview ? h('div', { className: 'dsb-turn-preview', role: 'tooltip' },
-      h('strong', null, preview.prompt || t('Turn {turn}', { turn: preview.turn })),
-      preview.response ? h('span', null, preview.response) : null) : null)
-}
 // Scrollable conversation transcript that owns the live streaming subscription
 // (`useSessionFollow` for DM / Classic / Subagent sessions and `useRoomChat` for group chats).
 export const Transcript = memo(function Transcript({
@@ -799,7 +730,20 @@ export const Transcript = memo(function Transcript({
 
   const sessionBlank = useSessions(list => list.byId[activeSessionId]?.blank === true)
   const viewedUpdatedAt = useSessions(list => list.byId[viewedSessionId]?.updatedAt)
-  const messageJump = hooks.useUi?.(state => state?.messageJump?.sessionId === sessionId ? state.messageJump : null)
+  const externalJump = hooks.useUi?.(state => state?.messageJump?.sessionId === sessionId ? state.messageJump : null)
+  const railOwner = JSON.stringify([sessionId, viewedSessionId])
+  const [railJump, setRailJump] = useState(null)
+  const messageJump = externalJump ?? (railJump?.railOwner === railOwner ? railJump : null)
+  useLayoutEffect(() => {
+    setRailJump(current => current !== null && (current.railOwner !== railOwner || externalJump) ? null : current)
+  }, [railOwner, externalJump])
+  const finishJump = useCallback(target => {
+    if (target.railOwner !== undefined) setRailJump(current => current === target ? null : current)
+    else actions.finishMessageJump(target)
+  }, [actions])
+  const jumpToTurn = useCallback(mark => {
+    if (!viewingSubagent) setRailJump(turnMarkTarget(mark, sessionId, railOwner))
+  }, [sessionId, railOwner, viewingSubagent])
   const sessionRunning = hooks.useSessionStatus(map => map.get(activeSessionId)?.running === true)
   const feedDisconnected = hooks.useConnection ? hooks.useConnection(state => state.status !== 'connected') : false
 
@@ -1235,6 +1179,12 @@ export const Transcript = memo(function Transcript({
 
   const roomMatches = Boolean(room?.id) && roomChat.view.sessionId === room.id
   const dmMatches = dmChat.displaySessionId === viewedSessionId
+  const turnMarks = useMemo(() => {
+    if (viewingSubagent) return EMPTY_TURN_MARKS
+    if (isRoom) return roomMatches ? conversationTurnMarks(roomChat.view.items, sessionId, { group: true }) : EMPTY_TURN_MARKS
+    if (!dmMatches) return EMPTY_TURN_MARKS
+    return conversationTurnMarks(committedConversationRows(dmChat.log.events, { roster, sessionId: viewedSessionId, classic: isClassic }), viewedSessionId)
+  }, [isRoom, roomMatches, roomChat.view.items, dmMatches, dmChat.log.events, roster, sessionId, viewedSessionId, isClassic, viewingSubagent])
   const busy = isRoom ? roomChat.view.loading : (dmChat.loading || dmChat.paging)
   const canAutoLoadEarlier = isRoom
     ? Boolean(roomMatches && roomChat.view.cursor && !roomChat.view.loading && !roomChat.view.failed)
@@ -1334,8 +1284,15 @@ export const Transcript = memo(function Transcript({
             stopJumpCentering.current = undefined
             setJumpPinned(false)
           })
+          // A newer jump replaces the old highlight, even when two parts have the
+          // same turn or the viewport does not scroll because the row is already centered.
+          for (const previous of node.querySelectorAll('[data-bt-message-id].bt-message-jump')) {
+            if (previous !== row) previous.classList.remove('bt-message-jump')
+          }
           highlightMessage(row, stopJumpCentering.current)
-          actions.finishMessageJump(messageJump)
+          const ViewEvent = node.ownerDocument?.defaultView?.Event
+          if (ViewEvent !== undefined) node.dispatchEvent?.(new ViewEvent(TURN_RAIL_HIGHLIGHT_EVENT))
+          finishJump(messageJump)
         })
       })
       return () => cancelAnimationFrame(frame)
@@ -1350,10 +1307,10 @@ export const Transcript = memo(function Transcript({
           ? t('Message is further back; scroll up to load more')
           : t('Message not found in history')
       actions.notice?.(notice)
-      actions.finishMessageJump(messageJump)
+      finishJump(messageJump)
     }
     return undefined
-  }, [messageJump, isRoom, busy, dmChat.log, dmChat.failed, dmChat.pageFailed, dmChat.terminalError, roomChat.view, viewedSessionId, viewingSubagent, onSelectSubagentDepth, actions, scrollerRef])
+  }, [messageJump, isRoom, busy, dmChat.log, dmChat.failed, dmChat.pageFailed, dmChat.terminalError, roomChat.view, viewedSessionId, viewingSubagent, onSelectSubagentDepth, actions, finishJump, scrollerRef])
 
   const [roomTailWindow, setRoomTailWindow] = useState({ roomId: null, count: ROOM_TAIL_MOUNT_SIZE })
   const roomTotal = isRoom ? roomChat.view.items.length : 0
@@ -1662,7 +1619,7 @@ export const Transcript = memo(function Transcript({
         },
           !isRoom && dmChat.historyReloaded ? h('div', { key: 'history-reloaded', className: 'bt-time-sep', role: 'separator' }, t('Conversation history was reloaded')) : null,
           isRoom
-            ? h(MemoChatRows, { items: visibleRoomItems, sessionId, roster, actions, useUi: hooks.useUi, clock: true, turnAnchors: true, renderUserAttachments: renderRoomUserAttachments, renderUserText: renderRoomUserText })
+            ? h(MemoChatRows, { items: visibleRoomItems, sessionId, roster, actions, useUi: hooks.useUi, clock: true, renderUserAttachments: renderRoomUserAttachments, renderUserText: renderRoomUserText })
             : h(SessionTranscript, {
               log: dmChat.log,
               sessionId: dmChat.displaySessionId ?? viewedSessionId,
@@ -1701,13 +1658,7 @@ export const Transcript = memo(function Transcript({
           tail,
           // The Bot views' activity row (from the header pill) draws itself in here.
           !viewingSubagent ? h('div', { 'data-bt-running': '' }) : null))),
-    !viewingSubagent ? h(TurnRail, {
-      scroller: scrollerRef,
-      revision: isRoom
-        ? `${roomChat.view.items.length}:${roomChat.view.items[0]?.time ?? 0}:${roomChat.view.items.at(-1)?.time ?? 0}:${roomChat.view.items.at(-1)?.text?.length ?? 0}`
-        : `${dmChat.log.events?.length ?? 0}:${dmChat.log.events?.at(-1)?.seq ?? 0}:${dmChat.log.writing ? 1 : 0}:${dmChat.reloadEpoch ?? 0}`,
-      resetKey: viewedSessionId,
-    }) : null,
+    h(TurnRail, { key: railOwner, scroller: scrollerRef, marks: turnMarks, jump: jumpToTurn }),
     !following ? h('button', {
       type: 'button',
       className: 'bt-to-bottom',

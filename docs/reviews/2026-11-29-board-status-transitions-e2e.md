@@ -9,7 +9,7 @@
 
 | 转换 | 触发 | 验证方式 | 结果 |
 |---|---|---|---|
-| draft → proposed | Submit / 草稿提交 | board E2E：草稿卡创建→提交 | PASS |
+| draft → proposed | Submit（提交） | 看板端到端：创建未提交卡片并提交 | PASS |
 | proposed → cancelled | Cancel | board E2E：提交后取消 | PASS |
 | cancelled → proposed | Restore | board E2E：取消后恢复 | PASS |
 | proposed → waiting | 发布启动/加入 release 调度 | lifecycle E2E、release E2E | PASS |

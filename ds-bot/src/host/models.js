@@ -22,7 +22,7 @@ const ADAPTERS_SYNC_MS = 100
 // The DeepSeek account's sign-in grant (dsh-deepseek-account-platform).
 const ACCOUNT_RECORD = 'deepseek-account-platform/default'
 const MALFORMED_TOOL_CODES = new Set(['MALFORMED_RESPONSE', 'INVALID_TOOL_ARGUMENTS'])
-const TRANSIENT_LLM_CODES = new Set(['TRANSPORT', 'TIMEOUT', ...MALFORMED_TOOL_CODES])
+const TRANSIENT_LLM_CODES = new Set(['TRANSPORT', 'TIMEOUT', 'STREAM_CLOSED', ...MALFORMED_TOOL_CODES])
 const MALFORMED_RETRIES = 2
 const SCHEDULED_REQUEST_RETRIES = 2
 const GROUP_OVERLOAD_RETRIES = 3

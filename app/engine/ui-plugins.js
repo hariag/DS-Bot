@@ -1003,6 +1003,11 @@ export function createUiPluginsResource({ getSnapshot, authorizeRequest, grantCo
     const rawPathname = url.pathname
     const isConsentRoute = rawPathname === UI_PLUGINS_CONSENT_PATH
 
+    // Launch tokens belong to the browser entry, including when a Peer was already resolved.
+    if (url.searchParams.has('token')) {
+      return new Response('unauthorized', { status: 401, headers: SECURITY_HEADERS })
+    }
+
     if (isConsentRoute) {
       if (request.method !== 'POST') {
         return new Response(null, { status: 405, headers: { ...SECURITY_HEADERS, allow: 'POST' } })
@@ -1016,10 +1021,6 @@ export function createUiPluginsResource({ getSnapshot, authorizeRequest, grantCo
         return new Response('forbidden', { status: 403, headers: SECURITY_HEADERS })
       }
     } else {
-      // Never accept launch-token redirects on API endpoints; require an admitted owner request.
-      if (url.searchParams.has('token')) {
-        return new Response('unauthorized', { status: 401, headers: SECURITY_HEADERS })
-      }
       const refusal = authorizeRequest(request, peer)
       if (refusal !== undefined) return refusal
     }

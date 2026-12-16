@@ -49,6 +49,15 @@ describe('the app profile', () => {
     assert.deepEqual(leaked, [], 'no DSH Web front-end rows are mounted in the desktop app profile')
   })
 
+  test('keeps the Harness built-in Computer use provider out of the default Desktop profile', () => {
+    const active = rows(entries).filter(entry => entry.disabled !== true)
+    const native = /^@deepseek-ai\/dsh-(?:cua(?:-(?:windows|macos|mcp))?|experimental-computer-use-cua-driver-native)$/u
+    assert.deepEqual(active
+      .filter(entry => entry.id === 'ui-cua' || native.test(entry.name ?? ''))
+      .map(entry => `${entry.id}:${entry.name}`), [],
+    'Desktop owns Computer use opt-in, provider mounting, and per-Bot consent')
+  })
+
   test('caps tool-jobs wait slices below the 5-minute KV prompt-cache TTL across agent presets', () => {
     for (const presetId of ['preset-standard', 'preset-ptc', 'preset-cordis']) {
       const preset = entries.find((entry) => entry.id === presetId)

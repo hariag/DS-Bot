@@ -8,6 +8,7 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
+import { buildDesktopTest } from './helpers/desktop-test-build.mjs'
 
 const repoDir = fileURLToPath(new URL('../..', import.meta.url))
 const appDir = fileURLToPath(new URL('..', import.meta.url))
@@ -1075,7 +1076,7 @@ test('PR #3128 R3 P2-2: classic-lazy ClassicPromptTrace keeps mounted after firs
   }
 
   const ReactDom = await import('react-dom')
-  const { outputFiles } = await build({
+  const { outputFiles } = await buildDesktopTest({
     stdin: {
       contents: `
         export { ClassicPromptTrace } from './ui/src/lazy-client/classic-lazy.js'

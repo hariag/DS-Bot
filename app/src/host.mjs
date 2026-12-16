@@ -1,3 +1,4 @@
+import { authenticatedBrowserEntryUrl } from './browser-entry-url.mjs'
 // The Host: the shell runs this file in plain Node on Linux and Electron's Node mode elsewhere.
 // It boots the app's own `ds-bot` profile
 // on a loopback port and reports the launch URL over IPC. With DS_BOT_CHECK, the path of a JSON list
@@ -92,14 +93,7 @@ async function bootHost(sendMessage = send) {
     // process attaches the engine log tail — the real cause — to this message.
     const missing = ['sessionController', 'workspaceRegistry'].filter(name => ctx.get(name) === undefined)
     if (missing.length > 0) throw new Error(`The profile in ${profile.dir} did not start ${missing.join(', ')}; the engine log has the cause`)
-    const baseUrl = `http://127.0.0.1:${String(webServer.port)}`
-    let url = typeof connection.authenticatedUrl === 'function' ? connection.authenticatedUrl(baseUrl) : undefined
-    if (url === undefined) {
-      const entries = []
-      ctx.emit(webServer, 'webserver/entry-url', baseUrl, entries)
-      url = entries.find(entry => entry.open)?.url
-    }
-    if (url === undefined) throw new Error(`The profile in ${profile.dir} did not provide an authenticated browser entry URL`)
+    const url = authenticatedBrowserEntryUrl(ctx, webServer, connection)
     // The window is the owner's page; DSH builds the injections for the Peer they serve.
     await sendMessage({ type: 'ready', url, injections: webServer.collectIndexInjections(connection.browserPeer) })
   }

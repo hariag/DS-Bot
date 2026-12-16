@@ -1,5 +1,7 @@
 // Simplified Chinese copy for the task board, task recovery and release views.
 const RECOVERY_AND_CORE = {
+  "Some work item changes may already be saved. Review the updated board, then reopen the item before saving again.": "部分工作项改动可能已保存。请核对更新后的看板，再重新打开工作项继续编辑。",
+  "Plane did not confirm the saved work item. Refresh the board before retrying.": "Plane 未确认工作项是否保存。请先刷新看板，再重试。",
   'The task still has an open delivery. Refresh the board and check the original delivery before cancelling.': '此任务仍有未结清的派发。请刷新看板并核对原派发，再取消任务。',
   'Remote code changes': '远程代码变更',
   'Last checked (UTC)': '最近核查时间（UTC）',
@@ -154,8 +156,8 @@ const RECOVERY_AND_CORE = {
   'Description (optional)': '描述（选填）',
   'Add a description to give the Bot more context': '添加描述，为 Bot 提供更多背景信息',
   'Dependencies': '依赖项',
-  'Save as draft': '保存为草稿',
-  'Task changed. Your draft was kept; reload the current values before saving.': '任务已变更，草稿已保留；保存前请重新加载当前值。',
+  'Save as draft': '暂存',
+  'Task changed. Your draft was kept; reload the current values before saving.': '任务已变更，已保留暂存内容。保存前请重新加载当前值。',
   'Due date': '截止日期',
   'Choose a valid date.': '请选择有效日期。',
   'The due date could not be saved.': '无法保存截止日期。',
@@ -200,7 +202,7 @@ const BOARD_WORKFLOW_ZH = {
   'Add a comment': '添加评论',
   'Post comment': '发布评论',
   'Preparing': '待准备',
-  'Draft cards are not scheduled.': '草稿任务卡不会自动派发。',
+  'Draft cards are not scheduled.': '未提交的任务卡不会自动派发。',
   'This task item needs an owner and an independent reviewer before it can be submitted.': '提交任务项前，必须指定负责人和独立审查人。',
   'Cancelled cards are not scheduled and can be restored.': '已取消的任务卡不会派发，可以恢复。',
   'Release not running': '发布版本未启动，任务暂不派发',
@@ -501,7 +503,7 @@ const BOARD_LAYOUT_ZH = {
   'Archived cards are hidden from the workflow and release views. Restore a card to return it to the board.': '已归档任务卡不会显示在工作流和版本视图中。恢复任务卡即可将其放回看板。',
   'Archived cards': '已归档任务卡',
   'No archived cards': '没有已归档任务卡',
-  'Drag cards between release lanes. Arrow controls reorder draft and queued releases.': '在版本列间拖动任务卡。使用箭头调整草稿和排队版本的顺序。',
+  'Drag cards between release lanes. Arrow controls reorder draft and queued releases.': '在版本列间拖动任务卡。使用箭头调整未提交和排队中的版本顺序。',
   'Task board': '任务看板',
   'My task board': '我的任务看板',
   '{count} / {limit}': '{count} / {limit}',
@@ -593,7 +595,7 @@ const BOARD_LAYOUT_ZH = {
 }
 
 const BOARD_DYNAMIC_LABELS_ZH = {
-  'Draft': '草稿',
+  'Draft': '未提交',
   'Pending': '待处理',
   'Passed': '已通过',
   'Set priority': '设置优先级',

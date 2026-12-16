@@ -30,7 +30,13 @@ export const startApp = async ({ packaged = true, saved = {}, acknowledged = tru
   const workspace = join(home, 'workspace')
   mkdirSync(workspace, { recursive: true })
   mkdirSync(paths.userData, { recursive: true })
-  if (!firstRun) writeFileSync(join(paths.userData, 'locations.json'), JSON.stringify({ dataDir: home, workspace, ...saved }))
+  if (firstRun) {
+    // Exercise default-location selection without reading or creating a real user profile.
+    process.env.HOME = home
+    process.env.USERPROFILE = home
+  } else {
+    writeFileSync(join(paths.userData, 'locations.json'), JSON.stringify({ dataDir: home, workspace, ...saved }))
+  }
   if (acknowledged) writeFileSync(join(paths.userData, 'tray-close-acknowledged'), '')
   hold()
   // Existing native-updater tests use the explicit loopback test feed; fork tests

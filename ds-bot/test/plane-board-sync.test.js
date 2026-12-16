@@ -15,7 +15,7 @@ const projectId = 'login-project'
 const apiRoot = `/api/v1/workspaces/testing/projects/${projectId}`
 const boardKey = 'mock-plane-api-key'
 
-async function startPlane(t, { legacy = false, cyclesEnabled = false, timezone = 'UTC' } = {}) {
+async function startPlane(t, { legacy = false, cyclesEnabled = false, timezone = 'UTC', sparseTaskPatch = false } = {}) {
   const states = ['unstarted', 'started', 'completed', 'cancelled'].map(id => ({ id, name: id, group: id }))
   const items = new Map(), modules = new Map(), members = new Map(), relations = new Map(), requests = []
   const cycles = new Map(), cycleMembers = new Map(), comments = new Map()
@@ -23,6 +23,10 @@ async function startPlane(t, { legacy = false, cyclesEnabled = false, timezone =
   let next = 0
   let limitedCollection
   let loseCycleCreateResponse = false
+  let failAfterNextTaskPatch = false
+  let failNextTaskDetail = false
+  let beforeTaskPatch
+  let rejectTaskPatch = false
   const version = () => `version-${++next}`
   const server = createServer(async (request, response) => {
     const send = (data, status = 200, headers = {}) => {
@@ -54,8 +58,27 @@ async function startPlane(t, { legacy = false, cyclesEnabled = false, timezone =
         }
         const item = items.get(id)
         if (!item) return send({}, 404)
-        if (child === undefined && method === 'GET') return send(item)
-        if (child === undefined && method === 'PATCH') return send(Object.assign(item, body, { updated_at: version() }))
+        if (child === undefined && method === 'GET') {
+          if (failNextTaskDetail) {
+            failNextTaskDetail = false
+            return send({ message: 'test detail unavailable' }, 503)
+          }
+          return send(item)
+        }
+        if (child === undefined && method === 'PATCH') {
+          await beforeTaskPatch?.(body)
+          if (rejectTaskPatch) {
+            rejectTaskPatch = false
+            return send({ message: 'test rejected fields' }, 422)
+          }
+          Object.assign(item, body, { updated_at: version() })
+          if (failAfterNextTaskPatch) {
+            failAfterNextTaskPatch = false
+            failNextTaskDetail = true
+          }
+          // Plane can acknowledge with fewer fields than the canonical detail route.
+          return send(sparseTaskPatch ? { id: item.id, name: item.name, state: item.state, priority: item.priority } : item)
+        }
         if (child === 'comments' && method === 'GET') {
           assert.equal(url.searchParams.get('order_by'), '-created_at')
           await onCommentRead?.()
@@ -165,7 +188,10 @@ async function startPlane(t, { legacy = false, cyclesEnabled = false, timezone =
   return {
     baseUrl, workspace: 'testing', projectId, token: boardKey, direct, members, requests, comments,
     onCommentRead: handler => { onCommentRead = handler },
+    onTaskPatch: handler => { beforeTaskPatch = handler },
+    rejectNextTaskPatch: () => { rejectTaskPatch = true },
     loseNextCycleCreateResponse: () => { loseCycleCreateResponse = true },
+    failReadbackAfterNextTaskPatch: () => { failAfterNextTaskPatch = true },
     limitReads: collection => { limitedCollection = collection }, states: Object.fromEntries(states.map(state => [state.group, state.id])),
   }
 }
@@ -219,6 +245,102 @@ function startBoard(home, target) {
     command: (type, values) => call('plane-board-command', { type, expectedProjectId: target.projectId, operationId: `operation-${++sequence}`, ...values }),
   }
 }
+
+test('task mutation returns the canonical detail revision even when Plane acknowledges with a sparse PATCH result', async t => {
+  const target = await startPlane(t, { sparseTaskPatch: true })
+  const app = startBoard(prepareHome(t, target), target)
+  t.after(app.stop)
+  await app.call('plane-session-context', { sessionId: scope.id, projectId })
+  const task = await app.command('task-create', { title: 'Initial', description: 'Retain this text' })
+  const edit = await app.command('task-update', { taskId: task.id, expectedRevision: task.revision, title: 'Updated' })
+  const detail = await app.call('plane-board-detail', { expectedProjectId: projectId, type: 'tasks', id: task.id })
+  assert.equal(edit.revision, detail.revision)
+  assert.equal(edit.description, 'Retain this text')
+  const next = await app.command('task-update', { taskId: task.id, expectedRevision: edit.revision, priority: 'low' })
+  assert.equal(next.priority, 'low')
+  assert.equal(target.requests.filter(({ method, id }) => method === 'PATCH' && id === task.id).length, 2)
+})
+
+test('a failed canonical readback does not replay a successful Plane task update', async t => {
+  const target = await startPlane(t)
+  const app = startBoard(prepareHome(t, target), target)
+  t.after(app.stop)
+  await app.call('plane-session-context', { sessionId: scope.id, projectId })
+  const task = await app.command('task-create', { title: 'Initial' })
+  const edit = {
+    type: 'task-update', taskId: task.id, expectedProjectId: projectId, expectedRevision: task.revision,
+    operationId: 'uncertain-readback', title: 'Persisted exactly once',
+  }
+  target.failReadbackAfterNextTaskPatch()
+  const save = await app.raw('plane-board-command', edit)
+  assert.equal(save.error.details.planeCode, 'readback-failed')
+  assert.match(save.error.message, /Refresh the board/)
+  assert.equal((await app.raw('plane-board-command', edit)).error.code, 'bot/refused')
+  const detail = await app.call('plane-board-detail', { expectedProjectId: projectId, type: 'tasks', id: task.id })
+  assert.equal(detail.title, edit.title)
+  assert.equal(target.requests.filter(({ method, id }) => method === 'PATCH' && id === task.id).length, 1)
+})
+
+test('an unconditional Plane backend cannot guarantee atomic revision checks across independent board hosts', { timeout: 10000 }, async t => {
+  const target = await startPlane(t)
+  const a = startBoard(prepareHome(t, target), target)
+  const b = startBoard(prepareHome(t, target), target)
+  t.after(a.stop)
+  t.after(b.stop)
+  await a.call('plane-session-context', { sessionId: scope.id, projectId })
+  await b.call('plane-session-context', { sessionId: scope.id, projectId })
+  const task = await a.command('task-create', { title: 'Shared revision R0' })
+  const other = await b.call('plane-board-detail', { expectedProjectId: projectId, type: 'tasks', id: task.id })
+  assert.equal(other.revision, task.revision)
+  let entered
+  let release
+  const atProvider = new Promise(resolve => { entered = resolve })
+  const permit = new Promise(resolve => { release = resolve })
+  target.onTaskPatch(async body => {
+    if (body.name !== 'Late A') return
+    entered()
+    await permit
+  })
+  const late = a.command('task-update', { taskId: task.id, expectedRevision: task.revision, title: 'Late A' })
+  const timed = AbortSignal.timeout(4000)
+  try {
+    await Promise.race([atProvider, new Promise((_, reject) => {
+      timed.addEventListener('abort', () => reject(timed.reason), { once: true })
+    })])
+    const wonFirst = await b.command('task-update', { taskId: task.id, expectedRevision: other.revision, title: 'First B' })
+    assert.equal(wonFirst.title, 'First B')
+    assert.equal((await target.direct('GET', `/work-items/${task.id}/`)).name, 'First B')
+  } finally {
+    release()
+    await late
+  }
+  assert.equal((await target.direct('GET', `/work-items/${task.id}/`)).name, 'Late A')
+  assert.equal(target.requests.filter(({ method, id }) => method === 'PATCH' && id === task.id).length, 2,
+    'the fixture deliberately has no server precondition: this documents the boundary, not a concurrency pass')
+})
+
+test('a later rejected PATCH reports partial dependency persistence and never replays the compound operation', async t => {
+  const target = await startPlane(t)
+  const app = startBoard(prepareHome(t, target), target)
+  t.after(app.stop)
+  await app.call('plane-session-context', { sessionId: scope.id, projectId })
+  const task = await app.command('task-create', { title: 'Unchanged title' })
+  const dependency = await app.command('task-create', { title: 'New blocking item' })
+  target.rejectNextTaskPatch()
+  const payload = { type: 'task-update', taskId: task.id, expectedProjectId: projectId, expectedRevision: task.revision,
+    operationId: 'partially-saved', title: 'Unsaved title', dependencies: [dependency.id] }
+  const result = await app.raw('plane-board-command', payload)
+  assert.equal(result.error.details.planeCode, 'partial-write')
+  assert.match(result.error.message, /Review the updated board/)
+  const detail = await app.call('plane-board-detail', { expectedProjectId: projectId, type: 'tasks', id: task.id })
+  assert.equal(detail.title, 'Unchanged title')
+  assert.deepEqual(detail.dependencies, [dependency.id])
+  assert.notEqual(detail.revision, task.revision)
+  assert.equal((await app.raw('plane-board-command', payload)).error.code, 'bot/refused')
+  const writes = target.requests.filter(req => req.id === task.id && req.method !== 'GET')
+  assert.equal(writes.filter(req => req.method === 'PATCH').length, 1)
+  assert.equal(writes.filter(req => req.method === 'POST' && req.child === 'dependencies').length, 1)
+})
 
 test('Plane board summary loads 79 items without fetching relations or release members', async t => {
   const target = await startPlane(t)

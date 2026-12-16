@@ -35,8 +35,10 @@ concurrency:
   group: alpha-release
   cancel-in-progress: false
 
+# Upstream release jobs are a different trust domain than fork builds.
 jobs:
   plan:
+    if: github.repository == 'Fei-Craft/DS-Bot'
     name: Plan Alpha release from dev
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -234,7 +236,7 @@ jobs:
   pack-plugin:
     name: Check & pack ds-bot plugin (Alpha)
     needs: plan
-    if: needs.plan.outputs.should_run == 'true'
+    if: github.repository == 'Fei-Craft/DS-Bot' && (needs.plan.outputs.should_run == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     defaults:
@@ -283,7 +285,7 @@ jobs:
   app-windows:
     name: Desktop app installer (Windows · Alpha)
     needs: plan
-    if: needs.plan.outputs.should_run == 'true'
+    if: github.repository == 'Fei-Craft/DS-Bot' && (needs.plan.outputs.should_run == 'true')
     runs-on: windows-latest
     timeout-minutes: 35
     defaults:
@@ -354,7 +356,7 @@ jobs:
   app-macos-arm64:
     name: Desktop app zip (macOS arm64 · Alpha)
     needs: plan
-    if: needs.plan.outputs.should_run == 'true'
+    if: github.repository == 'Fei-Craft/DS-Bot' && (needs.plan.outputs.should_run == 'true')
     runs-on: macos-latest
     timeout-minutes: 45
     defaults:
@@ -424,7 +426,7 @@ jobs:
   app-macos-x64:
     name: Desktop app zip (macOS x64 · Alpha)
     needs: plan
-    if: needs.plan.outputs.should_run == 'true'
+    if: github.repository == 'Fei-Craft/DS-Bot' && (needs.plan.outputs.should_run == 'true')
     runs-on: macos-26-intel
     timeout-minutes: 45
     defaults:
@@ -494,7 +496,7 @@ jobs:
   app-linux:
     name: Desktop app packages (Linux x64 · Alpha)
     needs: plan
-    if: needs.plan.outputs.should_run == 'true'
+    if: github.repository == 'Fei-Craft/DS-Bot' && (needs.plan.outputs.should_run == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 35
     defaults:
@@ -567,7 +569,7 @@ jobs:
   app-android:
     name: Phone app (Android · Alpha)
     needs: plan
-    if: needs.plan.outputs.should_run == 'true' && needs.plan.outputs.build_android == 'true'
+    if: github.repository == 'Fei-Craft/DS-Bot' && (needs.plan.outputs.should_run == 'true' && needs.plan.outputs.build_android == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 60
     defaults:
@@ -672,7 +674,7 @@ jobs:
     name: Tag & publish Alpha pre-release
     needs: [plan, pack-plugin, app-windows, app-macos-arm64, app-linux, app-android]
     if: >-
-      ${{ !cancelled() &&
+      ${{ github.repository == 'Fei-Craft/DS-Bot' && !cancelled() &&
           needs.plan.outputs.should_run == 'true' &&
           needs.pack-plugin.result == 'success' &&
           needs.app-windows.result == 'success' &&
@@ -791,7 +793,7 @@ jobs:
   publish-npm:
     name: Publish ds-bot@alpha to npm
     needs: [plan, publish]
-    if: ${{ !cancelled() && needs.publish.result == 'success' }}
+    if: ${{ github.repository == 'Fei-Craft/DS-Bot' && (!cancelled() && needs.publish.result == 'success') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -832,7 +834,7 @@ jobs:
   publish-macos-x64:
     name: Attach macOS x64 zip to Alpha pre-release
     needs: [plan, publish, app-macos-x64]
-    if: ${{ !cancelled() && needs.publish.result == 'success' && needs.app-macos-x64.result == 'success' }}
+    if: ${{ github.repository == 'Fei-Craft/DS-Bot' && (!cancelled() && needs.publish.result == 'success' && needs.app-macos-x64.result == 'success') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:

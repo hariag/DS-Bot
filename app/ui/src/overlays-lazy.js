@@ -108,7 +108,7 @@ const LazyOpeningCover = lazyOverlay(
   /\/opening(?:-[^/?#]+)?\.js(?:$|[?#])/i,
 )
 const LazyPlaneBoard = lazyOverlay(
-  () => import('../../../ds-bot/src/client/plane-board-entry.js'),
+  () => import('ds-bot/desktop/plane-board'),
   'PlaneBoardEntry',
   /\/plane-board-entry(?:-[^/?#]+)?\.js(?:$|[?#])/i,
 )

@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
-import { build } from 'esbuild'
+import { buildDesktopTest as build } from './helpers/desktop-test-build.mjs'
 
 // The app's composer shares the Enter preference with the plugin's: the voice
 // buttons read it from the roster, and a plain Enter submits only while it says
@@ -234,11 +234,11 @@ const plain = value => JSON.parse(JSON.stringify(value))
 
 // Mounts a Bot's chat with `prefs` in the roster, types a draft, and returns the
 // send log plus the rendered tree accessor.
-const view = (prefs, ready = true, question, { ui = {}, uiActions = {}, waitForSend, stageFile = async () => ({ id: 'staged-follow-up' }), readOnly = false } = {}) => {
+const view = (prefs, ready = true, question, { ui = {}, uiActions = {}, waitForSend, stageFile = async () => ({ id: 'staged-follow-up' }), readOnly = false, testSessionId = 'b1' } = {}) => {
   const listeners = new Set()
   const sent = []
   const answered = []
-  const roster = { ready, readOnly: readOnly ? { pid: 1 } : null, prefs, byId: { b1: { id: 'b1', name: 'Bot' } }, roomsById: {}, exchangeTurns: {}, questions: question ? { b1: question } : {} }
+  const roster = { ready, readOnly: readOnly ? { pid: 1 } : null, prefs, byId: { [testSessionId]: { id: testSessionId, name: 'Bot' } }, roomsById: {}, exchangeTurns: {}, questions: question ? { [testSessionId]: question } : {} }
   const team = {
     actions: {
       ...uiActions,
@@ -260,14 +260,14 @@ const view = (prefs, ready = true, question, { ui = {}, uiActions = {}, waitForS
     },
     chat: { on: fn => { listeners.add(fn); return () => listeners.delete(fn) } },
   }
-  const instance = mount({ sessionId: 'b1', team })
+  const instance = mount({ sessionId: testSessionId, team })
   textarea(instance.render()).props.onChange({ target: { value: 'hi' } })
   return {
     sent,
     answered,
-    setBot: patch => { roster.byId.b1 = { ...roster.byId.b1, ...patch } },
+    setBot: patch => { roster.byId[testSessionId] = { ...roster.byId[testSessionId], ...patch } },
     emit: (event, data) => { for (const listener of listeners) listener(event, data) },
-    pushFrame: (frame, id = 'b1') => sse.get(id)?.push('frame', frame),
+    pushFrame: (frame, id = testSessionId) => sse.get(id)?.push('frame', frame),
     tree: () => instance.render(),
     unmount: () => instance.unmount(),
   }
@@ -2325,7 +2325,7 @@ test('W4 part 3: group chat part rollover merges new part onto displayed history
     if (body.cursor) {
       return {
         roomId: 'r1',
-        items: [{ id: '1', sessionId: 'r1', kind: 'user', text: 'part 0 earlier', time: 500 }],
+        items: [{ id: '1', seq: 1, turn: 1, sessionId: 'r1', kind: 'user', text: 'part 0 earlier', time: 500 }],
         cursor: null,
       }
     }
@@ -2334,7 +2334,7 @@ test('W4 part 3: group chat part rollover merges new part onto displayed history
       return {
         roomId: 'r1',
         tip: { boot: 'b1', sessionId: 'r1', part: 0, seq: 10, roomSeq: 1, openCounts: {} },
-        items: [{ id: '10', sessionId: 'r1', kind: 'user', text: 'part 0 message', time: 1000 }],
+        items: [{ id: '10', seq: 10, turn: 2, sessionId: 'r1', kind: 'user', text: 'part 0 message', time: 1000 }],
         cursor: { part: 0, beforeSeq: 10 },
       }
     }
@@ -2343,7 +2343,7 @@ test('W4 part 3: group chat part rollover merges new part onto displayed history
       return {
         roomId: 'r1',
         tip: { boot: 'b1', sessionId: 'r1-part-2', part: 1, seq: 1, roomSeq: 2, openCounts: {} },
-        items: [{ id: '1', sessionId: 'r1-part-2', kind: 'user', text: 'part 1 message', time: 2000 }],
+        items: [{ id: '1', seq: 1, turn: 1, sessionId: 'r1-part-2', kind: 'user', text: 'part 1 message', time: 2000 }],
         cursor: { part: 0 },
       }
     }
@@ -2353,7 +2353,7 @@ test('W4 part 3: group chat part rollover merges new part onto displayed history
       roomId: 'r1',
       incremental: true,
       tip: { boot: 'b1', sessionId: 'r1-part-2', part: 1, seq: 10, roomSeq: 3, openCounts: {} },
-      items: [{ id: '10', sessionId: 'r1-part-2', kind: 'user', text: 'part 1 message ten', time: 2100 }],
+      items: [{ id: '10', seq: 10, turn: 2, sessionId: 'r1-part-2', kind: 'user', text: 'part 1 message ten', time: 2100 }],
     }
   }
   const roomRoster = {
@@ -2404,7 +2404,8 @@ test('W4 part 3: group chat part rollover merges new part onto displayed history
     await tick()
     const treeAfter = inst.render()
     const rowsAfter = all(treeAfter, n => n.type === 'chat-rows')[0]
-    assert.equal(rowsAfter.props.turnAnchors, true, 'group chat transcript passes turnAnchors to MemoChatRows')
+    const markLabels = all(treeAfter, n => n.props?.className === 'dsb-turn-mark').map(n => n.props['data-turn'])
+    assert.deepEqual(markLabels, [1, 2, 1, 2], 'both committed room parts contribute separate navigation marks')
     assert.deepEqual(
       plain(rowsAfter.props.items.map(i => i.text)),
       ['part 0 earlier', 'part 0 message', 'part 1 message', 'part 1 message ten'],
@@ -2417,91 +2418,105 @@ test('W4 part 3: group chat part rollover merges new part onto displayed history
   }
 })
 
-test('Transcript TurnRail indexes non-empty DM and group anchors, ignores empty wrappers, and scrolls visible child on click', async () => {
-  const { tree, emit, pushFrame, unmount } = view({ enterToSend: true })
+test('Transcript TurnRail uses committed DM messages and jumps to their exact rendered anchor', async () => {
+  const testSessionId = 'rail-fixture-dm'
+  const { tree, emit, pushFrame, unmount } = view({ enterToSend: true }, true, undefined, { testSessionId })
+  const scrolled = []
+  const anchor = (session, message, role, preview, top) => {
+    const classes = new Set()
+    const attributes = {
+      'data-bt-message-session': session,
+      'data-bt-message-id': message,
+      'data-bt-message-role': role,
+    }
+    return {
+      classes,
+      classList: { add: value => classes.add(value), remove: value => classes.delete(value) },
+      getAttribute: name => attributes[name] ?? null,
+      getBoundingClientRect: () => ({ top, bottom: top + 20, height: 20 }),
+      closest: () => null,
+      querySelector: selector => selector === '[data-text-interaction-source]' ? { textContent: preview } : null,
+      scrollIntoView: opts => scrolled.push({ session, message, role, opts }),
+    }
+  }
+  const wrong = anchor('another-chat', 'event:2', 'prompt', 'Not the active chat', 60)
+  const first = anchor(testSessionId, 'event:2', 'prompt', 'First rendered prompt', 120)
+  const second = anchor(testSessionId, 'event:5', 'prompt', 'Second prompt', 320)
+  const anchors = [wrong, first, second]
+  const railListeners = new Map()
+  const scroller = {
+    ownerDocument: { defaultView: { Event } },
+    style: {},
+    scrollHeight: 1200,
+    clientHeight: 600,
+    scrollTop: 400,
+    getBoundingClientRect: () => ({ top: 0 }),
+    querySelector: selector => selector === '[data-bt-message-id].bt-message-jump'
+      ? anchors.find(row => row.classes.has('bt-message-jump'))
+      : null,
+    querySelectorAll: selector => selector === '[data-bt-message-id]' ? anchors
+      : selector === '[data-bt-message-id].bt-message-jump'
+        ? anchors.filter(row => row.classes.has('bt-message-jump')) : [],
+    addEventListener(type, fn) { railListeners.set(type, fn) },
+    removeEventListener(type, fn) { if (railListeners.get(type) === fn) railListeners.delete(type) },
+    dispatchEvent(event) { railListeners.get(event.type)?.(event) },
+  }
+
   try {
-    // 1. Render TurnRail in DM mode with a real flow/anchor DOM stand-in.
-    const scrolled = []
-    const makeAnchor = (turn, text, top, hasChild = true) => {
-      const child = hasChild ? {
-        getBoundingClientRect: () => ({ top }),
-        scrollIntoView: (opts) => scrolled.push({ turn, opts }),
-      } : null
-      return {
-        getAttribute: attr => (attr === 'data-bt-chat-turn' ? String(turn) : null),
-        firstElementChild: child,
-        textContent: text,
-      }
-    }
-    const anchors = [
-      makeAnchor(1, '', 50, false), // empty wrapper (e.g. hidden tool call) must be ignored
-      makeAnchor(1, 'First prompt', 120, true),
-      makeAnchor(1, 'First reply', 180, true),
-      makeAnchor(2, 'Second prompt', 320, true),
-    ]
-    const flowEl = {
-      querySelectorAll: sel => (sel === '[data-bt-chat-turn]' ? anchors : []),
-    }
-    const scrollerEl = {
-      style: {},
-      scrollHeight: 1200,
-      clientHeight: 600,
-      scrollTop: 400,
-      getBoundingClientRect: () => ({ top: 0 }),
-      querySelector: sel => (sel.includes('data-bt-flow') ? flowEl : null),
-      querySelectorAll: (sel) => {
-        if (sel === '[data-bt-chat-turn]') return anchors
-        const m = /^\[data-bt-chat-turn="(\d+)"\]$/.exec(sel)
-        if (m) return anchors.filter(a => a.getAttribute('data-bt-chat-turn') === m[1])
-        return []
-      },
-      addEventListener() {},
-      removeEventListener() {},
-    }
-
     await tick()
-    const firstTree = tree()
-    const scrollDiv = all(firstTree, n => n.props?.className === 'dsb-scroll')[0]
-    scrollDiv.props.ref.current = scrollerEl
-
-    // Emit an SSE frame so `dmChat.log.events` changes `revision` and `TurnRail`'s effect re-runs.
+    const scrollDiv = all(tree(), n => n.props?.className === 'dsb-scroll')[0]
+    scrollDiv.props.ref.current = scroller
     pushFrame({
       type: 'snapshot',
-      header: { id: 'b1', cwd: '/repo' },
-      cursor: 4,
+      header: { id: testSessionId, cwd: '/repo' },
+      cursor: 6,
       hasMore: false,
       records: [
-        { type: 'event', event: { type: 'user/message', seq: 1, time: 100, data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'First prompt' }] } } },
-        { type: 'event', event: { type: 'turn/start', seq: 2, time: 101, data: { turn: 1 } } },
-        { type: 'event', event: { type: 'user/message', seq: 3, time: 200, data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Second prompt' }] } } },
-        { type: 'event', event: { type: 'turn/start', seq: 4, time: 201, data: { turn: 2 } } },
+        { type: 'event', event: { type: 'turn/start', seq: 1, time: 100, data: { turn: 1 } } },
+        { type: 'event', event: { type: 'user/message', seq: 2, time: 101, data: { turn: 1, source: { kind: 'user' }, content: [{ type: 'text', text: 'First raw prompt' }] } } },
+        { type: 'event', event: { type: 'turn/end', seq: 3, time: 102, data: { turn: 1, reason: { kind: 'stop' } } } },
+        { type: 'event', event: { type: 'turn/start', seq: 4, time: 200, data: { turn: 2 } } },
+        { type: 'event', event: { type: 'user/message', seq: 5, time: 201, data: { turn: 2, source: { kind: 'user' }, content: [{ type: 'text', text: 'Second prompt' }] } } },
+        { type: 'event', event: { type: 'turn/end', seq: 6, time: 202, data: { turn: 2, reason: { kind: 'stop' } } } },
       ],
     })
     await tick()
     await tick()
-    emit('dm', { id: 'b1' })
+    emit('dm', { id: testSessionId })
     tree()
-    const afterTree = tree()
-    const rail = all(afterTree, n => n.props?.className === 'dsb-turn-rail')[0]
-    assert.ok(rail, 'TurnRail must mount when >= 2 non-empty turns are present')
+    const rail = all(tree(), n => n.props?.className === 'dsb-turn-rail')[0]
+    assert.ok(rail, 'two committed turns produce navigation marks')
     const marks = all(rail, n => n.props?.className === 'dsb-turn-mark')
     assert.equal(marks.map(m => m.props['data-turn']).join(','), '1,2')
     marks[0].props.onMouseEnter()
-    const previewTree = tree()
-    const previewStrong = all(previewTree, n => n.props?.className === 'dsb-turn-preview')[0]?.props?.children?.[0]
-    assert.equal(previewStrong?.props?.children?.[0], 'First prompt', 'empty turn=1 wrapper must not swallow prompt text')
+    const preview = all(tree(), n => n.props?.className === 'dsb-turn-preview')[0]
+    assert.equal(preview?.props?.children?.[0]?.props?.children?.[0], 'First rendered prompt', 'preview uses the current rendered row, not the raw event or another chat')
     marks[0].props.onClick()
-    assert.deepEqual(plain(scrolled), [{ turn: 1, opts: { block: 'center', behavior: 'smooth' } }], 'click must scroll the first visible element for turn 1')
+    tree()
+    await tick()
+    await tick()
+    assert.deepEqual(plain(scrolled), [{ session: testSessionId, message: 'event:2', role: 'prompt', opts: { block: 'center', behavior: 'instant' } }])
+    assert.ok(first.classes.has('bt-message-jump'))
+    assert.ok(!wrong.classes.has('bt-message-jump'), 'the same message id in another chat is never the target')
     const visibleMarks = () => all(tree(), n => n.props?.className === 'dsb-turn-mark')
-    assert.equal(visibleMarks()[0].props['aria-current'], 'true')
     visibleMarks()[1].props.onFocus()
-    const tooltip = all(tree(), n => n.props?.role === 'tooltip').find(n => n.props?.className === 'dsb-turn-preview')
-    assert.equal(tooltip?.props.children[0].props.children[0], 'Second prompt', 'keyboard focus previews its own turn')
+    const keyboardPreview = all(tree(), n => n.props?.className === 'dsb-turn-preview')[0]
+    assert.equal(keyboardPreview?.props?.children?.[0]?.props?.children?.[0], 'Second prompt')
     visibleMarks()[1].props.onClick()
-    assert.deepEqual(plain(scrolled.at(-1)), { turn: 2, opts: { block: 'center', behavior: 'smooth' } })
+    tree()
+    await tick()
+    await tick()
+    await tick()
+    assert.deepEqual(plain(scrolled.at(-1)), { session: testSessionId, message: 'event:5', role: 'prompt', opts: { block: 'center', behavior: 'instant' } })
     const active = visibleMarks().filter(m => m.props['aria-current'] === 'true')
-    assert.equal(active.length, 1)
-    assert.equal(active[0].props['data-turn'], 2)
+    assert.deepEqual(plain(active.map(mark => mark.props['data-turn'])), [2])
+    visibleMarks()[0].props.onClick()
+    tree()
+    await tick()
+    await tick()
+    await tick()
+    assert.equal(scrolled.at(-1)?.message, 'event:2')
+    assert.deepEqual(plain(visibleMarks().filter(m => m.props['aria-current'] === 'true').map(mark => mark.props['data-turn'])), [1])
   } finally {
     unmount()
   }

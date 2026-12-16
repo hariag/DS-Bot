@@ -33,15 +33,16 @@ const normalized = text => String(text ?? '').replace(/\s+/g, '').toLowerCase()
 const rowMatchesMessageId = (row, messageId) => row.getAttribute('data-bt-message-id') === messageId
   || (row.getAttribute('data-bt-message-ids')?.split(' ').includes(messageId) ?? false)
 
-export function findMessageRow(root, { sessionId, sessionIds, turn, snippet, synthetic, role, group, messageId }, allowFallback = true) {
+export function findMessageRow(root, { sessionId, sessionIds, turn, snippet, synthetic, role, group, messageId, anchorSessionId }, allowFallback = true) {
   const selector = messageId ? '[data-bt-message-id]'
     : synthetic ? '[data-bt-message-session]' : `[data-bt-message-turn="${turn}"]`
   const allowedSessions = Array.isArray(sessionIds) && sessionIds.length > 0
     ? new Set([sessionId, ...sessionIds])
     : null
-  const rows = [...(root?.querySelectorAll(selector) ?? [])]
+  const rows = [...(root?.querySelectorAll?.(selector) ?? [])]
     .filter((row) => {
       const rowSession = row.getAttribute('data-bt-message-session')
+      if (anchorSessionId !== undefined) return rowSession === anchorSessionId
       return allowedSessions ? allowedSessions.has(rowSession) : rowSession === sessionId
     })
   const preferred = role === undefined ? rows : rows.filter(row => row.getAttribute('data-bt-message-role') === role)

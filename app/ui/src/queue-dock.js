@@ -67,10 +67,10 @@ export function DesktopQueueDock({
     })
   }, [])
 
-  // The desktop shell has no Bot-inbox inspection row to keep an empty dock visible.
   if (queue.length === 0 && pendingQueue.length === 0) return null
 
   return h(QueueDockPresenter, {
+    key: sessionId,
     queue,
     pendingQueue,
     running,

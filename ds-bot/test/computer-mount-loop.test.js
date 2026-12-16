@@ -1,13 +1,27 @@
 // Real DSH loop + tool/prompt contract tests for Computer Use mount/save timing (#1412).
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { createUserMessage, LlmAdapter } from '@deepseek-ai/dsh-llm'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import { defineTool } from '@deepseek-ai/dsh-tools'
-import { install as installComputer } from '../src/host/computer/index.js'
+import { computerProviderPackage, install as installComputer } from '../src/host/computer/index.js'
 import { output } from '../src/host/tools.js'
+
+test('Computer Use loads the provider packaged for each Desktop platform', () => {
+  const app = JSON.parse(readFileSync(new URL('../../app/package.json', import.meta.url), 'utf8'))
+  const mac = computerProviderPackage('darwin')
+  const win = computerProviderPackage('win32')
+  assert.equal(mac, '@deepseek-ai/dsh-cua-macos')
+  assert.equal(win, '@deepseek-ai/dsh-experimental-computer-use-cua-driver-native')
+  assert.equal(app.optionalDependencies[mac], app.dependencies['@deepseek-ai/dsh'])
+  assert.equal(app.dependencies[win], app.dependencies['@deepseek-ai/dsh'])
+  assert.equal(computerProviderPackage('linux'), win)
+  assert.equal(computerProviderPackage('freebsd'), undefined)
+  assert.equal(computerProviderPackage('constructor'), undefined)
+})
 
 const tick = (ms = 10) => new Promise(resolve => setTimeout(resolve, ms))
 
@@ -306,4 +320,22 @@ test('plain DSH session keeps external computer provider tools when DS Bot switc
   assert.deepEqual(turn.tools, ['cua'])
   assert.match(turn.sessionSystem, /USE MACOS CUA/)
   assert.doesNotMatch(turn.sessionSystem, /## Using the computer/)
+})
+
+test('old profile explicitly off still masks an already loaded upstream provider for every Bot', async (t) => {
+  // External represents the upstream provider loaded by a parent application.
+  // An old profile with the team toggle off must not inherit that default,
+  // even if an older Bot has a broad per-Bot level saved.
+  const { root, rt, state, runTurn } = await bootHarness({ enabled: false, externalProvider: true })
+  t.after(async () => root.fiber.dispose())
+  const id = 'old-explicit-off'
+  state.bots[id] = { id, name: 'Old settings', computer: { level: 'full' } }
+  const agent = await root.agentLoop.create(SessionId(id), { provider: 'mock', model: 'm' })
+  await rt.save()
+  await tick(20)
+  assert.equal(state.computer.enabled, false)
+  assert.equal(rt.computerStatus().state, 'off')
+  const turn = await runTurn(agent, 'No computer in this upgraded Bot')
+  assert.deepEqual(turn.tools, [])
+  assert.doesNotMatch(turn.sessionSystem, /USE MACOS CUA|## Using the computer/)
 })

@@ -15,7 +15,7 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 import { createRuntime } from '../index.js'
 import { SOURCE_KIND } from '../src/host/constants.js'
 import { output } from '../src/host/tools.js'
-import { fakeContext } from './fake-ctx.js'
+import { fakeContext, partsPreStep } from './fake-ctx.js'
 
 const NOTE_SECTIONS = ['Goals', 'Constraints and preferences', 'Progress', 'Decisions', 'Facts to keep', 'Open threads', 'Next step', 'Where to look']
 const validNote = marker => NOTE_SECTIONS.map(name => `## ${name}\n- ${marker}`).join('\n\n')
@@ -67,7 +67,7 @@ async function bootRealDshBot(t, {
     providerRetryPolicy(provider) {
       return alwaysRetry ? resolveRetryPolicy({ mode: 'always' }, provider) : super.providerRetryPolicy(provider)
     }
-    async listModels() { return [{ id: 'm', name: 'm', inputModalities: ['text'] }] }
+    async listModels(provider) { return [{ provider, id: 'm', name: 'm', inputModalities: ['text'] }] }
     async resolveModel(provider, id) {
       return {
         provider,
@@ -790,7 +790,7 @@ function makeSwitchFixture({ fail = {}, home: reuse } = {}) {
   })
 
   const rt = createRuntime(ctx, { home })
-  const preStep = (sessionId, messages = [], step = 2) => ctx.listeners.get('agent/pre-step').at(-1)(
+  const preStep = (sessionId, messages = [], step = 2) => partsPreStep(ctx)(
     { agent: agentOf(sessionId), messages, step, signal: AbortSignal.timeout(60_000) }, async () => 'next')
   const state = () => JSON.parse(readFileSync(join(home, 'state.json'), 'utf8'))
   const stop = async ({ keep = false } = {}) => {
@@ -2213,7 +2213,7 @@ test('real DSH JSONL persistence flushes buffered handoff out of drainPaused on 
 
   class MinimalAdapter extends LlmAdapter {
     providerInfo() { return { id: 'mock', name: 'mock' } }
-    async listModels() { return [{ id: 'm', name: 'm', inputModalities: ['text'] }] }
+    async listModels(provider) { return [{ provider, id: 'm', name: 'm', inputModalities: ['text'] }] }
     async resolveModel(provider, id) {
       return {
         provider,
@@ -2397,7 +2397,7 @@ test('real DSH agent-loop paused after inbox.claim() keeps handoffPending set un
 
   class MinimalAdapter extends LlmAdapter {
     providerInfo() { return { id: 'mock', name: 'mock' } }
-    async listModels() { return [{ id: 'm', name: 'm', inputModalities: ['text'] }] }
+    async listModels(provider) { return [{ provider, id: 'm', name: 'm', inputModalities: ['text'] }] }
     async resolveModel(provider, id) {
       return {
         provider,

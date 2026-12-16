@@ -1,6 +1,14 @@
 {
-  "description": "Capability-based parity inventory mapping every user-visible DSH settings capability (discovered from DSH slots and volatile schemas in app/node_modules/@deepseek-ai/*) to its DS Bot Desktop entry point in DS Bot's reorganized settings IA, or explicit exclusion rationale.",
+  "description": "Desktop settings inventory for the locked Harness. Grouped upstream slots are tracked by their exact IDs; every newly discovered schema field must map to a verified Desktop entry point or a field-specific exclusion.",
   "slots": {
+    "plugins.item.control::(no-id)::dsh-cua": {
+      "status": "excluded",
+      "reason": "Harness Web's built-in provider switch is not mounted by the Desktop profile. Settings > Tools > Computer use keeps the single Desktop switch and its per-Bot permissions."
+    },
+    "plugins.item::ui-cua::dsh-cua": {
+      "status": "excluded",
+      "reason": "Do not add a second Computer use item from Harness Web. The Desktop provider is mounted on demand by the Bot team's own Tools settings and consent controls."
+    },
     "plugins.item::agent-loop::dsh-client-ui-settings-agent-loop": {
       "status": "implemented",
       "location": "Settings -> Plugins -> Advanced -> Engine diagnostics",
@@ -80,12 +88,81 @@
       "status": "excluded",
       "reason": "DSH Web settings modal close chrome; DS Bot Desktop owns SettingsDialog's header and close control."
     },
-    "settings.general.item::(no-id)::dsh-client-ui-settings-session-log": {
-      "status": "implemented",
-      "anchor": {
-        "file": "ds-bot/src/client/privacy-page.js",
-        "pattern": "dshSessionLog"
-      }
+    "settings.general.group.data.item::(no-id)::dsh-client-ui-settings-session-log": {
+      "status": "excluded",
+      "reason": "DS Bot Desktop owns session data/storage controls; this DSH grouped row is not mounted."
+    },
+    "settings.general.group.data.item::deepseek-chat-import::dsh-deepseek-chat-import": {
+      "status": "excluded",
+      "reason": "Desktop does not mount the web account-import operation. A Desktop import needs its own profile/tenant boundary and session-origin proof."
+    },
+    "settings.general.group.display.item::action-cards::dsh-client-ui-action-cards": {
+      "status": "excluded",
+      "reason": "DS Bot Desktop renders its own action cards and exposes no separate DSH Web preference."
+    },
+    "settings.general.group.display.item::developer-tools::dsh-client-ui-settings-general": {
+      "status": "excluded",
+      "reason": "DS Bot Desktop keeps developer diagnostics in its Engine page rather than this DSH row."
+    },
+    "settings.general.group.display.item::new-file-preview::dsh-client-ui-sidebar-documentpreview": {
+      "status": "excluded",
+      "reason": "Desktop owns its separate workspace and attachment preview rather than mounting a second renderer preference."
+    },
+    "settings.general.group.display.item::performance-usage::dsh-client-ui-chat": {
+      "status": "excluded",
+      "reason": "DS Bot Desktop shows usage in its own Usage page."
+    },
+    "settings.general.group.display.item::permission::dsh-client-ui-permission-presets": {
+      "status": "excluded",
+      "reason": "DS Bot Desktop manages permission presets in its Permissions page."
+    },
+    "settings.general.group.display.item::transcript-view::dsh-client-ui-chat": {
+      "status": "excluded",
+      "reason": "DS Bot Desktop renders its own transcript surface; the DSH Web view preference is not mounted."
+    },
+    "settings.general.group.interaction.item::composer-enter::dsh-client-ui-conversation": {
+      "status": "excluded",
+      "reason": "DS Bot Desktop owns composer send-key behavior in its General section."
+    },
+    "settings.general.group.interaction.item::link-opening::dsh-client-ui-chat": {
+      "status": "excluded",
+      "reason": "DS Bot Desktop owns link opening; the DSH Web preference is not mounted."
+    },
+    "settings.general.group.interaction.item::shortcuts::dsh-client-ui-shortcuts": {
+      "status": "excluded",
+      "reason": "DS Bot Desktop has its own shortcuts page and catalog."
+    },
+    "settings.general.group.updates.item::current-version::dsh-client-ui-settings-general": {
+      "status": "excluded",
+      "reason": "DS Bot Desktop shows the app version in its own About/Updates UI."
+    },
+    "settings.general.group.updates.item::desktop-update-channel::dsh-client-ui-settings-general": {
+      "status": "excluded",
+      "reason": "DS Bot Desktop owns the desktop update channel in its Updates UI."
+    },
+    "settings.general.group::data::dsh-client-ui-settings-general": {
+      "status": "excluded",
+      "reason": "Structural DSH settings group; DS Bot Desktop replaces the grouped settings IA."
+    },
+    "settings.general.group::display::dsh-client-ui-settings-general": {
+      "status": "excluded",
+      "reason": "Structural DSH settings group; DS Bot Desktop replaces the grouped settings IA."
+    },
+    "settings.general.group::general::dsh-client-ui-settings-general": {
+      "status": "excluded",
+      "reason": "Structural DSH settings group; DS Bot Desktop replaces the grouped settings IA."
+    },
+    "settings.general.group::interaction::dsh-client-ui-settings-general": {
+      "status": "excluded",
+      "reason": "Structural DSH settings group; DS Bot Desktop replaces the grouped settings IA."
+    },
+    "settings.general.group::notifications::dsh-client-ui-settings-general": {
+      "status": "excluded",
+      "reason": "Structural DSH settings group; DS Bot Desktop replaces the grouped settings IA."
+    },
+    "settings.general.group::updates::dsh-client-ui-settings-general": {
+      "status": "excluded",
+      "reason": "Structural DSH settings group; DS Bot Desktop replaces the grouped settings IA."
     },
     "settings.general.item::appearance::dsh-client-ui-theme": {
       "status": "implemented",
@@ -93,28 +170,6 @@
         "file": "ds-bot/src/client/appearance-page.js",
         "pattern": "export function AppearancePage"
       }
-    },
-    "settings.general.item::composer-enter::dsh-client-ui-conversation": {
-      "status": "implemented",
-      "anchor": {
-        "file": "ds-bot/src/client/settings.js",
-        "pattern": "Enter sends message"
-      }
-    },
-    "settings.general.item::current-version::dsh-client-ui-settings-general": {
-      "status": "implemented",
-      "anchor": {
-        "file": "ds-bot/src/client/about.js",
-        "pattern": "export function AboutPage"
-      }
-    },
-    "settings.general.item::desktop-update-channel::dsh-client-ui-settings-general": {
-      "status": "excluded",
-      "reason": "DS Bot Desktop ships its own signed updater under Settings -> About rather than DSH Desktop's separate release channel."
-    },
-    "settings.general.item::developer-tools::dsh-client-ui-settings-general": {
-      "status": "excluded",
-      "reason": "DS Bot Desktop exposes DevTools via F12 / Ctrl+Shift+I and diagnostics under Settings -> About rather than a DSH Desktop General toggle."
     },
     "settings.general.item::font-size::dsh-client-ui-theme": {
       "status": "implemented",
@@ -145,45 +200,6 @@
         "pattern": "export function LanguageGeneralItem"
       }
     },
-    "settings.general.item::link-opening::dsh-client-ui-chat": {
-      "status": "excluded",
-      "reason": "DS Bot Desktop always opens external links via Electron's safe shell.openExternal handler rather than a browser-tab preference."
-    },
-    "settings.general.item::performance-usage::dsh-client-ui-chat": {
-      "status": "implemented",
-      "anchor": {
-        "file": "ds-bot/src/client/usage-page.js",
-        "pattern": "export function UsagePage"
-      }
-    },
-    "settings.general.item::permission::dsh-client-ui-permission-presets": {
-      "status": "implemented",
-      "location": "Settings -> General -> New Bots -> Default permissions",
-      "anchors": [
-        {
-          "file": "app/ui/src/engine-settings-bridge.js",
-          "pattern": "id: 'permission'"
-        },
-        {
-          "file": "app/ui/src/engine-settings/presets.js",
-          "pattern": "export function DefaultPermissionPresetItem"
-        }
-      ]
-    },
-    "settings.general.item::shortcuts::dsh-client-ui-shortcuts": {
-      "status": "implemented",
-      "anchor": {
-        "file": "ds-bot/src/client/shortcuts-page.js",
-        "pattern": "export function ShortcutsPage"
-      }
-    },
-    "settings.general.item::transcript-view::dsh-client-ui-chat": {
-      "status": "implemented",
-      "anchor": {
-        "file": "ds-bot/src/client/appearance-page.js",
-        "pattern": "DENSITY_LABELS"
-      }
-    },
     "settings.header::(no-id)::dsh-client-ui-settings-general": {
       "status": "excluded",
       "reason": "DSH Web settings header chrome; replaced by DS Bot Desktop's SettingsDialog rail and header."
@@ -207,6 +223,10 @@
       },
       "note": "Provided by the Models settings page and DesktopDeepSeekSignInModal."
     },
+    "settings.notice::(no-id)::dsh-client-ui-settings-account": {
+      "status": "excluded",
+      "reason": "DS Bot Desktop account page replaces the DSH account notice."
+    },
     "settings.onboarding::deepseek-official::dsh-client-ui-settings-models": {
       "status": "implemented",
       "anchor": {
@@ -219,19 +239,13 @@
       "status": "excluded",
       "reason": "DSH Web model-onboarding notice banner; replaced by DS Bot's Settings Overview checklist and interactive walkthrough tour."
     },
-    "settings.plugins.tab::all::dsh-client-ui-settings-plugin-inventory": {
-      "status": "implemented",
-      "location": "Settings -> Plugins -> Advanced -> Engine diagnostics",
-      "anchors": [
-        {
-          "file": "app/ui/src/engine-settings/inventory.js",
-          "pattern": "function PluginInventorySection"
-        },
-        {
-          "file": "app/ui/src/engine-settings/diagnostics.js",
-          "pattern": "export function EngineDiagnosticsSection"
-        }
-      ]
+    "settings.remoteConnection.content::(no-id)::dsh-client-remote-connection": {
+      "status": "excluded",
+      "reason": "Remote connection is not part of DS Bot Desktop."
+    },
+    "settings.remoteConnection.extensions::devices::dsh-client-remote-connection": {
+      "status": "excluded",
+      "reason": "Desktop does not mount Harness Web pairing. The upstream paired-device list is not a Desktop workspace control."
     },
     "settings.section::account::dsh-client-ui-settings-account": {
       "status": "implemented",
@@ -269,12 +283,9 @@
       },
       "note": "Provided by DS Bot's Models settings page."
     },
-    "settings.section::plugins::dsh-client-ui-settings-plugins": {
-      "status": "implemented",
-      "anchor": {
-        "file": "app/ui/src/engine-settings/plugins.js",
-        "pattern": "export function PluginsSettingsPage"
-      }
+    "settings.section::remote-connection::dsh-client-remote-connection": {
+      "status": "excluded",
+      "reason": "Remote connection is not part of DS Bot Desktop."
     },
     "settings.trigger::(no-id)::dsh-client-ui-settings-general": {
       "status": "excluded",
@@ -282,218 +293,11 @@
     }
   },
   "schemaFields": {
-    "dsh-web::searchProvider": {
-      "status": "implemented",
-      "anchor": {
-        "file": "app/ui/src/engine-settings/schema.js",
-        "pattern": "searchProvider"
-      }
-    },
-    "dsh-web::fetchProvider": {
-      "status": "implemented",
-      "anchor": {
-        "file": "app/ui/src/engine-settings/schema.js",
-        "pattern": "fetchProvider"
-      }
-    },
-    "dsh-web-deepseek-api::count": {
-      "status": "implemented",
-      "anchor": {
-        "file": "app/ui/src/engine-settings/schema.js",
-        "pattern": "'web-deepseek-api:count'"
-      }
-    },
-    "dsh-web-deepseek-api::searchRequestsPerSecond": {
-      "status": "implemented",
-      "anchor": {
-        "file": "app/ui/src/engine-settings/schema.js",
-        "pattern": "searchRequestsPerSecond"
-      }
-    },
-    "dsh-web-deepseek-api::sendOriginalQuestion": {
-      "status": "implemented",
-      "anchor": {
-        "file": "app/ui/src/engine-settings/schema.js",
-        "pattern": "sendOriginalQuestion"
-      }
-    },
-    "dsh-web-deepseek-api::searchBilling": {
-      "status": "implemented",
-      "anchor": {
-        "file": "app/ui/src/engine-settings/schema.js",
-        "pattern": "searchBilling"
-      }
-    },
-    "dsh-web-deepseek-api::fetchBilling": {
-      "status": "implemented",
-      "anchor": {
-        "file": "app/ui/src/engine-settings/schema.js",
-        "pattern": "fetchBilling"
-      }
-    },
-    "dsh-web-deepseek-api::searchBaseURL": {
-      "status": "implemented",
-      "location": "Settings -> Tools -> Web search",
-      "anchor": {
-        "file": "app/ui/src/engine-settings/web-search.js",
-        "pattern": "searchBaseURL"
-      },
-      "note": "Surfaced as a custom-endpoint indicator in Settings -> Tools -> Web search without exposing internal DSH namespace names."
-    },
-    "dsh-web-deepseek-api::searchApiKeyEnv": {
-      "status": "implemented",
-      "location": "Settings -> Tools -> Web search",
-      "anchor": {
-        "file": "app/ui/src/engine-settings/web-search.js",
-        "pattern": "searchApiKeyEnv"
-      },
-      "note": "Surfaced in Settings -> Tools -> Web search with credential allowlist protection."
-    },
-    "dsh-web-deepseek-api::fetchBaseURL": {
-      "status": "implemented",
-      "location": "Settings -> Tools -> Web search",
-      "anchor": {
-        "file": "app/ui/src/engine-settings/web-search.js",
-        "pattern": "fetchBaseURL"
-      },
-      "note": "Surfaced as a custom-endpoint indicator in Settings -> Tools -> Web search without exposing internal DSH namespace names."
-    },
-    "dsh-web-deepseek-api::fetchApiKeyEnv": {
-      "status": "implemented",
-      "location": "Settings -> Tools -> Web search",
-      "anchor": {
-        "file": "app/ui/src/engine-settings/web-search.js",
-        "pattern": "fetchApiKeyEnv"
-      },
-      "note": "Surfaced in Settings -> Tools -> Web search with credential allowlist protection."
-    },
-    "dsh-web-search-deepseek::apiKey": {
-      "status": "implemented",
-      "location": "Settings -> Tools -> Web search",
-      "anchors": [
-        {
-          "file": "app/ui/src/engine-settings/web-search.js",
-          "pattern": "fallbackField: legacySecretField"
-        },
-        {
-          "file": "app/ui/src/engine-settings/web-search.js",
-          "pattern": "data-credential-toggle"
-        }
-      ]
-    },
-    "dsh-web-search-deepseek::apiKeyEnv": {
-      "status": "implemented",
-      "location": "Settings -> Tools -> Web search",
-      "anchor": {
-        "file": "app/ui/src/engine-settings/web-search.js",
-        "pattern": "'web-search-deepseek:apiKeyEnv'"
-      }
-    },
-    "dsh-web-search-deepseek::baseURL": {
-      "status": "implemented",
-      "location": "Settings -> Tools -> Web search",
-      "anchor": {
-        "file": "app/ui/src/engine-settings/web-search.js",
-        "pattern": "'web-search-deepseek:baseURL'"
-      }
-    },
-    "dsh-web-search-deepseek::model": {
-      "status": "implemented",
-      "location": "Settings -> Tools -> Web search",
-      "anchors": [
-        {
-          "file": "app/ui/src/engine-settings/web-search.js",
-          "pattern": "legacyFieldNames.has('model')"
-        },
-        {
-          "file": "app/ui/src/engine-settings/web-search.js",
-          "pattern": "'web-search-deepseek:model'"
-        }
-      ]
-    },
-    "dsh-web-search-deepseek::apiVersion": {
-      "status": "implemented",
-      "location": "Settings -> Tools -> Web search",
-      "anchors": [
-        {
-          "file": "app/ui/src/engine-settings/web-search.js",
-          "pattern": "legacyFieldNames.has('apiVersion')"
-        },
-        {
-          "file": "app/ui/src/engine-settings/web-search.js",
-          "pattern": "'web-search-deepseek:apiVersion'"
-        }
-      ]
-    },
-    "dsh-web-search-deepseek::maxTokens": {
-      "status": "implemented",
-      "location": "Settings -> Tools -> Web search",
-      "anchors": [
-        {
-          "file": "app/ui/src/engine-settings/web-search.js",
-          "pattern": "legacyFieldNames.has('maxTokens')"
-        },
-        {
-          "file": "app/ui/src/engine-settings/web-search.js",
-          "pattern": "'web-search-deepseek:maxTokens'"
-        }
-      ]
-    },
-    "dsh-web-search-deepseek::maxUses": {
-      "status": "implemented",
-      "anchor": {
-        "file": "app/ui/src/engine-settings/schema.js",
-        "pattern": "'web-search-deepseek:maxUses'"
-      }
-    },
-    "dsh-web-fetch-http::maxResponseBytes": {
+    "dsh-action-cards::enabled": {
       "status": "excluded",
-      "reason": "Upstream DSH gap: @deepseek-ai/dsh-web-fetch-http does not mark its Config fields .volatile(), so DSH settings.describe() omits the namespace and settings.mutate() rejects writes."
+      "reason": "This enables the Harness Web action cards. Desktop uses its canonical ViewCard and does not read this separate enable flag."
     },
-    "dsh-web-fetch-http::maxBodyChars": {
-      "status": "excluded",
-      "reason": "Upstream DSH gap: @deepseek-ai/dsh-web-fetch-http does not mark its Config fields .volatile(), so DSH settings.describe() omits the namespace and settings.mutate() rejects writes."
-    },
-    "dsh-web-fetch-http::timeoutMs": {
-      "status": "excluded",
-      "reason": "Upstream DSH gap: @deepseek-ai/dsh-web-fetch-http does not mark its Config fields .volatile(), so DSH settings.describe() omits the namespace and settings.mutate() rejects writes."
-    },
-    "dsh-web-fetch-http::maxRedirects": {
-      "status": "excluded",
-      "reason": "Upstream DSH gap: @deepseek-ai/dsh-web-fetch-http does not mark its Config fields .volatile(), so DSH settings.describe() omits the namespace and settings.mutate() rejects writes."
-    },
-    "dsh-web-fetch-http::userAgent": {
-      "status": "excluded",
-      "reason": "Upstream DSH gap: @deepseek-ai/dsh-web-fetch-http does not mark its Config fields .volatile(), so DSH settings.describe() omits the namespace and settings.mutate() rejects writes."
-    },
-    "dsh-agent-preset-registry::default": {
-      "status": "excluded",
-      "reason": "Static non-volatile fallback preset in config.yaml; runtime default selection is stored in selectedDefault via AgentPresetsSettingsPage."
-    },
-    "dsh-agent-preset-registry::selectedDefault": {
-      "status": "implemented",
-      "anchor": {
-        "file": "app/ui/src/engine-settings/presets.js",
-        "pattern": "export function AgentPresetsSettingsPage"
-      }
-    },
-    "dsh-subagent::maxDepth": {
-      "status": "implemented",
-      "anchor": {
-        "file": "app/ui/src/engine-settings/schema.js",
-        "pattern": "maxDepth"
-      },
-      "note": "Exposed in Classic Agent mode via SubagentDetailForm; intentionally disabled by policy in Bot mode."
-    },
-    "dsh-subagent::maxActiveSubagents": {
-      "status": "implemented",
-      "anchor": {
-        "file": "app/ui/src/engine-settings/schema.js",
-        "pattern": "maxActiveSubagents"
-      },
-      "note": "Exposed in Classic Agent mode via SubagentDetailForm; intentionally disabled by policy in Bot mode."
-    },
-    "dsh-agent-default-model::provider": {
+    "dsh-agent-default-model::model": {
       "status": "implemented",
       "location": "Settings -> General -> Basics -> Default model",
       "anchors": [
@@ -508,7 +312,7 @@
       ],
       "note": "Owned by Settings -> General -> Default model and Settings -> Models; intentionally not duplicated under Engine plugins."
     },
-    "dsh-agent-default-model::model": {
+    "dsh-agent-default-model::provider": {
       "status": "implemented",
       "location": "Settings -> General -> Basics -> Default model",
       "anchors": [
@@ -532,13 +336,6 @@
       },
       "note": "Per-model thinking level is configured in DS Bot's model picker rather than a duplicate Engine plugins default-model entry."
     },
-    "dsh-agent-loop::maxParallelToolCalls": {
-      "status": "implemented",
-      "anchor": {
-        "file": "app/ui/src/engine-settings/schema.js",
-        "pattern": "maxParallelToolCalls: 'Max parallel tool calls'"
-      }
-    },
     "dsh-agent-loop::agents": {
       "status": "implemented",
       "anchor": {
@@ -547,47 +344,63 @@
       },
       "note": "Complex per-agent map surfaced via config-file editing action in StagedSchemaGroupForm."
     },
-    "dsh-bash-sandbox::cwd": {
+    "dsh-agent-loop::maxParallelToolCalls": {
       "status": "implemented",
       "anchor": {
         "file": "app/ui/src/engine-settings/schema.js",
-        "pattern": "cwd: 'Working directory'"
+        "pattern": "maxParallelToolCalls: 'Max parallel tool calls'"
       }
     },
-    "dsh-bash-sandbox::timeoutMs": {
+    "dsh-agent-preset-registry::default": {
+      "status": "excluded",
+      "reason": "Static non-volatile fallback preset in config.yaml; runtime default selection is stored in selectedDefault via AgentPresetsSettingsPage."
+    },
+    "dsh-agent-preset-registry::selectedDefault": {
       "status": "implemented",
       "anchor": {
-        "file": "app/ui/src/engine-settings/schema.js",
-        "pattern": "timeoutMs: 'Timeout (ms)'"
+        "file": "app/ui/src/engine-settings/presets.js",
+        "pattern": "export function AgentPresetsSettingsPage"
       }
     },
-    "dsh-bash-sandbox::maxTimeoutMs": {
-      "status": "implemented",
-      "anchor": {
-        "file": "app/ui/src/engine-settings/schema.js",
-        "pattern": "maxTimeoutMs: 'Max timeout (ms)'"
-      }
+    "dsh-app-cast::axTimeoutMs": {
+      "status": "excluded",
+      "reason": "Native accessibility snapshot deadline; kept at the native adapter configuration, not exposed as a cross-platform Desktop setting."
     },
-    "dsh-bash-sandbox::maxOutputBytes": {
-      "status": "implemented",
-      "anchor": {
-        "file": "app/ui/src/engine-settings/schema.js",
-        "pattern": "maxOutputBytes: 'Max output bytes'"
-      }
+    "dsh-app-cast::connectTimeoutMs": {
+      "status": "excluded",
+      "reason": "Native helper handshake deadline; kept at the native adapter configuration, not exposed as a cross-platform Desktop setting."
     },
-    "dsh-bash-sandbox::maxSpillBytes": {
-      "status": "implemented",
-      "anchor": {
-        "file": "app/ui/src/engine-settings/schema.js",
-        "pattern": "maxSpillBytes: 'Max spill bytes'"
-      }
+    "dsh-app-cast::frameRate": {
+      "status": "excluded",
+      "reason": "Native window frame cadence; kept at the native adapter configuration, not exposed as a cross-platform Desktop setting."
     },
-    "dsh-bash-sandbox::graceMs": {
-      "status": "implemented",
-      "anchor": {
-        "file": "app/ui/src/engine-settings/schema.js",
-        "pattern": "graceMs: 'Shutdown grace (ms)'"
-      }
+    "dsh-app-cast::helperTimeoutMs": {
+      "status": "excluded",
+      "reason": "Native helper reply deadline; kept at the native adapter configuration, not exposed as a cross-platform Desktop setting."
+    },
+    "dsh-app-cast::idleTimeoutMs": {
+      "status": "excluded",
+      "reason": "Idle cast teardown interval; kept at the native adapter configuration, not exposed as a cross-platform Desktop setting."
+    },
+    "dsh-app-cast::maxWindowsPerSession": {
+      "status": "excluded",
+      "reason": "Maximum native cast windows per session; kept at the native adapter configuration, not exposed as a cross-platform Desktop setting."
+    },
+    "dsh-app-cast::minWindowSize": {
+      "status": "excluded",
+      "reason": "Window capture size floor; kept at the native adapter configuration, not exposed as a cross-platform Desktop setting."
+    },
+    "dsh-app-cast::reconnectDelayMs": {
+      "status": "excluded",
+      "reason": "Window cast reconnect pacing; kept at the native adapter configuration, not exposed as a cross-platform Desktop setting."
+    },
+    "dsh-app-cast::resizeSettleMs": {
+      "status": "excluded",
+      "reason": "Window resize stabilization interval; kept at the native adapter configuration, not exposed as a cross-platform Desktop setting."
+    },
+    "dsh-app-cast::turnEndTimeoutMs": {
+      "status": "excluded",
+      "reason": "Cast teardown deadline at turn completion; kept at the native adapter configuration, not exposed as a cross-platform Desktop setting."
     },
     "dsh-bash-local::cwd": {
       "status": "implemented",
@@ -596,18 +409,11 @@
         "pattern": "cwd: 'Working directory'"
       }
     },
-    "dsh-bash-local::timeoutMs": {
+    "dsh-bash-local::graceMs": {
       "status": "implemented",
       "anchor": {
         "file": "app/ui/src/engine-settings/schema.js",
-        "pattern": "timeoutMs: 'Timeout (ms)'"
-      }
-    },
-    "dsh-bash-local::maxTimeoutMs": {
-      "status": "implemented",
-      "anchor": {
-        "file": "app/ui/src/engine-settings/schema.js",
-        "pattern": "maxTimeoutMs: 'Max timeout (ms)'"
+        "pattern": "graceMs: 'Shutdown grace (ms)'"
       }
     },
     "dsh-bash-local::maxOutputBytes": {
@@ -624,110 +430,325 @@
         "pattern": "maxSpillBytes: 'Max spill bytes'"
       }
     },
-    "dsh-bash-local::graceMs": {
-      "status": "implemented",
-      "anchor": {
-        "file": "app/ui/src/engine-settings/schema.js",
-        "pattern": "graceMs: 'Shutdown grace (ms)'"
-      }
-    },
-    "dsh-pwsh-sandbox::cwd": {
-      "status": "implemented",
-      "anchor": {
-        "file": "app/ui/src/engine-settings/schema.js",
-        "pattern": "cwd: 'Working directory'"
-      }
-    },
-    "dsh-pwsh-sandbox::timeoutMs": {
-      "status": "implemented",
-      "anchor": {
-        "file": "app/ui/src/engine-settings/schema.js",
-        "pattern": "timeoutMs: 'Timeout (ms)'"
-      }
-    },
-    "dsh-pwsh-sandbox::maxTimeoutMs": {
+    "dsh-bash-local::maxTimeoutMs": {
       "status": "implemented",
       "anchor": {
         "file": "app/ui/src/engine-settings/schema.js",
         "pattern": "maxTimeoutMs: 'Max timeout (ms)'"
       }
     },
-    "dsh-pwsh-sandbox::maxOutputBytes": {
-      "status": "implemented",
-      "anchor": {
-        "file": "app/ui/src/engine-settings/schema.js",
-        "pattern": "maxOutputBytes: 'Max output bytes'"
-      }
-    },
-    "dsh-pwsh-sandbox::maxSpillBytes": {
-      "status": "implemented",
-      "anchor": {
-        "file": "app/ui/src/engine-settings/schema.js",
-        "pattern": "maxSpillBytes: 'Max spill bytes'"
-      }
-    },
-    "dsh-pwsh-sandbox::graceMs": {
-      "status": "implemented",
-      "anchor": {
-        "file": "app/ui/src/engine-settings/schema.js",
-        "pattern": "graceMs: 'Shutdown grace (ms)'"
-      }
-    },
-    "dsh-pwsh-sandbox::pwshPath": {
-      "status": "implemented",
-      "anchor": {
-        "file": "app/ui/src/engine-settings/schema.js",
-        "pattern": "pwshPath: 'PowerShell path'"
-      }
-    },
-    "dsh-pwsh-local::cwd": {
-      "status": "implemented",
-      "anchor": {
-        "file": "app/ui/src/engine-settings/schema.js",
-        "pattern": "cwd: 'Working directory'"
-      }
-    },
-    "dsh-pwsh-local::timeoutMs": {
+    "dsh-bash-local::timeoutMs": {
       "status": "implemented",
       "anchor": {
         "file": "app/ui/src/engine-settings/schema.js",
         "pattern": "timeoutMs: 'Timeout (ms)'"
       }
     },
-    "dsh-pwsh-local::maxTimeoutMs": {
+    "dsh-bash-sandbox::cwd": {
       "status": "implemented",
       "anchor": {
         "file": "app/ui/src/engine-settings/schema.js",
-        "pattern": "maxTimeoutMs: 'Max timeout (ms)'"
+        "pattern": "cwd: 'Working directory'"
       }
     },
-    "dsh-pwsh-local::maxOutputBytes": {
-      "status": "implemented",
-      "anchor": {
-        "file": "app/ui/src/engine-settings/schema.js",
-        "pattern": "maxOutputBytes: 'Max output bytes'"
-      }
-    },
-    "dsh-pwsh-local::maxSpillBytes": {
-      "status": "implemented",
-      "anchor": {
-        "file": "app/ui/src/engine-settings/schema.js",
-        "pattern": "maxSpillBytes: 'Max spill bytes'"
-      }
-    },
-    "dsh-pwsh-local::graceMs": {
+    "dsh-bash-sandbox::graceMs": {
       "status": "implemented",
       "anchor": {
         "file": "app/ui/src/engine-settings/schema.js",
         "pattern": "graceMs: 'Shutdown grace (ms)'"
       }
     },
-    "dsh-pwsh-local::pwshPath": {
+    "dsh-bash-sandbox::maxOutputBytes": {
       "status": "implemented",
       "anchor": {
         "file": "app/ui/src/engine-settings/schema.js",
-        "pattern": "pwshPath: 'PowerShell path'"
+        "pattern": "maxOutputBytes: 'Max output bytes'"
       }
+    },
+    "dsh-bash-sandbox::maxSpillBytes": {
+      "status": "implemented",
+      "anchor": {
+        "file": "app/ui/src/engine-settings/schema.js",
+        "pattern": "maxSpillBytes: 'Max spill bytes'"
+      }
+    },
+    "dsh-bash-sandbox::maxTimeoutMs": {
+      "status": "implemented",
+      "anchor": {
+        "file": "app/ui/src/engine-settings/schema.js",
+        "pattern": "maxTimeoutMs: 'Max timeout (ms)'"
+      }
+    },
+    "dsh-bash-sandbox::timeoutMs": {
+      "status": "implemented",
+      "anchor": {
+        "file": "app/ui/src/engine-settings/schema.js",
+        "pattern": "timeoutMs: 'Timeout (ms)'"
+      }
+    },
+    "dsh-client-connection::maxRequestBodyBytes": {
+      "status": "excluded",
+      "reason": "This limits request bodies in the Harness Web client. Desktop owns its loopback IPC and keeps transport admission out of user settings."
+    },
+    "dsh-client-connection::recovery": {
+      "status": "excluded",
+      "reason": "This controls web-client retry policy. Desktop only reconnects through its own signed loopback Host handoff."
+    },
+    "dsh-client-connection::trustedHosts": {
+      "status": "excluded",
+      "reason": "This is the Harness Web host trust configuration. Desktop does not let its Settings page change the authenticated loopback Host boundary."
+    },
+    "dsh-client-shortcuts::stopSequenceMs": {
+      "status": "excluded",
+      "reason": "Timing for the Harness Web stop-key sequence. Desktop has a separate shortcut model and stop action."
+    },
+    "dsh-client-ui-account-notifications::notificationPollIntervalMs": {
+      "status": "excluded",
+      "reason": "Harness Web account-notice polling cadence. Desktop shell notifications do not expose this timer."
+    },
+    "dsh-client-ui-context-menu::resolutionTimeoutMs": {
+      "status": "excluded",
+      "reason": "Harness Web async context-menu timing. Desktop uses its own popover and native shell menu."
+    },
+    "dsh-client-ui-settings-models::credentialOnboarding": {
+      "status": "excluded",
+      "reason": "Controls the Harness Web credential onboarding interface; Desktop uses its own Models provider setup."
+    },
+    "dsh-client-ui-sidebar-documentpreview::excel": {
+      "status": "excluded",
+      "reason": "Harness Web spreadsheet-preview limits; Desktop uses its separate workspace document preview."
+    },
+    "dsh-client-ui-sidebar-documentpreview::newFilePreview": {
+      "status": "excluded",
+      "reason": "Harness Web preview selection; the Desktop workspace and attachment renderer owns its own policy."
+    },
+    "dsh-client-ui-sidebar-documentpreview::office": {
+      "status": "excluded",
+      "reason": "Harness Web Office-preview limits; Desktop owns the workspace preview and its packaged Office resource."
+    },
+    "dsh-client-ui-workspace::recentViewLimit": {
+      "status": "excluded",
+      "reason": "Harness Web recent-workspace view limit; Desktop manages its own workspace-tab policy."
+    },
+    "dsh-cua::blockAnimations": {
+      "status": "excluded",
+      "reason": "Driver-level animation capture policy, not Desktop appearance; keep native defaults until platform parity is tested."
+    },
+    "dsh-cua::blockPreview": {
+      "status": "excluded",
+      "reason": "Native preview suppression, not document preview; keep per-platform settings out of Desktop until native acceptance."
+    },
+    "dsh-cua::blockSystemInput": {
+      "status": "excluded",
+      "reason": "The upstream ui-cua profile entry owns this global preference. DS Bot mounts its platform providers directly. The macOS provider keeps its default block on explicit requests for the system mouse and keyboard."
+    },
+    "dsh-cua::enabled": {
+      "status": "excluded",
+      "reason": "This is the Harness Web ui-cua entry's global flag. Desktop deliberately leaves ui-cua unmounted and persists its own opt-in with per-Bot application consent."
+    },
+    "dsh-experimental-forge-github::briefBatchSize": {
+      "status": "excluded",
+      "reason": "This configures batch sizing for PR briefs in the GitHub Harness forge plugin, which is not offered in Desktop."
+    },
+    "dsh-experimental-forge-github::ghCommand": {
+      "status": "excluded",
+      "reason": "This configures the gh executable in the GitHub Harness forge plugin, which is not offered in Desktop."
+    },
+    "dsh-experimental-forge-github::hosts": {
+      "status": "excluded",
+      "reason": "This configures permitted forge host configuration in the GitHub Harness forge plugin, which is not offered in Desktop."
+    },
+    "dsh-experimental-forge-github::maxCommits": {
+      "status": "excluded",
+      "reason": "This configures the commit listing limit in the GitHub Harness forge plugin, which is not offered in Desktop."
+    },
+    "dsh-experimental-forge-github::maxOutputBytes": {
+      "status": "excluded",
+      "reason": "This configures the tool response byte limit in the GitHub Harness forge plugin, which is not offered in Desktop."
+    },
+    "dsh-experimental-forge-github::maxReviewThreads": {
+      "status": "excluded",
+      "reason": "This configures the review-thread limit in the GitHub Harness forge plugin, which is not offered in Desktop."
+    },
+    "dsh-experimental-forge-github::maxViewedFiles": {
+      "status": "excluded",
+      "reason": "This configures the viewed-file limit in the GitHub Harness forge plugin, which is not offered in Desktop."
+    },
+    "dsh-experimental-forge-github::maxViewerItems": {
+      "status": "excluded",
+      "reason": "This configures the viewer entry limit in the GitHub Harness forge plugin, which is not offered in Desktop."
+    },
+    "dsh-experimental-forge-github::snapshotBatchSize": {
+      "status": "excluded",
+      "reason": "This configures batch sizing for snapshots in the GitHub Harness forge plugin, which is not offered in Desktop."
+    },
+    "dsh-experimental-forge-github::timeoutMs": {
+      "status": "excluded",
+      "reason": "This configures the forge request deadline in the GitHub Harness forge plugin, which is not offered in Desktop."
+    },
+    "dsh-experimental-inspector::captureFetch": {
+      "status": "excluded",
+      "reason": "Network request/response capture toggle; the experimental Inspector is not exposed in Desktop Engine diagnostics."
+    },
+    "dsh-experimental-inspector::clientOrigins": {
+      "status": "excluded",
+      "reason": "Accepted origins of inspector clients; the experimental Inspector is not exposed in Desktop Engine diagnostics."
+    },
+    "dsh-experimental-inspector::clientReconnectBaseMs": {
+      "status": "excluded",
+      "reason": "Initial reconnect delay for inspector clients; the experimental Inspector is not exposed in Desktop Engine diagnostics."
+    },
+    "dsh-experimental-inspector::clientReconnectMaxMs": {
+      "status": "excluded",
+      "reason": "Maximum reconnect delay for inspector clients; the experimental Inspector is not exposed in Desktop Engine diagnostics."
+    },
+    "dsh-experimental-inspector::clientRuntimeTimeoutMs": {
+      "status": "excluded",
+      "reason": "Inspector runtime request deadline; the experimental Inspector is not exposed in Desktop Engine diagnostics."
+    },
+    "dsh-experimental-inspector::host": {
+      "status": "excluded",
+      "reason": "Experimental inspector listener interface; the experimental Inspector is not exposed in Desktop Engine diagnostics."
+    },
+    "dsh-experimental-inspector::maxBodyChunkBytes": {
+      "status": "excluded",
+      "reason": "Retained network body chunk byte limit; the experimental Inspector is not exposed in Desktop Engine diagnostics."
+    },
+    "dsh-experimental-inspector::maxClientRuntimeObjects": {
+      "status": "excluded",
+      "reason": "Number of inspected runtime objects; the experimental Inspector is not exposed in Desktop Engine diagnostics."
+    },
+    "dsh-experimental-inspector::maxClientRuntimeProperties": {
+      "status": "excluded",
+      "reason": "Number of inspected runtime properties; the experimental Inspector is not exposed in Desktop Engine diagnostics."
+    },
+    "dsh-experimental-inspector::maxClientSourceBytes": {
+      "status": "excluded",
+      "reason": "Runtime source capture size; the experimental Inspector is not exposed in Desktop Engine diagnostics."
+    },
+    "dsh-experimental-inspector::maxCordisNodes": {
+      "status": "excluded",
+      "reason": "Cordis registry traversal cap; the experimental Inspector is not exposed in Desktop Engine diagnostics."
+    },
+    "dsh-experimental-inspector::maxDisconnectedCordisTrees": {
+      "status": "excluded",
+      "reason": "Retention of disconnected Cordis trees; the experimental Inspector is not exposed in Desktop Engine diagnostics."
+    },
+    "dsh-experimental-inspector::maxJournalBytes": {
+      "status": "excluded",
+      "reason": "Inspector journal disk budget; the experimental Inspector is not exposed in Desktop Engine diagnostics."
+    },
+    "dsh-experimental-inspector::maxQueuedBytes": {
+      "status": "excluded",
+      "reason": "Inspector queue byte budget; the experimental Inspector is not exposed in Desktop Engine diagnostics."
+    },
+    "dsh-experimental-inspector::maxQueuedRecords": {
+      "status": "excluded",
+      "reason": "Inspector queue record budget; the experimental Inspector is not exposed in Desktop Engine diagnostics."
+    },
+    "dsh-experimental-inspector::maxRequestBodyBytes": {
+      "status": "excluded",
+      "reason": "Capture limit for request bodies; the experimental Inspector is not exposed in Desktop Engine diagnostics."
+    },
+    "dsh-experimental-inspector::maxResponseBodyBytes": {
+      "status": "excluded",
+      "reason": "Capture limit for response bodies; the experimental Inspector is not exposed in Desktop Engine diagnostics."
+    },
+    "dsh-experimental-inspector::maxRetainedRequests": {
+      "status": "excluded",
+      "reason": "Maximum retained request records; the experimental Inspector is not exposed in Desktop Engine diagnostics."
+    },
+    "dsh-experimental-inspector::maxSourceFrameBytes": {
+      "status": "excluded",
+      "reason": "Captured source frame byte cap; the experimental Inspector is not exposed in Desktop Engine diagnostics."
+    },
+    "dsh-experimental-inspector::maxSourceRecordsPerFrame": {
+      "status": "excluded",
+      "reason": "Captured source records per frame; the experimental Inspector is not exposed in Desktop Engine diagnostics."
+    },
+    "dsh-experimental-inspector::maxStallProfiles": {
+      "status": "excluded",
+      "reason": "Retention count of stalled runtime profiles; the experimental Inspector is not exposed in Desktop Engine diagnostics."
+    },
+    "dsh-experimental-inspector::port": {
+      "status": "excluded",
+      "reason": "Experimental inspector listener port; the experimental Inspector is not exposed in Desktop Engine diagnostics."
+    },
+    "dsh-experimental-inspector::profileStalls": {
+      "status": "excluded",
+      "reason": "Opt-in stall profiler enablement; the experimental Inspector is not exposed in Desktop Engine diagnostics."
+    },
+    "dsh-experimental-inspector::queryTimeoutMs": {
+      "status": "excluded",
+      "reason": "Inspector query deadline; the experimental Inspector is not exposed in Desktop Engine diagnostics."
+    },
+    "dsh-experimental-inspector::stallHeartbeatIntervalMs": {
+      "status": "excluded",
+      "reason": "Inspector heartbeat cadence; the experimental Inspector is not exposed in Desktop Engine diagnostics."
+    },
+    "dsh-experimental-inspector::stallMaxCaptureMs": {
+      "status": "excluded",
+      "reason": "Maximum duration of a single stall capture; the experimental Inspector is not exposed in Desktop Engine diagnostics."
+    },
+    "dsh-experimental-inspector::stallSamplingIntervalUs": {
+      "status": "excluded",
+      "reason": "Stall-profiler sampling cadence; the experimental Inspector is not exposed in Desktop Engine diagnostics."
+    },
+    "dsh-experimental-inspector::stallThresholdMs": {
+      "status": "excluded",
+      "reason": "Delay that qualifies as a stall; the experimental Inspector is not exposed in Desktop Engine diagnostics."
+    },
+    "dsh-experimental-inspector::stallWindowMs": {
+      "status": "excluded",
+      "reason": "Time window for stall detection; the experimental Inspector is not exposed in Desktop Engine diagnostics."
+    },
+    "dsh-experimental-inspector::startupTimeoutMs": {
+      "status": "excluded",
+      "reason": "Startup deadline for the experimental inspector; the experimental Inspector is not exposed in Desktop Engine diagnostics."
+    },
+    "dsh-experimental-inspector::stopTimeoutMs": {
+      "status": "excluded",
+      "reason": "Stop deadline for the experimental inspector; the experimental Inspector is not exposed in Desktop Engine diagnostics."
+    },
+    "dsh-experimental-inspector::traceSkill": {
+      "status": "excluded",
+      "reason": "Experimental skill tracing toggle; the experimental Inspector is not exposed in Desktop Engine diagnostics."
+    },
+    "dsh-forge-gitlab::glabCommand": {
+      "status": "excluded",
+      "reason": "This configures the glab executable in the GitLab Harness forge plugin, which is not offered in Desktop."
+    },
+    "dsh-forge-gitlab::hosts": {
+      "status": "excluded",
+      "reason": "This configures permitted forge host configuration in the GitLab Harness forge plugin, which is not offered in Desktop."
+    },
+    "dsh-forge-gitlab::maxCachedVersionBytes": {
+      "status": "excluded",
+      "reason": "This configures the cached revision byte limit in the GitLab Harness forge plugin, which is not offered in Desktop."
+    },
+    "dsh-forge-gitlab::maxCommits": {
+      "status": "excluded",
+      "reason": "This configures the commit listing limit in the GitLab Harness forge plugin, which is not offered in Desktop."
+    },
+    "dsh-forge-gitlab::maxConcurrentRequests": {
+      "status": "excluded",
+      "reason": "This configures the forge request concurrency limit in the GitLab Harness forge plugin, which is not offered in Desktop."
+    },
+    "dsh-forge-gitlab::maxOutputBytes": {
+      "status": "excluded",
+      "reason": "This configures the tool response byte limit in the GitLab Harness forge plugin, which is not offered in Desktop."
+    },
+    "dsh-forge-gitlab::maxReviewThreads": {
+      "status": "excluded",
+      "reason": "This configures the review-thread limit in the GitLab Harness forge plugin, which is not offered in Desktop."
+    },
+    "dsh-forge-gitlab::statusBatchSize": {
+      "status": "excluded",
+      "reason": "This configures batch sizing for statuses in the GitLab Harness forge plugin, which is not offered in Desktop."
+    },
+    "dsh-forge-gitlab::timeoutMs": {
+      "status": "excluded",
+      "reason": "This configures the forge request deadline in the GitLab Harness forge plugin, which is not offered in Desktop."
     },
     "dsh-permission-presets::defaultPreset": {
       "status": "implemented",
@@ -747,6 +768,104 @@
       "status": "excluded",
       "reason": "Static non-volatile permission preset table in config.yaml; runtime default selection is stored in defaultPreset via DefaultPermissionPresetItem."
     },
+    "dsh-pwsh-local::cwd": {
+      "status": "implemented",
+      "anchor": {
+        "file": "app/ui/src/engine-settings/schema.js",
+        "pattern": "cwd: 'Working directory'"
+      }
+    },
+    "dsh-pwsh-local::graceMs": {
+      "status": "implemented",
+      "anchor": {
+        "file": "app/ui/src/engine-settings/schema.js",
+        "pattern": "graceMs: 'Shutdown grace (ms)'"
+      }
+    },
+    "dsh-pwsh-local::maxOutputBytes": {
+      "status": "implemented",
+      "anchor": {
+        "file": "app/ui/src/engine-settings/schema.js",
+        "pattern": "maxOutputBytes: 'Max output bytes'"
+      }
+    },
+    "dsh-pwsh-local::maxSpillBytes": {
+      "status": "implemented",
+      "anchor": {
+        "file": "app/ui/src/engine-settings/schema.js",
+        "pattern": "maxSpillBytes: 'Max spill bytes'"
+      }
+    },
+    "dsh-pwsh-local::maxTimeoutMs": {
+      "status": "implemented",
+      "anchor": {
+        "file": "app/ui/src/engine-settings/schema.js",
+        "pattern": "maxTimeoutMs: 'Max timeout (ms)'"
+      }
+    },
+    "dsh-pwsh-local::pwshPath": {
+      "status": "implemented",
+      "anchor": {
+        "file": "app/ui/src/engine-settings/schema.js",
+        "pattern": "pwshPath: 'PowerShell path'"
+      }
+    },
+    "dsh-pwsh-local::timeoutMs": {
+      "status": "implemented",
+      "anchor": {
+        "file": "app/ui/src/engine-settings/schema.js",
+        "pattern": "timeoutMs: 'Timeout (ms)'"
+      }
+    },
+    "dsh-pwsh-sandbox::cwd": {
+      "status": "implemented",
+      "anchor": {
+        "file": "app/ui/src/engine-settings/schema.js",
+        "pattern": "cwd: 'Working directory'"
+      }
+    },
+    "dsh-pwsh-sandbox::graceMs": {
+      "status": "implemented",
+      "anchor": {
+        "file": "app/ui/src/engine-settings/schema.js",
+        "pattern": "graceMs: 'Shutdown grace (ms)'"
+      }
+    },
+    "dsh-pwsh-sandbox::maxOutputBytes": {
+      "status": "implemented",
+      "anchor": {
+        "file": "app/ui/src/engine-settings/schema.js",
+        "pattern": "maxOutputBytes: 'Max output bytes'"
+      }
+    },
+    "dsh-pwsh-sandbox::maxSpillBytes": {
+      "status": "implemented",
+      "anchor": {
+        "file": "app/ui/src/engine-settings/schema.js",
+        "pattern": "maxSpillBytes: 'Max spill bytes'"
+      }
+    },
+    "dsh-pwsh-sandbox::maxTimeoutMs": {
+      "status": "implemented",
+      "anchor": {
+        "file": "app/ui/src/engine-settings/schema.js",
+        "pattern": "maxTimeoutMs: 'Max timeout (ms)'"
+      }
+    },
+    "dsh-pwsh-sandbox::pwshPath": {
+      "status": "implemented",
+      "anchor": {
+        "file": "app/ui/src/engine-settings/schema.js",
+        "pattern": "pwshPath: 'PowerShell path'"
+      }
+    },
+    "dsh-pwsh-sandbox::timeoutMs": {
+      "status": "implemented",
+      "anchor": {
+        "file": "app/ui/src/engine-settings/schema.js",
+        "pattern": "timeoutMs: 'Timeout (ms)'"
+      }
+    },
     "dsh-session-log-deepseek::enabled": {
       "status": "implemented",
       "anchor": {
@@ -754,9 +873,321 @@
         "pattern": "dshSessionLog"
       }
     },
+    "dsh-session-log-deepseek::environmentQueryMaxOutputBytes": {
+      "status": "excluded",
+      "reason": "DeepSeek session-log environment query output cap, not local Desktop archive size."
+    },
+    "dsh-session-log-deepseek::environmentQueryTimeoutMillis": {
+      "status": "excluded",
+      "reason": "DeepSeek session-log environment query deadline, not Desktop chat or recovery timeout."
+    },
     "dsh-session-log-deepseek::maxBytes": {
       "status": "excluded",
       "reason": "Upstream DSH gap: @deepseek-ai/dsh-session-log-deepseek marks only enabled as .volatile() and leaves maxBytes non-volatile, so DSH settings.mutate() rejects writes to maxBytes."
+    },
+    "dsh-subagent::maxActiveSubagents": {
+      "status": "implemented",
+      "anchor": {
+        "file": "app/ui/src/engine-settings/schema.js",
+        "pattern": "maxActiveSubagents"
+      },
+      "note": "Exposed in Classic Agent mode via SubagentDetailForm; intentionally disabled by policy in Bot mode."
+    },
+    "dsh-subagent::maxDepth": {
+      "status": "implemented",
+      "anchor": {
+        "file": "app/ui/src/engine-settings/schema.js",
+        "pattern": "maxDepth"
+      },
+      "note": "Exposed in Classic Agent mode via SubagentDetailForm; intentionally disabled by policy in Bot mode."
+    },
+    "dsh-system-prompt::includeHarnessIdentity": {
+      "status": "excluded",
+      "reason": "Runtime identity guidance is host-owned, not configurable from Desktop."
+    },
+    "dsh-system-prompt::includeRuntimeContext": {
+      "status": "excluded",
+      "reason": "Host-owned context section is separate from the configurable Bot role."
+    },
+    "dsh-system-prompt::personaPrefix": {
+      "status": "excluded",
+      "reason": "Deployment-wide strict template before host guidance, not Bot instructions."
+    },
+    "dsh-system-prompt::personaSuffix": {
+      "status": "excluded",
+      "reason": "Deployment-wide strict template after host guidance, not Bot instructions."
+    },
+    "dsh-system-prompt::toolOrder": {
+      "status": "excluded",
+      "reason": "Host tool declaration ordering; invalid arbitrary values can break assembly without adding capabilities."
+    },
+    "dsh-text-to-speech::defaultProvider": {
+      "status": "excluded",
+      "reason": "Selects a Harness Web speech provider. Desktop owns read-aloud and audio preferences without exposing this routing selector."
+    },
+    "dsh-text-to-speech::voice": {
+      "status": "excluded",
+      "reason": "Harness Web speech voice configuration key. Desktop owns its read-aloud voice preferences rather than writing this upstream schema."
+    },
+    "dsh-timeline::allowTodo": {
+      "status": "excluded",
+      "reason": "This controls whether the timeline creates its own to-do items. Desktop does not mount the separate Harness timeline plugin."
+    },
+    "dsh-timeline::autoOpenSidebar": {
+      "status": "excluded",
+      "reason": "This controls whether the timeline opens its sidebar automatically. Desktop does not mount the separate Harness timeline plugin."
+    },
+    "dsh-timeline::intervalMs": {
+      "status": "excluded",
+      "reason": "This controls the timeline scheduler interval. Desktop does not mount the separate Harness timeline plugin."
+    },
+    "dsh-timeline::language": {
+      "status": "excluded",
+      "reason": "This controls the language for generated reports. Desktop does not mount the separate Harness timeline plugin."
+    },
+    "dsh-timeline::levelPrompts": {
+      "status": "excluded",
+      "reason": "This controls prompts for report levels. Desktop does not mount the separate Harness timeline plugin."
+    },
+    "dsh-timeline::maxConcurrent": {
+      "status": "excluded",
+      "reason": "This controls the timeline job concurrency limit. Desktop does not mount the separate Harness timeline plugin."
+    },
+    "dsh-timeline::maxResponseBytes": {
+      "status": "excluded",
+      "reason": "This controls the report response byte limit. Desktop does not mount the separate Harness timeline plugin."
+    },
+    "dsh-timeline::maxTasks": {
+      "status": "excluded",
+      "reason": "This controls the timeline task limit. Desktop does not mount the separate Harness timeline plugin."
+    },
+    "dsh-timeline::maxTrees": {
+      "status": "excluded",
+      "reason": "This controls the report-tree limit. Desktop does not mount the separate Harness timeline plugin."
+    },
+    "dsh-timeline::progressDecimals": {
+      "status": "excluded",
+      "reason": "This controls report progress precision. Desktop does not mount the separate Harness timeline plugin."
+    },
+    "dsh-timeline::reminderIterations": {
+      "status": "excluded",
+      "reason": "This controls the reminder iteration limit. Desktop does not mount the separate Harness timeline plugin."
+    },
+    "dsh-timeline::reportMaxTokens": {
+      "status": "excluded",
+      "reason": "This controls the report token cap. Desktop does not mount the separate Harness timeline plugin."
+    },
+    "dsh-timeline::reportReasoningEffort": {
+      "status": "excluded",
+      "reason": "This controls report-generation reasoning effort. Desktop does not mount the separate Harness timeline plugin."
+    },
+    "dsh-timeline::reportsEnabled": {
+      "status": "excluded",
+      "reason": "This controls whether the timeline runs report generation. Desktop does not mount the separate Harness timeline plugin."
+    },
+    "dsh-timeline::rollupFactors": {
+      "status": "excluded",
+      "reason": "This controls report rollup factors. Desktop does not mount the separate Harness timeline plugin."
+    },
+    "dsh-timeline::segmentedProgress": {
+      "status": "excluded",
+      "reason": "This controls whether report progress is segmented. Desktop does not mount the separate Harness timeline plugin."
+    },
+    "dsh-timeline::summaryPrompt": {
+      "status": "excluded",
+      "reason": "This controls the report summary prompt. Desktop does not mount the separate Harness timeline plugin."
+    },
+    "dsh-timeline::taskPrompt": {
+      "status": "excluded",
+      "reason": "This controls the timeline task prompt. Desktop does not mount the separate Harness timeline plugin."
+    },
+    "dsh-timeline::timeoutMs": {
+      "status": "excluded",
+      "reason": "This controls the timeline task deadline. Desktop does not mount the separate Harness timeline plugin."
+    },
+    "dsh-web-deepseek-api::count": {
+      "status": "implemented",
+      "anchor": {
+        "file": "app/ui/src/engine-settings/schema.js",
+        "pattern": "'web-deepseek-api:count'"
+      }
+    },
+    "dsh-web-deepseek-api::fetchApiKeyEnv": {
+      "status": "implemented",
+      "location": "Settings -> Tools -> Web search",
+      "anchor": {
+        "file": "app/ui/src/engine-settings/web-search.js",
+        "pattern": "fetchApiKeyEnv"
+      },
+      "note": "Surfaced in Settings -> Tools -> Web search with credential allowlist protection."
+    },
+    "dsh-web-deepseek-api::fetchBaseURL": {
+      "status": "implemented",
+      "location": "Settings -> Tools -> Web search",
+      "anchor": {
+        "file": "app/ui/src/engine-settings/web-search.js",
+        "pattern": "fetchBaseURL"
+      },
+      "note": "Surfaced as a custom-endpoint indicator in Settings -> Tools -> Web search without exposing internal DSH namespace names."
+    },
+    "dsh-web-deepseek-api::fetchBilling": {
+      "status": "implemented",
+      "anchor": {
+        "file": "app/ui/src/engine-settings/schema.js",
+        "pattern": "fetchBilling"
+      }
+    },
+    "dsh-web-deepseek-api::searchApiKeyEnv": {
+      "status": "implemented",
+      "location": "Settings -> Tools -> Web search",
+      "anchor": {
+        "file": "app/ui/src/engine-settings/web-search.js",
+        "pattern": "searchApiKeyEnv"
+      },
+      "note": "Surfaced in Settings -> Tools -> Web search with credential allowlist protection."
+    },
+    "dsh-web-deepseek-api::searchBaseURL": {
+      "status": "implemented",
+      "location": "Settings -> Tools -> Web search",
+      "anchor": {
+        "file": "app/ui/src/engine-settings/web-search.js",
+        "pattern": "searchBaseURL"
+      },
+      "note": "Surfaced as a custom-endpoint indicator in Settings -> Tools -> Web search without exposing internal DSH namespace names."
+    },
+    "dsh-web-deepseek-api::searchBilling": {
+      "status": "implemented",
+      "anchor": {
+        "file": "app/ui/src/engine-settings/schema.js",
+        "pattern": "searchBilling"
+      }
+    },
+    "dsh-web-deepseek-api::searchRequestsPerSecond": {
+      "status": "implemented",
+      "anchor": {
+        "file": "app/ui/src/engine-settings/schema.js",
+        "pattern": "searchRequestsPerSecond"
+      }
+    },
+    "dsh-web-deepseek-api::sendOriginalQuestion": {
+      "status": "implemented",
+      "anchor": {
+        "file": "app/ui/src/engine-settings/schema.js",
+        "pattern": "sendOriginalQuestion"
+      }
+    },
+    "dsh-web-fetch-http::maxBodyChars": {
+      "status": "excluded",
+      "reason": "Upstream DSH gap: @deepseek-ai/dsh-web-fetch-http does not mark its Config fields .volatile(), so DSH settings.describe() omits the namespace and settings.mutate() rejects writes."
+    },
+    "dsh-web-fetch-http::maxRedirects": {
+      "status": "excluded",
+      "reason": "Upstream DSH gap: @deepseek-ai/dsh-web-fetch-http does not mark its Config fields .volatile(), so DSH settings.describe() omits the namespace and settings.mutate() rejects writes."
+    },
+    "dsh-web-fetch-http::maxResponseBytes": {
+      "status": "excluded",
+      "reason": "Upstream DSH gap: @deepseek-ai/dsh-web-fetch-http does not mark its Config fields .volatile(), so DSH settings.describe() omits the namespace and settings.mutate() rejects writes."
+    },
+    "dsh-web-fetch-http::timeoutMs": {
+      "status": "excluded",
+      "reason": "Upstream DSH gap: @deepseek-ai/dsh-web-fetch-http does not mark its Config fields .volatile(), so DSH settings.describe() omits the namespace and settings.mutate() rejects writes."
+    },
+    "dsh-web-fetch-http::userAgent": {
+      "status": "excluded",
+      "reason": "Upstream DSH gap: @deepseek-ai/dsh-web-fetch-http does not mark its Config fields .volatile(), so DSH settings.describe() omits the namespace and settings.mutate() rejects writes."
+    },
+    "dsh-web-search-deepseek::apiKey": {
+      "status": "implemented",
+      "location": "Settings -> Tools -> Web search",
+      "anchors": [
+        {
+          "file": "app/ui/src/engine-settings/web-search.js",
+          "pattern": "fallbackField: legacySecretField"
+        },
+        {
+          "file": "app/ui/src/engine-settings/web-search.js",
+          "pattern": "data-credential-toggle"
+        }
+      ]
+    },
+    "dsh-web-search-deepseek::apiKeyEnv": {
+      "status": "implemented",
+      "location": "Settings -> Tools -> Web search",
+      "anchor": {
+        "file": "app/ui/src/engine-settings/web-search.js",
+        "pattern": "'web-search-deepseek:apiKeyEnv'"
+      }
+    },
+    "dsh-web-search-deepseek::apiVersion": {
+      "status": "implemented",
+      "location": "Settings -> Tools -> Web search",
+      "anchors": [
+        {
+          "file": "app/ui/src/engine-settings/web-search.js",
+          "pattern": "legacyFieldNames.has('apiVersion')"
+        },
+        {
+          "file": "app/ui/src/engine-settings/web-search.js",
+          "pattern": "'web-search-deepseek:apiVersion'"
+        }
+      ]
+    },
+    "dsh-web-search-deepseek::baseURL": {
+      "status": "implemented",
+      "location": "Settings -> Tools -> Web search",
+      "anchor": {
+        "file": "app/ui/src/engine-settings/web-search.js",
+        "pattern": "'web-search-deepseek:baseURL'"
+      }
+    },
+    "dsh-web-search-deepseek::maxTokens": {
+      "status": "implemented",
+      "location": "Settings -> Tools -> Web search",
+      "anchors": [
+        {
+          "file": "app/ui/src/engine-settings/web-search.js",
+          "pattern": "legacyFieldNames.has('maxTokens')"
+        },
+        {
+          "file": "app/ui/src/engine-settings/web-search.js",
+          "pattern": "'web-search-deepseek:maxTokens'"
+        }
+      ]
+    },
+    "dsh-web-search-deepseek::maxUses": {
+      "status": "implemented",
+      "anchor": {
+        "file": "app/ui/src/engine-settings/schema.js",
+        "pattern": "'web-search-deepseek:maxUses'"
+      }
+    },
+    "dsh-web-search-deepseek::model": {
+      "status": "implemented",
+      "location": "Settings -> Tools -> Web search",
+      "anchors": [
+        {
+          "file": "app/ui/src/engine-settings/web-search.js",
+          "pattern": "legacyFieldNames.has('model')"
+        },
+        {
+          "file": "app/ui/src/engine-settings/web-search.js",
+          "pattern": "'web-search-deepseek:model'"
+        }
+      ]
+    },
+    "dsh-web::fetchProvider": {
+      "status": "implemented",
+      "anchor": {
+        "file": "app/ui/src/engine-settings/schema.js",
+        "pattern": "fetchProvider"
+      }
+    },
+    "dsh-web::searchProvider": {
+      "status": "implemented",
+      "anchor": {
+        "file": "app/ui/src/engine-settings/schema.js",
+        "pattern": "searchProvider"
+      }
     }
   },
   "excludedSchemaPackages": {

@@ -36,19 +36,11 @@ nodeTest('the main plugin loads without the optional code-mode entry', async () 
   assert.equal(typeof plugin.apply, 'function')
 })
 
-nodeTest('the code-mode entry loads or reports its minimum host and missing packages', async () => {
-  if (!skip) {
-    assert.equal(typeof codeMode.apply, 'function')
-    return
-  }
-  await assert.rejects(import('../code-mode.js'), error => {
-    assert.match(error.message, /code-mode requires DSH >= 0\.2\.2-rc\.1/)
-    for (const name of missingExecutors) assert.ok(error.message.includes(name))
-    assert.notEqual(error.code, 'ERR_MODULE_NOT_FOUND')
-    return true
-  })
-  const plugin = await import('../plugin.js')
-  await assert.rejects(plugin.apply({}, { codeMode: { enabled: true } }), /code-mode requires DSH >= 0\.2\.2-rc\.1/)
+nodeTest('the public CodeMode entry loads the RC.2 registry without the former native executor', async () => {
+  const plugin = await import('../code-mode.js')
+  assert.equal(typeof plugin.apply, 'function')
+  assert.equal(typeof plugin.createFallbackRegistry, 'function')
+  assert.equal(typeof plugin.createFallbackRegistry().getAll, 'function')
 })
 
 const fixture = JSON.parse(readFileSync(new URL('./fixtures/code-mode-tools.json', import.meta.url)))

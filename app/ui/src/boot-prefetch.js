@@ -1,17 +1,12 @@
-// Cold-start prefetch: overlaps the initial `POST api/bot` (`state`) AND the initial DM
-// `/api/bot/session` stream with locale chunk loading and initial React mount so cold start
-// renders Sidebar + Chat + messages in one pass instead of a 3-step serial waterfall.
+// The roster request can overlap locale loading. The mounted chat opens its own
+// session follow once it knows which conversation to display.
 import { call } from '../../../ds-bot/src/client/api.js'
 import { SESSION_STORAGE, STORAGE } from '../../../ds-bot/src/client/storage.js'
 import { currentPart } from '../../../ds-bot/src/client/text.js'
 
-const PREFETCH_SESSION_TTL_MS = 5_000
-const INITIAL_SESSION_PAGE_SIZE = 40
-const MAX_PREFETCH_FRAMES = 512
-
 let pendingState = null
-let prefetchedSession = null
 
+// Pure initial selection remains available after the roster has loaded; it never opens a session.
 function readStorageSafe(key, area = 'local') {
   if (typeof key !== 'string' || !key) return null
   try {
@@ -39,99 +34,17 @@ export function predictInitialDmSession(state) {
   return main ? currentPart(main) : null
 }
 
-function startSessionPrefetch(sessionId, openFollow) {
-  if (!sessionId || prefetchedSession !== null || typeof openFollow !== 'function') return
-  const buffer = []
-  let listener = null
-  let afterFn = null
-  let closed = false
-  let timer = null
-  let entry = null
-  const handle = openFollow({
-    sessionId,
-    max: INITIAL_SESSION_PAGE_SIZE,
-    after: () => afterFn?.(),
-  }, (event, data) => {
-    if (closed) return
-    if (listener) {
-      listener(event, data)
-      return
-    }
-    if (buffer.length >= MAX_PREFETCH_FRAMES) {
-      entry?.dispose()
-      return
-    }
-    buffer.push([event, data])
-  })
-  entry = {
-    sessionId,
-    handle,
-    buffer,
-    claim(onEvent, after) {
-      if (timer !== null) {
-        clearTimeout(timer)
-        timer = null
-      }
-      if (prefetchedSession === entry) prefetchedSession = null
-      afterFn = after ?? null
-      listener = onEvent
-      const queued = buffer.splice(0, buffer.length)
-      return { handle, queued }
-    },
-    dispose() {
-      if (timer !== null) {
-        clearTimeout(timer)
-        timer = null
-      }
-      if (prefetchedSession === entry) prefetchedSession = null
-      if (!closed && !listener) {
-        closed = true
-        buffer.length = 0
-        handle.close()
-      }
-    },
-  }
-  timer = setTimeout(() => entry.dispose(), PREFETCH_SESSION_TTL_MS)
-  prefetchedSession = entry
-}
-
-export function startInitialStatePrefetch(locale, openFollow) {
+export function startInitialStatePrefetch(locale) {
   if (pendingState !== null) return pendingState.promise
-  const entry = { locale: locale || 'en', promise: null, discarded: false }
-  const promise = call('state', {
-    since: -1,
-    models: '',
-    live: undefined,
-    locale: entry.locale,
-    avatars: 'ref',
-  })
-  entry.promise = promise
-  promise.then((value) => {
-    if (entry.discarded) return
-    const sid = predictInitialDmSession(value)
-    if (sid) startSessionPrefetch(sid, openFollow)
-  }, () => {})
-  pendingState = entry
+  const lang = locale || 'en'
+  const promise = call('state', { since: -1, models: '', locale: lang, avatars: 'ref' })
+  void promise.catch(() => {})
+  pendingState = { locale: lang, promise }
   return promise
 }
 
 export function consumeInitialStatePrefetch(locale) {
-  if (pendingState === null) return null
   const entry = pendingState
   pendingState = null
-  if (entry.locale !== (locale || 'en')) {
-    entry.discarded = true
-    prefetchedSession?.dispose()
-    return null
-  }
-  return entry.promise
-}
-
-export function claimPrefetchedSessionFollow(sessionId, { parent, mode, onEvent, after }) {
-  if (!prefetchedSession || parent || mode) return null
-  if (prefetchedSession.sessionId !== sessionId) {
-    prefetchedSession.dispose()
-    return null
-  }
-  return prefetchedSession.claim(onEvent, after)
+  return entry?.locale === (locale || 'en') ? entry.promise : null
 }

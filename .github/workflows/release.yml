@@ -42,10 +42,12 @@ concurrency:
   group: release
   cancel-in-progress: false
 
+# Upstream release jobs are a different trust domain than fork builds.
 jobs:
   # Fast pre-flight gate (~5-10 s) so invalid tags, mismatched versions, or unfinished release
   # Milestones fail immediately, and decides whether Android APK needs rebuilding.
   validate:
+    if: github.repository == 'Fei-Craft/DS-Bot'
     name: Validate release metadata
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -230,6 +232,7 @@ jobs:
           } | tee -a "$GITHUB_OUTPUT"
 
   publish:
+    if: github.repository == 'Fei-Craft/DS-Bot'
     name: Check and publish
     needs: validate
     runs-on: ubuntu-latest
@@ -298,6 +301,7 @@ jobs:
           gh release upload "$TAG" "ds-bot-$(node -p "require('./package.json').version").tgz" --clobber
 
   app-windows:
+    if: github.repository == 'Fei-Craft/DS-Bot'
     name: Desktop app installer (Windows)
     needs: validate
     runs-on: windows-latest
@@ -379,6 +383,7 @@ jobs:
           compression-level: 0
 
   app-macos-arm64:
+    if: github.repository == 'Fei-Craft/DS-Bot'
     name: Desktop app zip (macOS arm64)
     needs: validate
     runs-on: macos-latest
@@ -460,6 +465,7 @@ jobs:
   # Once both downloads and app-macos-x64 finish, downloads-macos-x64 attaches the zip and
   # idempotently refreshes the download table and SHA256SUMS.txt.
   app-macos-x64:
+    if: github.repository == 'Fei-Craft/DS-Bot'
     name: Desktop app zip (macOS x64)
     needs: validate
     runs-on: macos-26-intel
@@ -537,6 +543,7 @@ jobs:
           compression-level: 0
 
   app-linux:
+    if: github.repository == 'Fei-Craft/DS-Bot'
     name: Desktop app packages (Linux x64)
     needs: validate
     runs-on: ubuntu-latest
@@ -627,7 +634,7 @@ jobs:
   app-android:
     name: Phone app (Android)
     needs: validate
-    if: needs.validate.outputs.build_android == 'true'
+    if: github.repository == 'Fei-Craft/DS-Bot' && (needs.validate.outputs.build_android == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 60
     defaults:
@@ -748,7 +755,7 @@ jobs:
     name: Download table, checksums and Latest
     needs: [validate, publish, app-windows, app-macos-arm64, app-linux, app-android]
     if: >-
-      ${{ !cancelled() &&
+      ${{ github.repository == 'Fei-Craft/DS-Bot' && !cancelled() &&
           needs.validate.result == 'success' &&
           needs.publish.result == 'success' &&
           needs.app-windows.result == 'success' &&
@@ -839,7 +846,7 @@ jobs:
   downloads-macos-x64:
     name: Attach macOS x64 zip and refresh checksums
     needs: [validate, downloads, app-macos-x64]
-    if: ${{ !cancelled() && needs.downloads.result == 'success' && needs.app-macos-x64.result == 'success' }}
+    if: ${{ github.repository == 'Fei-Craft/DS-Bot' && (!cancelled() && needs.downloads.result == 'success' && needs.app-macos-x64.result == 'success') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:

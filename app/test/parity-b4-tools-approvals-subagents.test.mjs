@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
-import { build } from 'esbuild'
+import { buildDesktopTest as build } from './helpers/desktop-test-build.mjs'
 
 const appDir = fileURLToPath(new URL('..', import.meta.url))
 const approvalCardCss = readFileSync(new URL('../../ds-bot/src/client/approval-card.js', import.meta.url), 'utf8')

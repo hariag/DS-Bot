@@ -28,14 +28,14 @@ function fixture(t) {
   }
   const rt = {
     home, teamTools: [], groupOwners:new Map(), state: { revision: 1, exchanges:[], works:{}, rooms: { group: { id:'group', name:'Group', members: ['one','two'], sessions:{}, seen:{} } }, bots: { one: { name:'One' }, two: { name:'Two' } } },
-    ctx: { sessionController:{ resolveAgent:async id=>({agent:agentFor(id)}) }, sessions:{flush:async()=>{}},
+    ctx: { sessions:{flush:async()=>{}},
       effect(fn) { const dispose = fn(); effects.push(dispose) }, connection: { fetch: { register(route) { routes.push(route); return () => {} } } } },
-    resolveAgent: async id => agentFor(id),
     onHomeDrain(fn) { drains.push(fn) }, async load() {}, readOnly() {}, requireHomeLock() {}, warn(...args) { console.log(...args) },
     addInboxSource(fn) { inboxSources.add(fn); return () => inboxSources.delete(fn) },
     botOf:id=>Object.hasOwn(rt.state.bots,id)?{id,...rt.state.bots[id]}:undefined,
     selfOf:id=>id==='group-one'?'one':id==='group-two'?'two':id==='chat-one'?'one':id==='chat-two'?'two':undefined,
     roomOf:id=>Object.hasOwn(rt.state.rooms,id)?rt.state.rooms[id]:undefined,
+    resolveAgent:async id=>agentFor(id),
     chatOf:id=>`chat-${id}`, ensureGroupTaskSession:async(roomId,botId)=>{
       const sessionId=`${roomId}-${botId}`;rt.state.rooms[roomId].sessions[botId]=sessionId;rt.groupOwners.set(sessionId,{botId,roomId});return sessionId
     }, ensureCapabilities:async()=>{}, hideBotUnusedTools(){}, save:async()=>{},
@@ -319,8 +319,7 @@ test('a reviewer can finish a restart-held card only after its original input is
 
   const original = deliveries[1].message
   const event = { type:'user/message', seq:0, data:structuredClone(original) }
-  const getTarget = await rt.ctx.sessionController.resolveAgent('chat-two')
-  const session = getTarget.agent.session
+  const session = (await rt.resolveAgent('chat-two')).session
   Object.assign(session, { seq:1, inheritedEventCount:0, eventAt:seq => seq === 0 ? event : undefined })
   rt.ctx.sessions.get = sid => sid === session.id ? session : undefined
   let persisted = { ...event, data:{ ...event.data, source:{ ...event.data.source, note:'different input' } } }
@@ -1033,12 +1032,12 @@ test('no private Bot is needed to block direct board path reads by a Bot', async
   }
   installPrivacy(rt)
   const next = () => 'allowed'
-  const read = (id, file_path) => hook({ name:'read', agent:{ id }, arguments:{ file_path } }, next)
-  await assert.rejects(read('bot-session', '/safe/bot/board-v1/tasks.sqlite'), /host state/)
-  await assert.rejects(read('bot-session', '/safe/bot/board-v1/tasks.sqlite-wal'), /host state/)
-  await assert.rejects(hook({ name:'bash', agent:{ id:'bot-session' }, arguments:{ command:'cat /safe/bot/board-v1/tasks.sqlite' } }, next), /host state/)
-  assert.equal(await read('bot-session', '/work/board-v1/tasks.sqlite'), 'allowed', 'unrelated workspace data remains readable')
-  assert.equal(await read('instance-user', '/safe/bot/board-v1/tasks.sqlite'), 'allowed')
+  const denied = /cannot read or modify DS Bot host state/
+  await assert.rejects(hook({ name:'read', agent:{ id:'bot-session' }, arguments:{ file_path:'/safe/bot/board-v1/tasks.sqlite' } }, next), denied)
+  await assert.rejects(hook({ name:'read', agent:{ id:'bot-session' }, arguments:{ file_path:'/safe/bot/board-v1/tasks.sqlite-wal' } }, next), denied)
+  assert.equal(await hook({ name:'read', agent:{ id:'bot-session' }, arguments:{ file_path:'/work/board-v1/tasks.sqlite' } }, next), 'allowed', 'unrelated workspace data remains readable')
+  await assert.rejects(hook({ name:'bash', agent:{ id:'bot-session' }, arguments:{ command:'cat /safe/bot/board-v1/tasks.sqlite' } }, next), denied)
+  assert.equal(await hook({ name:'read', agent:{ id:'instance-user' }, arguments:{ file_path:'/safe/bot/board-v1/tasks.sqlite' } }, next), 'allowed')
 })
 
 test('release endpoints create, order, assign, start and cancel a release', async t => {

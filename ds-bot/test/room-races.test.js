@@ -240,3 +240,28 @@ test('a team saved with a deleted Bot in a group, even as its admin, loads witho
   assert.deepEqual([rt.state.rooms.r1.members, rt.state.rooms.r1.admin], [['a', 'b'], null])
   assert.deepEqual([saved().rooms.r1.members, saved().rooms.r1.admin], [['a', 'b'], null])
 })
+
+test('room capacity supports the 13-role roster and enforces the 16-member limit', async (t) => {
+  const team = structuredClone(TEAM)
+  const ids = Array.from({ length: 17 }, (_, n) => `member-${n + 1}`)
+  for (const [n, id] of ids.entries()) {
+    team.bots[id] = { id, name: `Fixture Bot ${n + 1}`, role: 'Fixture', sessionId: id, createdAt: n + 10 }
+  }
+  const { rt, saved, stop } = await start(team)
+  t.after(stop)
+  const roster = ids.slice(0, 13)
+  const room = await rt.createRoom({ name: 'Role roster', members: [...roster, roster[0]] })
+  assert.deepEqual(room.members, roster, 'thirteen distinct roles fit and duplicate IDs do not count')
+  assert.deepEqual(saved().rooms[room.id].members, roster)
+  const full = ids.slice(0, 16)
+  await rt.updateRoom(room.id, { add: ids.slice(13, 16) })
+  assert.deepEqual(saved().rooms[room.id].members, full, 'expansion to sixteen is persisted')
+
+  const before = saved().revision
+  await assert.rejects(rt.updateRoom(room.id, { add: [ids[16]] }), /holds at most 16 Bots/)
+  await assert.rejects(rt.createRoom({ name: 'Over capacity', members: ids }), /holds at most 16 Bots/)
+  assert.deepEqual(rt.state.rooms[room.id].members, full)
+  assert.deepEqual(saved().rooms[room.id].members, full)
+  assert.equal(saved().revision, before, 'over-capacity changes do not commit')
+  assert.ok(!Object.values(saved().rooms).some(entry => entry.name === 'Over capacity'))
+})

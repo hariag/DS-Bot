@@ -394,16 +394,18 @@ test('slack: a rejecting onMessage is contained at the dispatch boundary and lat
   })
   const envelope = (payload, id) => ({ envelope_id: id, type: 'events_api', payload: { type: 'event_callback', event: payload } })
   const ws = await until(() => fake.sockets[0])
-  fake.push(ws, envelope({ type: 'message', channel_type: 'im', channel: 'D1', user: 'U2', text: 'boom', ts: '1.0' }, 'e-first'))
+  const retryable = { type: 'message', channel_type: 'im', channel: 'D1', user: 'U2', text: 'boom', ts: '1.0' }
+  fake.push(ws, envelope(retryable, 'e-first'))
   fake.push(ws, envelope({ type: 'message', channel_type: 'im', channel: 'D1', user: 'U2', text: 'fine', ts: '2.0' }, 'e-second'))
   const done = await until(() => delivered.length === 1)
   assert.ok(done, 'the event after the throwing one still arrives')
   assert.equal(delivered[0].text, 'fine')
-  // Explicit sync point: BOTH envelopes — the throwing one and the good one —
-  // are acked before the rejection assertion, so a swallowed rejection cannot
-  // hide behind an ack that simply never happened yet.
-  const acked = await until(() => fake.acks.includes('e-first') && fake.acks.includes('e-second'))
-  assert.ok(acked, 'slack acked both the throwing envelope and the clean one')
+  assert.ok(await until(() => fake.acks.includes('e-second')), 'the next accepted event is acknowledged')
+  assert.ok(!fake.acks.includes('e-first'), 'a failed handoff must stay retryable')
+  fake.push(ws, envelope(retryable, 'e-first-retry'))
+  assert.ok(await until(() => fake.acks.includes('e-first-retry')), 'a successful retry is acknowledged')
+  assert.deepEqual(delivered.map(message => message.text), ['fine', 'boom'])
+  assert.ok(!fake.acks.includes('e-first'), 'only the successful retry received an acknowledgement')
   assert.deepEqual(unhandled, [], 'no unhandled rejection escapes the adapter')
 })
 

@@ -39,7 +39,7 @@ function preferred(a, b) {
 function installSuffix({ platform, arch, appImage }) {
   if (platform === 'win32' && arch === 'x64') return 'win-x64.exe'
   if (platform === 'darwin' && (arch === 'x64' || arch === 'arm64')) return `mac-${arch}.zip`
-  if (platform === 'linux' && arch === 'x64') return appImage ? 'linux-x64.AppImage' : 'linux-amd64.deb'
+  if (platform === 'linux' && arch === 'x64') return appImage ? 'linux-x86_64.AppImage' : 'linux-amd64.deb'
   return null
 }
 
@@ -82,7 +82,9 @@ export function forkReleaseResolver({ current, platform, arch, appImage, fetch }
         if (candidate.base === installed.base && candidate.stamp !== null && installed.stamp === null) unavailable = true
         const newer = candidate.base === installed.base
           ? candidate.stamp !== null && installed.stamp !== null && laterStamp(candidate.stamp, installed.stamp)
-          : isEligibleUpdate(candidate.base, installed.base, channel)
+          // The fork does not switch an installed alpha to a bare build of the same core.
+          : !(installed.pre && !candidate.pre && installed.base.split('-')[0] === candidate.base)
+            && isEligibleUpdate(candidate.base, installed.base, channel)
         if (!newer) continue
         const version = tag.slice(1)
         const names = new Set([candidate.base, version].map(v => `DS-Bot-${v}-${suffix}`))
