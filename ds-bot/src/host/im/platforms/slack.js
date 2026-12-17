@@ -299,7 +299,7 @@ export default {
       if (acknowledged.has(id)) { ack(); return }
       let delivery = handling.get(id)
       if (delivery === undefined) {
-        delivery = Promise.resolve().then(receive).then(accepted => {
+        delivery = enqueueInbound(receive).then(accepted => {
           if (accepted === false) return false
           acknowledged.add(id)
           if (acknowledged.size > RECENT_DELIVERIES) acknowledged.delete(acknowledged.values().next().value)
@@ -411,12 +411,15 @@ export default {
         // timeout (30s) while the status still said ready, so the close gets
         // the bounded terminate() fallback like every other teardown here.
         if (packet.type === 'disconnect') { ack(); closeOrTerminate(next, 4000, 'disconnect'); return }
-        ack()
-        if (packet.type === 'events_api' && packet.payload?.type === 'event_callback') {
-          void enqueueInbound(() => onEvent(packet.payload.event ?? {})).catch(error => env.log?.warn?.('ds-bot im: slack event failed: %s', error?.message ?? error))
+        const payload = packet.payload ?? {}
+        const fallback = envelopeId ? `envelope:${envelopeId}` : `local:${++fallbackSequence}`
+        if (packet.type === 'events_api' && payload.type === 'event_callback') {
+          const key = payload.event_id ? `event:${payload.event_id}` : fallback
+          deliver(key, 'event', () => onEvent(payload.event ?? {}), ack)
         } else if (packet.type === 'interactive') {
-          void enqueueInbound(() => onInteractive(packet.payload ?? {})).catch(error => env.log?.warn?.('ds-bot im: slack action failed: %s', error?.message ?? error))
-        }
+          const key = payload.trigger_id ? `action:${payload.trigger_id}` : fallback
+          deliver(key, 'action', () => onInteractive(payload), ack)
+        } else ack()
       })
       next.addEventListener('close', () => {
         // The identity checks come first: a close event on a torn-down socket
