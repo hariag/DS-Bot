@@ -12,7 +12,6 @@ import { ToolResultPruner } from '@deepseek-ai/dsh-compaction-tool-result-pruner
 import { imageOffloadProjection } from '@deepseek-ai/dsh-compaction-image-offload/projection'
 import { LocalJobRegistry } from '@deepseek-ai/dsh-jobs-local'
 import { createToolResultMessage, createUserMessage, LlmAdapter } from '@deepseek-ai/dsh-llm'
-import { PtcRuntime } from '@deepseek-ai/dsh-ptc-runtime'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import { releasedV4SessionFormatCodec } from '@deepseek-ai/dsh-session-format-v3-to-v4'
 import { SessionPersistenceCorruptionError } from '@deepseek-ai/dsh-session-persistence'
@@ -21,7 +20,6 @@ import { TokenMeter } from '@deepseek-ai/dsh-token-meter'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import * as toolJobs from '@deepseek-ai/dsh-tool-jobs'
 import { createRuntime } from '../index.js'
-import { CodeModeExecutor } from '../src/host/code-mode.js'
 import { mountBrowserPlugin } from '../src/host/browser/mount.js'
 import {
   diagnoseV4Log,
@@ -453,6 +451,15 @@ test('fail-all diagnostics report multiple distinct violations in one pass and r
 })
 
 test('host prevention: CodeModeExecutor refuses tool/call and tool/result appends when turn or step is closed', async (t) => {
+  // RC.3 owns tool/call and tool/result logging. Only the 0.2.x executor appends them here.
+  try {
+    import.meta.resolve('@deepseek-ai/dsh-tool-executor-native')
+  } catch (error) {
+    if (error.code !== 'ERR_MODULE_NOT_FOUND') throw error
+    return t.skip('Requires the legacy DSH native tool executor')
+  }
+  const { CodeModeExecutor } = await import('../src/host/code-mode.js')
+  const { PtcRuntime } = await import('@deepseek-ai/dsh-ptc-runtime')
   const ctx = new Context()
   t.after(() => ctx.fiber.dispose())
   await mountAgentLoopTestDependencies(ctx)
@@ -708,6 +715,11 @@ test('live DSH runtime contract: cancelling an in-flight background job wait and
     await new Promise(resolve => setTimeout(resolve, 15))
   }
   await agent.whenIdle()
+  const afterCancel = agent.session.snapshotEvents().filter(event => event.seq > cancelledEnd.seq)
+  const wakeStart = afterCancel.findIndex(event => event.type === 'turn/start')
+  assert.ok(wakeStart >= 0, 'the late settlement must wake a new turn')
+  assert.equal(afterCancel.slice(0, wakeStart).some(event => event.type === 'tool/call' || event.type === 'tool/result'), false,
+    'no tool/call or tool/result may be appended between the cancelled turn and the wakeup turn')
   await root.sessions.flush(agent.session)
   const { location } = await root.sessionPersistence.stat(sessionId)
   await root.fiber.dispose()
@@ -750,7 +762,7 @@ test('host prevention: parts.js pre-step skips mid-turn pruning when signal is a
     },
   }
   const tokenMeter = {
-    measure: () => ({ totalTokens: 48_000, nodes: [{ seq: 0, tokens: 1_000 }, { seq: 1, tokens: 47_000 }] }),
+    measure: () => ({ totalTokens: 24_000, nodes: [{ seq: 0, tokens: 1_000 }, { seq: 1, tokens: 23_000 }] }),
   }
   ctx = fakeContext({
     services: {
@@ -768,7 +780,8 @@ test('host prevention: parts.js pre-step skips mid-turn pruning when signal is a
     get: () => ({ id: 'ws-1', path: home }),
     list: () => [{ id: 'ws-1', path: home }],
   }
-  const rt = createRuntime(ctx, { home })
+  // Cross the mid-turn pruning threshold without forcing a separate hard-limit part switch.
+  const rt = createRuntime(ctx, { home, checkTokens: 12_000 })
   await rt.load()
 
   const preStep = ctx.listeners.get('agent/pre-step').find(fn => /adoptCompaction/.test(String(fn)))
@@ -783,7 +796,7 @@ test('host prevention: parts.js pre-step skips mid-turn pruning when signal is a
     deriveMessages: () => [],
   }
   const aborted = AbortSignal.abort(new Error('cancelled'))
-  await preStep({
+  const decision = await preStep({
     agent: {
       id: 'm1',
       session,
@@ -794,6 +807,7 @@ test('host prevention: parts.js pre-step skips mid-turn pruning when signal is a
     messages: [],
     signal: aborted,
   }, async () => ({ kind: 'continue' }))
+  assert.deepEqual(decision, { kind: 'continue' })
   assert.equal(pruneCalls, 0, 'aborted/closed pre-step must never invoke pruneSession')
 })
 

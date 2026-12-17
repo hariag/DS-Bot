@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { createSource } from '../src/client/sources.js'
 
 // The client reads DSH's UI primitives at run time. A name DSH drops does not fail
 // the build: the call site sees undefined, and a feature gated on it switches off
@@ -17,22 +19,43 @@ const OPTIONAL = {
   projectUserText: 'user text before DSH 0.2.1-alpha.3',
 }
 
-const harness = process.env.DSH_HARNESS
-const frontend = harness === undefined ? undefined
-  : [join(harness, 'node_modules/@deepseek-ai/dsh-web-frontend/dist/assets'), join(harness, 'packages/web/frontend/dist/assets')].find(existsSync)
-
-// The browser bundle hands plugins the primitives module as a frozen namespace object:
-// `"@deepseek-ai/dsh-client-ui-primitives":X`, with `X=Object.freeze(...{__proto__:null,A:a,...})`.
-function hostExports() {
-  for (const file of readdirSync(frontend).filter(name => /^index-.*\.js$/.test(name))) {
-    const source = readFileSync(join(frontend, file), 'utf8')
-    const binding = /"@deepseek-ai\/dsh-client-ui-primitives":([\w$]+)/.exec(source)?.[1]
-    if (binding === undefined) continue
-    const start = source.indexOf(`${binding}=Object.freeze(`)
-    const body = source.slice(start, source.indexOf('},Symbol.toStringTag', start))
-    return new Set([...body.matchAll(/(?:\{__proto__:null,|,)([A-Za-z_$][\w$]*):/g)].map(match => match[1]))
+// Materialize the public client registration with its own registered chunks.
+// Minification and chunk names can change independently of the exported UI.
+async function hostExports() {
+  const { JSDOM } = createRequire(join(process.env.DSH_HARNESS, 'package.json'))('jsdom')
+  const { window } = new JSDOM('<!doctype html>')
+  const previous = { window: globalThis.window, document: globalThis.document }
+  const registrations = []
+  window.__ModuleLoader__ = { load: record => registrations.push(record) }
+  globalThis.window = window
+  globalThis.document = window.document
+  try {
+    await import('@deepseek-ai/dsh-client-ui-primitives/client')
+    const entry = registrations.find(record => !record.chunk && record.id === '@deepseek-ai/dsh-client-ui-primitives')
+    assert.ok(entry, 'the public primitives module did not register')
+    const require = createRequire(import.meta.url)
+    const modules = new Map([
+      ['react', require('react')],
+      ['react/jsx-runtime', require('react/jsx-runtime')],
+      ['react-dom', require('react-dom')],
+      ['@deepseek-ai/dsh-client-store', { createSnapshotStore: createSource, notifySubscribers: listeners => {
+        for (const listener of listeners) listener()
+      } }],
+    ])
+    const load = name => {
+      if (!modules.has(name)) {
+        const chunk = registrations.find(item => item.id === entry.id && item.chunk && `./${item.chunk}` === name)
+        assert.ok(chunk, `unregistered primitives dependency: ${name}`)
+        modules.set(name, chunk.factory(load))
+      }
+      return modules.get(name)
+    }
+    const primitives = entry.factory(load)
+    return new Set(Object.keys(primitives).filter(name => primitives[name] !== undefined))
+  } finally {
+    window.close()
+    Object.assign(globalThis, previous)
   }
-  return undefined
 }
 
 // `import * as ui from '…primitives'` then `ui.Name`, and `import { Name } from '…primitives'` or `export { Name } from '…primitives'`.
@@ -56,9 +79,9 @@ function clientReads() {
   return reads
 }
 
-test('every UI primitive the client reads is one the DSH under test exports, or a listed fallback', { skip: frontend === undefined && 'no DSH web frontend in the harness' }, () => {
-  const exported = hostExports()
-  assert.ok(exported?.size > 100, 'the primitives namespace was not found in the DSH web bundle')
+test('every UI primitive the client reads is one the DSH under test exports, or a listed fallback', async () => {
+  const exported = await hostExports()
+  assert.ok(exported.size > 100, 'the DSH primitives namespace is incomplete')
   const reads = clientReads()
   assert.ok(reads.size > 0)
   const missing = [...reads].filter(([name]) => !exported.has(name) && !(name in OPTIONAL))

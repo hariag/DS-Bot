@@ -2617,18 +2617,20 @@ test('Issue #3442 / PR #3554 P1: a hung flush ends at the confirmation deadline 
     // 2) An abandoned flush that rejects late must never emit an unhandledRejection.
     const rid2 = `hung-flush-reject-${randomUUID()}`
     const body2 = `HUNG-FLUSH-REJECT-${randomUUID()}`
-    const lateReject = Promise.withResolvers()
-    let trapped2 = false
+    let lateReject
     host.root.sessions.flush = async (session) => {
-      if (session?.id === sid && !trapped2 && loggedIn(session, rid2) > 0) {
-        trapped2 = true
+      if (session?.id === sid && !lateReject && loggedIn(session, rid2) > 0) {
+        lateReject = Promise.withResolvers()
         return lateReject.promise
       }
       return origFlush(session)
     }
-    host.rt.sendConfirmWaitMs = 250
+    // The first case measures the deadline. Here leave enough time for
+    // admission on a busy runner so we reject an actual in-flight flush.
+    host.rt.sendConfirmWaitMs = 1_000
     const res2 = await host.postBot('send', { sessionId: chief.id, requestId: rid2, text: body2 })
     delete host.rt.sendConfirmWaitMs
+    assert.ok(lateReject, 'send must reach the second pending flush before timing out')
     assert.equal(res2.body.ok, false)
     assert.equal(res2.body.error.code, 'bot/unavailable')
     assert.equal(res2.body.error.details.requestId, rid2)
