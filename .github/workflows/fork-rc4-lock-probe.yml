@@ -1,0 +1,66 @@
+name: Fork RC4 lockfile probe
+on:
+  push:
+    branches: [chore/aios-rc4-lock-probe-20261217]
+    paths: [.github/workflows/fork-rc4-lock-probe.yml]
+permissions:
+  contents: read
+jobs:
+  resolve:
+    if: github.repository == 'hariag/DS-Bot' && github.ref == 'refs/heads/chore/aios-rc4-lock-probe-20261217'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.24.0'
+      - name: Resolve exact beta package graph without executing package scripts
+        shell: bash
+        env:
+          NPM_CONFIG_REGISTRY: https://registry.npmjs.org/
+          NPM_CONFIG_FETCH_RETRIES: '1'
+          NPM_CONFIG_FETCH_TIMEOUT: '45000'
+        run: |
+          set -Eeuo pipefail
+          test "$(git rev-parse HEAD^)" = ba8d6169c77da2231372c8f620935080866e7d03
+          mkdir -p rc4-lock-output
+          dirs=(ds-bot ds-bot/dev/harness app)
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
+          files={'app/package.json':51,'app/engine/package.json':54,'ds-bot/package.json':14,'ds-bot/dev/harness/package.json':3}
+          pattern=re.compile(r'("@deepseek-ai/dsh(?:-[^"]+)?":\s*"[\^~]?0\.3\.0-rc\.)3(")')
+          for name, expected in files.items():
+              p=Path(name)
+              s,n=pattern.subn(r'\g<1>4\2',p.read_text())
+              assert n==expected,(name,n)
+              p.write_text(s)
+          PY
+          for d in "${dirs[@]}"; do
+            key="${d//\//-}"
+            mv -- "$d/package-lock.json" "$RUNNER_TEMP/$key.rc3.json"
+            (cd "$d"; npm install --package-lock-only --ignore-scripts --strict-peer-deps --legacy-peer-deps=false --no-audit --no-fund)
+            mkdir -p "rc4-lock-output/$d"
+            cp -- "$d/package-lock.json" "rc4-lock-output/$d/package-lock.json"
+          done
+          python3 - <<'PY'
+          import sys,json
+          from pathlib import Path
+          for name in ('ds-bot','ds-bot/dev/harness','app'):
+              file=Path('rc4-lock-output',name,'package-lock.json')
+              pkgs=json.loads(file.read_text())['packages']
+              pinned=[(k,v.get('version')) for k,v in pkgs.items() if 'node_modules/@deepseek-ai/dsh' in k and v.get('version','').startswith('0.3.0-rc.')]
+              assert pinned and all(v=='0.3.0-rc.4' for k,v in pinned), (name,pinned)
+              print(name, len(pkgs), 'exact RC4 packages', len(pinned))
+          PY
+          find rc4-lock-output -type f -print0 | sort -z | xargs -0 sha256sum > rc4-lock-output/SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: rc4-verified-lockfiles
+          path: rc4-lock-output/
+          if-no-files-found: error
+          retention-days: 3
