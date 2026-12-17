@@ -55607,7 +55607,7 @@ body[data-bt-goal="2"] [class*="_scroll"]:has(> [class*="_column"]){padding-top:
 [data-composer-card] button[class*="_primary"]:active:not(:disabled){scale:.9}
 [data-composer-card] button[class*="_primary"] svg{width:14px;height:14px}
 [data-composer-card] button[class*="_primary"]:disabled{display:none!important}
-[data-composer-dock]{display:none!important}
+[data-composer-dock]:not(:has(.bt-btw)){display:none!important}
 @media (hover:none){
   [data-chat-flow-kind=user] [class*="_actions"] button{width:44px;height:44px}
 }
@@ -55641,8 +55641,8 @@ body[data-bt-room] [data-composer-card]:has(button[class*="_primary"]:disabled) 
 [data-bt-news] [class*="_toBottomSlot"]>button{visibility:hidden!important;pointer-events:none!important}
 @media (prefers-reduced-motion:reduce){[class*="_toBottomSlot"]>button{animation:none}}
 .bt-ububble [class*="_markdown"]{color:inherit!important}
-[data-composer-dock]:has(.bt-btw){display:flex!important;flex-direction:column;align-items:center;width:100%;max-width:var(--dsh-composer-card-max-width,748px)}
-[data-composer-dock]:has(.bt-btw)>:not([data-slot="conversation.composer.dock"]){display:none!important}
+[data-composer-dock]:has(.bt-btw){display:flex;flex-direction:column;align-items:center;width:100%;max-width:var(--dsh-composer-card-max-width,748px)}
+[data-composer-dock]:has(.bt-btw)>:not([data-slot="conversation.composer.dock"]){display:none}
 .timeline-dock:has(>.timeline-dock-bar[data-status=done]){display:none!important}
 [data-chain-overlay-fallback="conversation.composer"]:has(~ [data-bt-suppress-takeover]),[data-chain-overlay-fallback="conversation.composer"]:has(~ * [data-bt-suppress-takeover]){display:contents!important}
 body[data-bt-effects=off] :is([data-composer-card],[data-chat-flow-kind=user] [class*="_actions"],[class*="_toBottomSlot"]>button){transition:none!important}
@@ -110051,7 +110051,7 @@ var hasSection = (dsh, id) => (dsh?.sections ?? []).some((row) => row.id === id)
 var dshItem = (dsh, id) => (0, import_react107.createElement)(
   "div",
   { key: id, className: "bt-dsh-item", "data-item": id },
-  dsh.preferences && PREFERENCE_ITEMS.has(id) ? (0, import_react107.createElement)(SettingsPreferences, { id, preferences: dsh.preferences }) : dsh.renderSlot("settings.general.item", { SelectMenu }, { only: id })
+  dsh.preferences && PREFERENCE_ITEMS.has(id) ? (0, import_react107.createElement)(SettingsPreferences, { id, preferences: dsh.preferences }) : dsh.renderSlot(dsh.items?.find((row) => row.id === id)?.slot ?? "settings.general.item", { SelectMenu }, { only: id })
 );
 var PAGE_ICONS = { ...SETTINGS_ICONS, overview: OverviewIcon, account: PersonIcon, shortcuts: KeyboardIcon, appearance: PaletteIcon, models: SlidersIcon, "bot-models": LayersIcon, "local-agents": TerminalIcon, connectors: ConnectorIcon, im: SendIcon, phone: PhoneIcon, api: ApiIcon, capabilities: BlocksIcon, "deepseek-services": WaveIcon, browser: GlobeIcon, "web-search": SearchIcon, plugins: PuzzleIcon, computer: MonitorIcon, schedules: ClockIcon, secrets: KeyIcon, privacy: ShieldIcon, feedback: FeedbackIcon, about: InfoIcon };
 var MEMORY_SIZES = [
@@ -113760,8 +113760,13 @@ var import_react112 = require("react");
 var import_react_dom20 = require("react-dom");
 init_i18n();
 var SETTINGS_ROW_CLASS = "bt-settings-row bt-host-triggerRow";
+var GENERAL_ITEM_SLOTS = [
+  "settings.general.item",
+  ...["display", "interaction", "notifications", "data", "updates"].map((group) => `settings.general.group.${group}.item`)
+];
 var SETTINGS_CHILDREN = {
   "settings.launcher": { kind: "single", scope: "root" },
+  "settings.notice": { kind: "single", scope: "root" },
   "settings.trigger": { kind: "single", scope: "root" },
   "settings.header": { kind: "single", scope: "root" },
   "settings.action": { kind: "list", scope: "root" },
@@ -113769,7 +113774,8 @@ var SETTINGS_CHILDREN = {
   "settings.section": { kind: "list", scope: "root" },
   "settings.section.icon": { kind: "list", scope: "root", inline: true },
   "settings.onboarding": { kind: "list", scope: "root" },
-  "settings.general.item": { kind: "list", scope: "root" }
+  "settings.general.group": { kind: "list", scope: "root" },
+  ...Object.fromEntries(GENERAL_ITEM_SLOTS.map((name) => [name, { kind: "list", scope: "root" }]))
 };
 var SKIPPED_STEPS = /* @__PURE__ */ new Set(["welcome-notice"]);
 var DIALOG_EXIT_MS = 160;
@@ -113819,6 +113825,36 @@ var byOrder = (a, b2) => a.order - b2.order;
 var sectionRows = (entries3) => entries3.map((entry) => ({ id: entry.options.id ?? "", order: entry.options.order ?? 0, label: labelOf(entry.options.label) })).sort(byOrder);
 var itemRows = (entries3) => entries3.map((entry) => ({ id: entry.options.id ?? "", order: entry.options.order ?? 0 })).sort(byOrder);
 var stepRows = (entries3) => itemRows(entries3).filter((step) => !SKIPPED_STEPS.has(step.id));
+function generalItemSource(slots, locale) {
+  const sources = GENERAL_ITEM_SLOTS.map((name) => ledgerSource(
+    slots,
+    locale,
+    name,
+    (entries3) => itemRows(entries3).map((row) => ({ ...row, slot: name }))
+  ));
+  let previous = [];
+  let rows2 = [];
+  return {
+    getSnapshot() {
+      const next = sources.map((source) => source.getSnapshot());
+      if (next.some((group, index) => group !== previous[index])) {
+        previous = next;
+        const byId = /* @__PURE__ */ new Map();
+        for (const group of next) {
+          for (const row of group) if (!byId.has(row.id)) byId.set(row.id, row);
+        }
+        rows2 = [...byId.values()].sort(byOrder);
+      }
+      return rows2;
+    },
+    subscribe(listener) {
+      const offs = sources.map((source) => source.subscribe(listener));
+      return () => {
+        for (const off of offs) off();
+      };
+    }
+  };
+}
 function desktopUpdateSource(bridge3) {
   const store = snapshotStore({ failed: false, opening: false });
   let live2 = true;
@@ -114341,7 +114377,7 @@ function installSettingsShell(ctx, { face, actions, ui, held }) {
     })
   };
   const sections = ledgerSource(slots, locale, "settings.section", sectionRows);
-  const items = ledgerSource(slots, locale, "settings.general.item", itemRows);
+  const items = generalItemSource(slots, locale);
   const steps = ledgerSource(slots, locale, "settings.onboarding", stepRows);
   const seat = seatHold(held);
   const resolveActions = (incoming) => {

@@ -217,6 +217,7 @@ test('HeaderPill + InlineCleanHistory real DOM lifecycle: isolates centers, trac
     module: localMod,
     exports: localMod.exports,
     window: win,
+    AbortController: win.AbortController,
     document,
     navigator: win.navigator,
     Element: win.Element,
@@ -332,7 +333,9 @@ test('HeaderPill + InlineCleanHistory real DOM lifecycle: isolates centers, trac
   assert.equal(staleCenter.querySelector('[data-bt-clean-earlier]'), null, 'must never mount into another session center')
   assert.equal(activeCenter.querySelector('[data-bt-clean-earlier]'), null, 'waits until own center has data-bt-center')
   assert.notEqual(document.body.style.getPropertyValue('--bt-first-sep'), '', '--bt-first-sep stays set when not mounted')
-  assert.equal(headMount.querySelectorAll('.bt-head button').length, 1, 'header contains only the main pill button')
+  const headerButtons = () => Array.from(headMount.querySelectorAll('.bt-head button'), button => button.getAttribute('aria-label'))
+  const expectedButtons = ['View conversation details', 'Open Plane task board']
+  assert.deepEqual(headerButtons(), expectedButtons, 'clean history adds no header button')
 
   // 2. Late `data-bt-center` stamp attaches InlineCleanHistory inside active-center right before [data-bt-flow],
   //    clears `--bt-first-sep`, loads earlier history asynchronously, and preserves scroll offset from bottom.
@@ -424,7 +427,7 @@ test('HeaderPill + InlineCleanHistory real DOM lifecycle: isolates centers, trac
     await renderSession(sid)
     await flush()
     assert.equal(replacementCenter.querySelectorAll('[data-bt-clean-earlier]').length, 1, `exactly one inline host for ${sid}`)
-    assert.equal(headMount.querySelectorAll('.bt-head button').length, 1, `no extra header button for ${sid}`)
+    assert.deepEqual(headerButtons(), expectedButtons, `no extra header button for ${sid}`)
   }
   // Initial p2 mount, auto-paginated p2:1 after scroller replacement, p2 remount after foreign .bt-earlier removal, then p3 and p4.
   assert.deepEqual(earlierCalls, ['p2', 'p2:1', 'p2', 'p3', 'p4'])

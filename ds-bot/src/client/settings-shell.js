@@ -31,8 +31,13 @@ import { callServiceMethod, readServiceMember } from './host-service.js'
 // used). This shell replaces that row, so without the marker those entries silently
 // fall back (#1238). DS Bot's own CSS keys off `bt-settings-row` only.
 export const SETTINGS_ROW_CLASS = 'bt-settings-row bt-host-triggerRow'
+const GENERAL_ITEM_SLOTS = [
+  'settings.general.item',
+  ...['display', 'interaction', 'notifications', 'data', 'updates'].map(group => `settings.general.group.${group}.item`),
+]
 export const SETTINGS_CHILDREN = {
   'settings.launcher': { kind: 'single', scope: 'root' },
+  'settings.notice': { kind: 'single', scope: 'root' },
   'settings.trigger': { kind: 'single', scope: 'root' },
   'settings.header': { kind: 'single', scope: 'root' },
   'settings.action': { kind: 'list', scope: 'root' },
@@ -40,7 +45,8 @@ export const SETTINGS_CHILDREN = {
   'settings.section': { kind: 'list', scope: 'root' },
   'settings.section.icon': { kind: 'list', scope: 'root', inline: true },
   'settings.onboarding': { kind: 'list', scope: 'root' },
-  'settings.general.item': { kind: 'list', scope: 'root' },
+  'settings.general.group': { kind: 'list', scope: 'root' },
+  ...Object.fromEntries(GENERAL_ITEM_SLOTS.map(name => [name, { kind: 'list', scope: 'root' }])),
 }
 
 // DSH's preview notice keeps its acknowledgement in ui-settings-general's own settings,
@@ -95,6 +101,33 @@ const byOrder = (a, b) => a.order - b.order
 export const sectionRows = entries => entries.map(entry => ({ id: entry.options.id ?? '', order: entry.options.order ?? 0, label: labelOf(entry.options.label) })).sort(byOrder)
 export const itemRows = entries => entries.map(entry => ({ id: entry.options.id ?? '', order: entry.options.order ?? 0 })).sort(byOrder)
 export const stepRows = entries => itemRows(entries).filter(step => !SKIPPED_STEPS.has(step.id))
+
+// RC.3 groups General contributions by slot. Keep the original slot for plugins
+// that still use it and render each preference once, even during a remount.
+function generalItemSource(slots, locale) {
+  const sources = GENERAL_ITEM_SLOTS.map(name => ledgerSource(slots, locale, name,
+    entries => itemRows(entries).map(row => ({ ...row, slot: name }))))
+  let previous = []
+  let rows = []
+  return {
+    getSnapshot() {
+      const next = sources.map(source => source.getSnapshot())
+      if (next.some((group, index) => group !== previous[index])) {
+        previous = next
+        const byId = new Map()
+        for (const group of next) {
+          for (const row of group) if (!byId.has(row.id)) byId.set(row.id, row)
+        }
+        rows = [...byId.values()].sort(byOrder)
+      }
+      return rows
+    },
+    subscribe(listener) {
+      const offs = sources.map(source => source.subscribe(listener))
+      return () => { for (const off of offs) off() }
+    },
+  }
+}
 
 // DSH Desktop's update carrier: status in, one user action out. Other windows have none.
 export function desktopUpdateSource(bridge) {
@@ -562,7 +595,7 @@ export function installSettingsShell(ctx, { face, actions, ui, held }) {
     subscribe: listener => readServiceMember(ctx, 'shortcuts', 'catalog')?.subscribe(listener) ?? (() => {}),
   }
   const sections = ledgerSource(slots, locale, 'settings.section', sectionRows)
-  const items = ledgerSource(slots, locale, 'settings.general.item', itemRows)
+  const items = generalItemSource(slots, locale)
   const steps = ledgerSource(slots, locale, 'settings.onboarding', stepRows)
   const seat = seatHold(held)
   const resolveActions = (incoming) => {
