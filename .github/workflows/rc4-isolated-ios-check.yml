@@ -8,7 +8,7 @@ permissions:
 jobs:
   mobile-ios:
     name: Mobile app iOS build (simulator)
-    runs-on: macos-latest
+    runs-on: xcode-27
     timeout-minutes: 60
     env:
       # CocoaPods normalizes paths as UTF-8; a C locale fails `pod install`.
@@ -24,6 +24,12 @@ jobs:
           persist-credentials: false
       - name: Verify immutable candidate
         run: test "$(git rev-parse HEAD)" = "377adba0dc28de8e9b913c00ca8a469b39c2a83a"
+      - name: Verify the iOS 27 simulator toolchain
+        run: |
+          xcodebuild -version
+          sdk="$(xcrun --sdk iphonesimulator --show-sdk-version)"
+          echo "iPhoneSimulator SDK: $sdk"
+          [[ "$sdk" == 27 || "$sdk" == 27.* ]]
       - uses: actions/setup-node@v4
         with:
           node-version: 24
