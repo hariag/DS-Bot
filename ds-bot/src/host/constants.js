@@ -86,7 +86,7 @@ export const TEAM_TOOLS = [
   'read_group_chat', 'bot_remember', 'bot_forget', 'bot_recall', 'read_browser', 'open_browser', 'read_document',
   'list_capabilities', 'save_capability', 'delete_capability',
   'attach_capability', 'detach_capability', 'use_pack', 'drop_pack', 'group_goal', 'group_task', 'list_connectors', 'request_connector', 'retry_connector',
-  'board_task', 'project_coordination', 'sync_shared_repository', 'git_governance_snapshot',
+  'board_task', 'project_coordination', 'sync_shared_repository', 'git_governance_snapshot', 'git_governance_action',
   'open_canvas', 'open_reader',
 ]
 // Immediate automatic admin wakes before backing off to the periodic review.
@@ -267,4 +267,3 @@ export const safeSendConfirmErrorCode = (errorOrCode) => {
 // this idle grace period and resume transparently from disk on next use.
 export const SESSION_IDLE_UNLOAD_MS = 5 * 60_000
 export const SESSION_IDLE_SWEEP_MS = 60_000
-

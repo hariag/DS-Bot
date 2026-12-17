@@ -3,6 +3,7 @@
 import { randomUUID } from 'node:crypto'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { defineTool } from '@deepseek-ai/dsh-tools'
+import { ToolStep } from '@deepseek-ai/dsh-tools/pipeline'
 import { readAvatar } from './avatar.js'
 import { carryPrefixReusableCompaction, createSystemPromptPinner } from './cache-prefix.js'
 import {
@@ -3443,21 +3444,33 @@ export function install(rt) {
 
   const systemPrompt = ctx.get?.('systemPrompt') ?? ctx.systemPrompt
   const assemblyToolSets = new WeakMap()
-  // DSH reads the assembly's tool set after prompt variables and before the
+  // DSH reads the assembly's tool declarations after prompt variables and before the
   // presentation waterfall. Keep registered names intact for toolOrder.
   systemPrompt?.variable?.('ds_bot_connector_scope', (context) => {
     const { agent, scope } = context
     const previous = assemblyToolSets.get(context)
-    const toolSet = previous?.filtered === context.toolSet ? previous?.original : context.toolSet
     if (previous !== undefined) {
-      context.toolSet = toolSet
+      if (context[previous.key] === previous.filtered) context[previous.key] = previous.original
       assemblyToolSets.delete(context)
     }
     const id = scope?.session?.id ?? agent?.session?.id ?? agent?.id
     if (scope === undefined || !rt.isBotSession(id)) return
     const prefixes = connectorPrefixesFor(rt.selfOf(id))
     if (!prefixes.some(Boolean)) return
+    if (typeof ctx.tools.getAll === 'function') {
+      // Never widen a step the Agent already captured, even if new tools
+      // arrived while its prompt was being assembled.
+      const original = context.toolStep
+      const declared = original?.agent === scope ? original.declarations : ctx.tools.getAll(scope)
+      const enabled = declared.filter(tool => !matchesConnectorPrefix(tool.name, prefixes))
+      if (enabled.length === declared.length) return
+      const filtered = ToolStep.capture({ getAll: () => enabled }, scope)
+      context.toolStep = filtered
+      assemblyToolSets.set(context, { key: 'toolStep', original, filtered })
+      return
+    }
     if (typeof ctx.tools.definitions !== 'function') return
+    const { toolSet } = context
     const filtered = {
       dispose() {},
       view(viewScope) {
@@ -3467,7 +3480,7 @@ export function install(rt) {
       },
     }
     context.toolSet = filtered
-    assemblyToolSets.set(context, { original: toolSet, filtered })
+    assemblyToolSets.set(context, { key: 'toolSet', original: toolSet, filtered })
   })
 
   const filterAssembled = (agent, id, assembled) => {

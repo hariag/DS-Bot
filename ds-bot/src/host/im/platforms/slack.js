@@ -299,7 +299,7 @@ export default {
       if (acknowledged.has(id)) { ack(); return }
       let delivery = handling.get(id)
       if (delivery === undefined) {
-        delivery = Promise.resolve().then(receive).then(accepted => {
+        delivery = enqueueInbound(receive).then(accepted => {
           if (accepted === false) return false
           acknowledged.add(id)
           if (acknowledged.size > RECENT_DELIVERIES) acknowledged.delete(acknowledged.values().next().value)
@@ -411,26 +411,24 @@ export default {
         // timeout (30s) while the status still said ready, so the close gets
         // the bounded terminate() fallback like every other teardown here.
         if (packet.type === 'disconnect') { ack(); closeOrTerminate(next, 4000, 'disconnect'); return }
-        if (packet.type === 'events_api' && packet.payload?.type === 'event_callback') {
-          const payload = packet.payload
+        const payload = packet.payload ?? {}
+        const fallback = envelopeId ? `envelope:${envelopeId}` : `local:${++fallbackSequence}`
+        if (packet.type === 'events_api' && payload.type === 'event_callback') {
           const event = payload.event ?? {}
           const id = payload.event_id
             ? JSON.stringify(['event', payload.event_id])
             : event.channel && event.ts
               ? JSON.stringify(['message', payload.team_id, event.type, event.channel, event.ts])
-              : JSON.stringify(['envelope', envelopeId ?? ++fallbackSequence])
-          deliver(id, 'event', () => enqueueInbound(() => onEvent(event)), ack)
+              : fallback
+          deliver(id, 'event', () => onEvent(event), ack)
         } else if (packet.type === 'interactive') {
-          const payload = packet.payload ?? {}
           const action = payload.actions?.[0]
           const channel = payload.channel?.id ?? payload.container?.channel_id
           const id = action?.action_ts && action.action_id && channel && payload.user?.id
             ? JSON.stringify(['action', payload.team?.id, channel, payload.user.id, action.action_id, action.action_ts])
-            : JSON.stringify(['envelope', envelopeId ?? ++fallbackSequence])
-          deliver(id, 'action', () => enqueueInbound(() => onInteractive(payload)), ack)
-        } else {
-          ack()
-        }
+            : payload.trigger_id ? JSON.stringify(['trigger', payload.trigger_id]) : fallback
+          deliver(id, 'action', () => onInteractive(payload), ack)
+        } else ack()
       })
       next.addEventListener('close', () => {
         // The identity checks come first: a close event on a torn-down socket

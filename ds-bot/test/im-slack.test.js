@@ -192,6 +192,36 @@ test('Socket Mode retries the same button press without merging distinct presses
   ])
 })
 
+test('Socket Mode serializes messages and button presses and deduplicates retries with fallback IDs', async (t) => {
+  const fake = await fakeSlack()
+  const accepted = Promise.withResolvers()
+  const calls = []
+  const handle = slack.connect(FIELDS, env(fake), {
+    onMessage(msg) { calls.push(msg.text); return accepted.promise },
+    onAction(action) { calls.push(action.data); return true },
+    onStatus() {},
+  })
+  t.after(() => { accepted.resolve(); handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  const message = envelope({ type: 'message', channel_type: 'im', channel: 'D1', user: 'U2', text: 'ask', ts: '1.0' })
+  const press = {
+    type: 'interactive',
+    payload: { type: 'block_actions', trigger_id: 'press-1', user: { id: 'U2' }, channel: { id: 'D1' }, actions: [{ value: 'yes' }] },
+  }
+  for (const attempt of ['first', 'retry']) {
+    fake.push(ws, { ...message, envelope_id: `message-${attempt}` })
+    fake.push(ws, { ...press, envelope_id: `press-${attempt}` })
+  }
+  fake.push(ws, { envelope_id: 'barrier', type: 'unhandled' })
+  assert.equal(await until(() => fake.acks.includes('barrier')), true)
+  assert.deepEqual(calls, ['ask'])
+  assert.deepEqual(fake.acks, ['barrier'])
+  accepted.resolve(true)
+  assert.equal(await until(() => fake.acks.length === 5), true)
+  assert.deepEqual(calls, ['ask', 'yes'])
+  assert.deepEqual(fake.acks.toSorted(), ['barrier', 'message-first', 'message-retry', 'press-first', 'press-retry'])
+})
+
 test('Slack replies target the parent of the originating thread', async (t) => {
   const fake = await fakeSlack()
   const messages = []
