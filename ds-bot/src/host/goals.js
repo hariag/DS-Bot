@@ -1182,9 +1182,9 @@ export function install(rt) {
 
   // The <group_goal> block in every round's prompt; nudge and resume add a line
   // after it for the admin. No block at all with no goal or a finished one.
-  function goalBlock(room, member, { nudge = false, resume = false, inspectOnly = false, reviewId } = {}) {
+  function goalBlock(room, member, { nudge = false, resume = false, inspectOnly = false, reviewId, splitBinding = false } = {}) {
     const goal = room.goal
-    if (goal === undefined || goal.status === 'complete' || goal.status === 'stopped') return ''
+    if (goal === undefined || goal.status === 'complete' || goal.status === 'stopped') return splitBinding ? {} : ''
     const isAdmin = rt.isAdminOf(room, member.id)
     const zh = chineseRolePrompt(member.instructions)
     const activeCheck = isAdmin && nudge && goal.status === 'active'
@@ -1218,7 +1218,8 @@ export function install(rt) {
     }
     if (activeCheck && !restrictedCheck) block += zh ? `\n${zhDuty.nudge}\n${zhDuty.reviewRecord}` : `\n${NUDGE_LINE}\nFor each current unfinished task you actually checked, call group_goal review-check with its task ID and exact review fingerprint from show plus the requested structured fields and evidence. Unknown or unverified facts must be marked unknown and review_complete false; only set review_complete true when the required check is actually finished. The runtime records your assertion and will continue missing or changed tasks in another turn; it does not verify the truth of your evidence.`
     if (isAdmin && resume && goal.status === 'active') block += `\n${zh ? zhDuty.resume : RESUME_LINE}`
-    return zh ? `${block}\n更新时使用 ${goalBinding(room)}，绑定变化后重新读取。` : `${block}\nCurrent goal binding: ${goalBinding(room)}. Use these fields for changes; read the goal again when they change.`
+    const binding = zh ? `更新时使用 ${goalBinding(room)}，绑定变化后重新读取。` : `Current goal binding: ${goalBinding(room)}. Use these fields for changes; read the goal again when they change.`
+    return splitBinding ? { block, binding } : `${block}\n${binding}`
   }
 
   // The tool's answer: the ledger as the caller sees it, without the block's tags.

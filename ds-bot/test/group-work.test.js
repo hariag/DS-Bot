@@ -5998,10 +5998,36 @@ test('repeated group calls while a member is busy coalesce unread room messages 
   const roomMessages = [...inbox.nextStep, ...inbox.nextTurn].filter(m => m.source?.role === 'room')
   assert.equal(roomMessages.length, 1, 'unread plain room messages must coalesce to a single latest snapshot')
   const latest = text(roomMessages[0])
+  assert.match(latest, /Members: the user/, 'replacing the first queued prompt retains the full group instructions')
+  assert.doesNotMatch(latest, /context only/, 'queued requests still need a response')
   for (let i = 1; i <= 5; i += 1) {
     assert.match(latest, new RegExp(`step ${i}`), `coalesced prompt preserves unseen line step ${i}`)
   }
   assert.equal(roomMessages[0].source.roomFromSeq, 0)
+})
+
+test('an unread room snapshot survives a failed replacement and keeps other deliveries intact', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const host = await start(t)
+  const writer = host.agentOf('gb')
+  host.emit('gb', 'turn/start', { turn: 1 })
+  const first = host.round('c1', host.say('@Writer original'))
+  await settle(() => first() !== undefined)
+  const [queued] = writer.inbox.nextStep
+  assert.match(text(queued), /original/)
+  const steer = writer.steer
+  writer.steer = () => { throw new Error('admission failed') }
+  const failed = host.round('c2', host.say('@Writer retry'))
+  await settle(() => failed() !== undefined)
+  assert.deepEqual(writer.inbox.nextStep, [queued])
+  const ledger = { ...queued, id: 'protected', source: { ...queued.source, ledgerDispatchSeqs: [1] } }
+  writer.inbox.nextStep.push(ledger)
+  writer.steer = steer
+  const next = host.round('c3', host.say('@Writer next'))
+  await settle(() => next() !== undefined)
+  assert.equal(writer.inbox.nextStep.length, 2)
+  assert.equal(writer.inbox.nextStep[0], ledger)
+  assert.match(text(writer.inbox.nextStep[1]), /original[\s\S]*retry[\s\S]*next/)
 })
 
 test('boardMention room deliveries are never dropped by unread room message coalescing', async (t) => {

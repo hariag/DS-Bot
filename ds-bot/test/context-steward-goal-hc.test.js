@@ -170,8 +170,15 @@ test('group prompt sends full <group_goal> once per epoch, emits compact unchang
   const r2 = delivered.find(d => d.sessionId === 'gm1')?.text ?? ''
   assert.match(r2, /<group_goal status="active" unchanged="true">Goal "Zero-Downtime DB Cutover" \(stage 1\/2\) is unchanged from earlier in this conversation\.<\/group_goal>/)
   assert.doesNotMatch(r2, /never drop tables/)
+  assert.ok(r2.includes(`goal_id=${room.goal.id} expected_revision=`))
+  assert.notEqual(r2.match(/expected_revision=\d+/)?.[0], r1.match(/expected_revision=\d+/)?.[0])
 
-  const passed = await tool('group_goal', { action: 'pass', evidence: 'lag 12ms' }, 'gm1')
+  const binding = () => ({ goal_id: room.goal.id, expected_revision: room.goal.revision })
+  await tool('group_goal', {
+    action: 'task', ...binding(), task_id: room.goal.stages[0].tasks[0].id,
+    status: 'reported', note: 'Replication probe verified 12ms lag.',
+  }, 'gm1')
+  const passed = await tool('group_goal', { action: 'pass', ...binding(), evidence: 'lag 12ms' }, 'gm1')
   assert.match(passed, /passed|Stage 2/i)
   delivered.length = 0
   await runRound('gc3', 'Ready for cutover?')
