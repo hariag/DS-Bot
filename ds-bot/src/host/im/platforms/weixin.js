@@ -853,7 +853,8 @@ export default {
           url,
           {
             method: 'POST',
-            headers: { 'content-type': 'application/octet-stream', 'content-length': String(encrypted.byteLength) },
+            // Fetch computes the Buffer length. A second explicit length is rejected by Node 22.
+            headers: { 'content-type': 'application/octet-stream' },
             body: encrypted,
             redirect: 'error',
             signal: stopping.signal,
