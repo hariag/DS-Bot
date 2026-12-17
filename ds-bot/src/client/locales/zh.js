@@ -2,6 +2,8 @@
 import { TASK_BOARD_ZH } from './task-board-zh.js'
 
 export const ZH = {
+  "Every member reads it before speaking in this group.": "群成员在群内发言前都会阅读这段说明。",
+  "Plane": "Plane",
   'Plane project': 'Plane 项目',
   'Associate a Plane project': '关联 Plane 项目',
   'Open Plane settings': '打开 Plane 设置',
