@@ -1838,6 +1838,18 @@ test('restoring the DSH default retries nested HMR transaction errors and warns 
   assert.deepEqual(current, { provider: 'stepfun', model: 'step-5' })
   assert.deepEqual(warnings, [])
 
+  // A later selection in Settings must win over a delayed restore.
+  let conflicts = 0
+  defaults.saveSelection = async () => {
+    conflicts++
+    current = { provider: 'stepfun', model: 'user-choice' }
+    throw new Error('HMR transactions cannot be nested')
+  }
+  await rt.selectSessionModel('changed', { provider: 'deepseek', model: 'v4-flash' })
+  assert.equal(conflicts, 1)
+  assert.deepEqual(current, { provider: 'stepfun', model: 'user-choice' })
+  assert.deepEqual(warnings, [])
+
   // Non-HMR errors fail once immediately without retrying.
   let attempts = 0
   defaults.saveSelection = async () => {

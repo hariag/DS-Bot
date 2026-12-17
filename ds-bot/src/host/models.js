@@ -1153,6 +1153,27 @@ export function install(rt) {
     return typeof rt.withSessionLease === 'function' ? rt.withSessionLease(sessionId, run) : run()
   }
 
+  async function restoreDefaultSelection(defaults, before, saved) {
+    const delays = rt.config?.defaultModelRestoreDelaysMs ?? [150, 400, 900]
+    for (let attempt = 0; ; attempt++) {
+      if (attempt > 0) {
+        if (llm() === undefined || readOnly()) return
+        // A profile change made during backoff belongs to the user.
+        if (!sameSelection(defaults.currentSelection() ?? {}, saved)) return
+      }
+      try {
+        await defaults.saveSelection(before)
+        return
+      } catch (error) {
+        if (attempt >= delays.length || !/HMR transactions cannot be nested/i.test(error?.message ?? String(error))) {
+          rt.warn('ds-bot: the default model was not restored: %s', error)
+          return
+        }
+        await new Promise(resolve => setTimeout(resolve, delays[attempt]))
+      }
+    }
+  }
+
   function selectSessionModel(sessionId, { provider, model, reasoningEffort }, { force = false, modelScope } = {}) {
     if (readOnly()) return Promise.resolve()
     const run = selecting.then(async () => {
@@ -1203,7 +1224,7 @@ export function install(rt) {
       const saved = result?.selected ?? route
       recordSelection(sessionId, route, saved)
       if (!direct && before?.provider && before?.model && !sameSelection(before, saved)) {
-        await defaults.saveSelection(before).catch(error => rt.warn('ds-bot: the default model was not restored: %s', error))
+        await restoreDefaultSelection(defaults, before, saved)
       }
       await rt.save().catch(error => rt.warn?.('ds-bot: the model selection of %s was not saved: %s', sessionId, error))
       if (llm() === undefined) return result

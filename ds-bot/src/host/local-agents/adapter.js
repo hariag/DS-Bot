@@ -971,6 +971,14 @@ export class LocalAgentAdapter extends LlmAdapter {
       const engine = spec.kind === 'codex'
         ? this.deps.spawnEngine(spec.kind, route, Object.keys(secrets).length === 0 ? spec : { ...spec, env: { ...spec.env, ...secrets } })
         : this.engine(route)
+      // Live Codex peers stay isolated. Only share the route's catalog when
+      // the session has no private environment that could change its models.
+      if (spec.kind === 'codex' && Object.keys(secrets).length === 0) {
+        engine.advertisedEfforts = async model => {
+          const models = await this.probeModels(route, model)
+          return models.find(entry => entry.id === model)?.reasoning?.efforts?.map(level => level.id) ?? []
+        }
+      }
       const record = this.deps.record(sessionId)
       const live = this.createLive({
         sessionId,
