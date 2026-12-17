@@ -891,8 +891,11 @@ export async function createProxyBridge({
         closeUpstream: !hasIncomingRequestBody(req.headers),
       })
       const transport = target.protocol === 'https:' ? https : http
-      const createTargetConnection = (socket) => {
+      const createTargetConnection = socket => (_options, callback) => {
         if (target.protocol !== 'https:') return socket
+        // A pre-dialed TCP socket can already have TLS records waiting when
+        // ClientRequest checks for unsolicited HTTP data. Hand it the verified
+        // TLS stream only after the handshake has consumed those records.
         const tlsSocket = trackSocket(tls.connect(tlsTargetOptions(socket, targetHost)))
         upstreamTlsSocket = tlsSocket
         let timer
@@ -903,26 +906,28 @@ export async function createProxyBridge({
             timer = undefined
           }
           tlsSocket.off('secureConnect', onHandshakeDone)
-          tlsSocket.off('close', detachHandshake)
+          tlsSocket.off('error', onHandshakeError)
+          tlsSocket.off('close', onHandshakeClose)
         }
+        const onHandshakeError = (error) => {
+          detachHandshake()
+          callback(error)
+        }
+        const onHandshakeClose = () => onHandshakeError(new Error('TLS socket closed during handshake'))
         const onHandshakeDone = () => {
           detachHandshake()
+          callback(null, tlsSocket)
           if (upstreamTlsSocket !== tlsSocket) return
           if (effectiveHeadersTimeoutMs > 0 && !responseReceived && !aborted && !closed && upstreamReq && !upstreamReq.destroyed) {
             upstreamReq.setTimeout(effectiveHeadersTimeoutMs)
           }
         }
-        timer = setTimeout(() => {
-          if (tlsHandshakeTimer === timer) tlsHandshakeTimer = undefined
-          timer = undefined
-          detachHandshake()
-          tlsSocket.destroy(new Error('TLS handshake timed out'))
-        }, timeoutMs)
+        timer = setTimeout(() => tlsSocket.destroy(new Error('TLS handshake timed out')), timeoutMs)
         timer.unref?.()
         tlsHandshakeTimer = timer
         tlsSocket.once('secureConnect', onHandshakeDone)
-        tlsSocket.once('close', detachHandshake)
-        return tlsSocket
+        tlsSocket.once('error', onHandshakeError)
+        tlsSocket.once('close', onHandshakeClose)
       }
 
       let lastError
@@ -945,7 +950,7 @@ export async function createProxyBridge({
               method: req.method,
               path: `${target.pathname}${target.search}`,
               headers,
-              createConnection: () => createTargetConnection(socket),
+              createConnection: createTargetConnection(socket),
             })
             break
           }
@@ -982,7 +987,7 @@ export async function createProxyBridge({
             method: req.method,
             path: `${target.pathname}${target.search}`,
             headers,
-            createConnection: () => createTargetConnection(socket),
+            createConnection: createTargetConnection(socket),
           })
           break
         } catch (error) {
