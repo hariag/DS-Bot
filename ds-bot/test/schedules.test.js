@@ -124,6 +124,8 @@ function hostSchedule() {
 
 function setup(services = {}, team = TEAM, existingHome, configureContext) {
   const home = existingHome ?? mkdtempSync(join(tmpdir(), 'dsb-schedules-'))
+  // A host-wide scheduler also starts Main Bot timers, consuming task IDs and writes under test.
+  if (services.schedule?.edit) team = { ...team, mainBotIds: [] }
   if (existingHome === undefined) writeFileSync(join(home, 'state.json'), JSON.stringify(team))
   const ctx = fakeContext({ services })
   const register = ctx.connection.fetch.register

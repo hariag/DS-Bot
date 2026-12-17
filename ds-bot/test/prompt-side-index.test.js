@@ -5,6 +5,9 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
+import { MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
+import * as nativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
 import { createToolResultMessage, LlmError, ToolCallId } from '@deepseek-ai/dsh-llm'
 import { createSessionFixture } from './session-fixture.js'
 import SystemPrompt, { renderPrompt } from '@deepseek-ai/dsh-system-prompt'
@@ -342,10 +345,17 @@ test('P0-2: side.js plugin unload between persist() and complete() returns entry
 // -----------------------------------------------------------------------------
 // P1-2: KV-cache prompt section ordering & dynamic section stability
 // -----------------------------------------------------------------------------
+async function promptContext() {
+  const ctx = new Context()
+  await ctx.plugin(MemorySessionDataService)
+  await ctx.plugin(SessionProjectionRegistry)
+  await ctx.plugin(SystemPrompt)
+  return ctx
+}
+
 test('P1-2: real DSH SystemPrompt places shared bot-team-rules (640) and DSH static sections (800..10200) ahead of per-Bot tail (10300..10320)', async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'dsb-p12-order-'))
-  const ctx = new Context()
-  await ctx.plugin(SystemPrompt)
+  const ctx = await promptContext()
   t.after(async () => {
     await ctx.fiber.dispose()
     rmSync(home, { recursive: true, force: true, maxRetries: 5 })
@@ -450,8 +460,7 @@ test('P1-2: real DSH SystemPrompt places shared bot-team-rules (640) and DSH sta
 
 test('P1-2: capabilities feature-packs catalog stays byte-identical across MCP mounts with zero volatile tool counts', async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'dsb-p12-caps-'))
-  const ctx = new Context()
-  await ctx.plugin(SystemPrompt)
+  const ctx = await promptContext()
   t.after(async () => {
     await ctx.fiber.dispose()
     rmSync(home, { recursive: true, force: true, maxRetries: 5 })
@@ -771,9 +780,9 @@ test('P2-1: time-context.js scans eventsBackwards at most once on cold miss, ref
 })
 
 test('P2-1: browser/mount.js skips already-checked surface nodes in O(1) AND still fixes mid-array surfaceOp:replace nodes', async (t) => {
-  const ctx = new Context()
-  await ctx.plugin(SystemPrompt)
+  const ctx = await promptContext()
   await ctx.plugin(ToolRuntime)
+  await ctx.plugin(nativeToolRegistry)
   t.after(async () => { await ctx.fiber.dispose() })
 
   const savedRef = { attachmentId: 'sha256:fixed', mediaType: 'image/png', bytes: 3, width: 1, height: 1 }

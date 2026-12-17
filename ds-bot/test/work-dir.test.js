@@ -1109,7 +1109,7 @@ test('a change out of the working folder that is not allowed changes nothing', a
   t.after(stop)
   assert.deepEqual(await changeDirectory(ctx, service, agentOf('b'), project), { error: notAllowed(project), ran: false })
   const guarded = await changeDirectory(ctx, service, agentOf('b'), dsh)
-  assert.match(guarded.error, /instance user task board is private to the user/)
+  assert.equal(guarded.error, `${dsh} holds DeepSeek Harness data, so Bots cannot work there`)
   assert.equal(guarded.ran, false)
   assert.equal(state().bots.b.workDir, undefined)
 })
