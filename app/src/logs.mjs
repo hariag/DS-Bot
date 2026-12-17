@@ -886,7 +886,7 @@ export function flushBeforeQuit(app, log, { timeoutMs = QUIT_FLUSH_WAIT_MS } = {
 }
 
 /**
- * Copies everything the main process writes to stdout and stderr into the log.
+ * Copies the main process's text output to the log.
  * @returns {{ stdout: (text: string) => void, stderr: (text: string) => void }} writers that bypass the log
  */
 export function captureStdio(log, streams = { stdout: process.stdout, stderr: process.stderr }) {
@@ -898,7 +898,13 @@ export function captureStdio(log, streams = { stdout: process.stdout, stderr: pr
     const write = stream.write.bind(stream)
     raw[name] = (text) => { try { write(text) } catch { /* no console */ } }
     stream.write = (chunk, encoding, callback) => {
-      log.write('main', typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString(typeof encoding === 'string' ? encoding : 'utf8'))
+      // Binary IPC frames on stdout can contain arbitrary braces. Feeding them to
+      // the JSON framer can swallow all subsequent console diagnostics.
+      if (typeof chunk === 'string') log.write('main', chunk)
+      else {
+        const bytes = Buffer.from(chunk)
+        if (!bytes.includes(0)) log.write('main', bytes.toString(typeof encoding === 'string' ? encoding : 'utf8'))
+      }
       try {
         return write(chunk, encoding, callback)
       } catch {
