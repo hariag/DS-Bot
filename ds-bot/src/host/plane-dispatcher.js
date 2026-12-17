@@ -120,7 +120,7 @@ function waitRetry(ms, signal) {
       signal?.removeEventListener?.('abort', onAbort)
       resolve()
     }, ms)
-    timer.unref?.()
+    // Keep an in-flight read alive through backoff, unlike the periodic tick.
     signal?.addEventListener?.('abort', onAbort, { once: true })
   })
 }
