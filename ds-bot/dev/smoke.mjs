@@ -1,8 +1,8 @@
 // API-level smoke test of the Bot team on a mock bench (dev/bench.sh). It drives the main
 // flows through POST /api/bot, waits for the team to go quiet after each step, and checks
 // the saved state and the mock model's log. Run it on a freshly reset bench whose check
-// line is low enough for a few long replies to cross it, yet well above the ~16k tokens
-// of system prompt and tools, so a condensed part can fall back below it:
+// line is low enough for a few long replies to cross it, yet leaves room for the
+// system prompt, tools and the latest reply after a checkpoint:
 //
 //   CONTEXT_WINDOW=100000 CHECK_RATIO=0.45 dev/bench.sh smoke 3096 8796 reset && node dev/smoke.mjs smoke 3096
 //
@@ -352,9 +352,10 @@ await step('the big view survives the switch to an earlier part', async () => {
 const writerParts = () => (botNamed('Writer').segments ?? []).length
 const partsBeforeWork = writerParts()
 const workMark = mockLog().length
-for (const round of [1, 2, 3]) {
-  // Several replies cross the check line without the latest retained reply filling it again.
-  await step(`Writer keeps working ${round}`, () => send(botNamed('Writer').id, `长文 14 阶段未完 第${round}节`))
+// Keep 42k characters of work. A retained 14k reply plus the RC.3 tool prefix can
+// still exceed the check line after a checkpoint, which correctly forces a switch.
+for (const round of [1, 2, 3, 4, 5, 6]) {
+  await step(`Writer keeps working ${round}`, () => send(botNamed('Writer').id, `长文 7 阶段未完 第${round}节`))
 }
 await step('Writer condensed in place, not switched', () => api('state'), () => {
   const calls = mockLog().slice(workMark)
