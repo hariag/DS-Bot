@@ -189,6 +189,16 @@ function runClassifier(workflowFile, filesChanged, envOverrides = {}, { baseFile
 }
 
 describe('CI workflow separation and path classification', () => {
+  it('Docker build defaults use the same DSH version as the plugin test harness', () => {
+    const version = JSON.parse(readFileSync(join(PLUGIN_ROOT, 'dev/harness/package.json'), 'utf8')).dependencies['@deepseek-ai/dsh']
+    const dockerFile = name => readFileSync(join(REPO_ROOT, 'docker', name), 'utf8')
+    for (const name of ['Dockerfile', 'Dockerfile.dev']) {
+      assert.equal(dockerFile(name).match(/^ARG DSH_VERSION=(\S+)$/m)?.[1], version, name)
+    }
+    const args = parseYaml(dockerFile('compose.yml')).services['ds-bot'].build.args
+    assert.equal(args.DSH_VERSION, '${DSH_VERSION:-' + version + '}')
+  })
+
   it('parses all workflow files and enforces cache isolation, sharding, macOS Intel gate, isolated PR merge guard, and release workflows', () => {
     const testWf = loadWorkflow('test.yml')
     const pkgWf = loadWorkflow('package.yml')
