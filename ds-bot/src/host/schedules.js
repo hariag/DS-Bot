@@ -12,7 +12,9 @@ import { createScriptSchedules, isScriptTaskId } from './script-schedules.js'
 import { GROUP_SCHEDULE_LOCKED, redactDeep } from './secrets.js'
 import { threadCurrentOfPart, threadOfPart } from './threads.js'
 import { createRoomScheduleRegistry } from './room-schedule-registry.mjs'
-import { createPersonalBoardSchedule } from './personal-board-schedule.mjs'
+import { createPersonalBoardSchedule, filterPersonalReminderMessage } from './personal-board-schedule.mjs'
+import { createGitGovernanceSchedule, filterGitGovernanceReminderMessage } from './git-governance-schedule.mjs'
+import { scheduleChangeId } from './room-schedule-delivery.js'
 import { createPlaneReviewWakes } from './plane-review-wake.js'
 
 const MAX_TITLE = 120
@@ -197,6 +199,7 @@ export function install(rt) {
   let service = null
   const roomSchedules = createRoomScheduleRegistry(rt, () => service)
   const personalBoardSchedule = createPersonalBoardSchedule(rt, () => service)
+  const gitGovernanceSchedule = createGitGovernanceSchedule(rt, () => service)
   const planeReviewWakes = createPlaneReviewWakes(rt, () => service)
   rt.isManagedRoomScheduleId = id => roomSchedules.known(id) || planeReviewWakes.known(id)
   rt.managedRoomSchedule = (id, sessionId) => roomSchedules.lookup(id, sessionId) ?? planeReviewWakes.lookup(id, sessionId)
@@ -217,6 +220,8 @@ export function install(rt) {
       if (Object.keys(rt.state.roomSchedules ?? {}).length) roomSchedules.schedule()
       personalBoardSchedule.prime()
       if (rt.state.personalBoardSchedule || rt.state.mainBotIds?.length) personalBoardSchedule.schedule()
+      gitGovernanceSchedule.prime()
+      if (rt.state.gitGovernanceSchedule || (rt.config?.gitGovernance !== false && rt.state.mainBotIds?.length)) gitGovernanceSchedule.schedule()
       planeReviewWakes.schedule()
     }).catch(error => {
       rt.warn('ds-bot: room schedules: %s', error.message)
@@ -1132,6 +1137,57 @@ export function install(rt) {
       if (isRelaySession(agent.id)) purgeRelayNotices(agent.inbox)
     }).catch(() => {})
   })
+
+  ctx.on('agent/pre-step', async (_payload, next) => {
+    const decision = await next()
+    if (decision?.kind === 'reject' || !Array.isArray(decision?.messages)) return decision
+    const filtered = decision.messages.filter((message) => {
+      const id = scheduleChangeId(message)
+      return !id || (!personalBoardSchedule.known(id) && !gitGovernanceSchedule.known(id))
+    })
+    return filtered.length === decision.messages.length ? decision : { ...decision, messages: filtered }
+  })
+
+  ctx.on('schedule/resolve-agent', async (sessionId, next) => {
+    const [agent] = await Promise.all([next(), rt.load()])
+    if (service === null || !hostWide(service) || rt.roomOf?.(sessionId)) return agent
+    const hasPersonal = Boolean(rt.state?.personalBoardSchedule)
+    const hasGitGov = Boolean(rt.state?.gitGovernanceSchedule)
+    if (!hasPersonal && !hasGitGov) return agent
+    await Promise.all([
+      hasPersonal ? personalBoardSchedule.refresh() : undefined,
+      hasGitGov ? gitGovernanceSchedule.refresh() : undefined,
+    ])
+    let skipped = false
+    return new Proxy(agent, {
+      get(target, property) {
+        if (property === 'followup') return (message) => {
+          let remaining = message
+          if (hasPersonal && remaining) {
+            remaining = filterPersonalReminderMessage(remaining, (entry) => {
+              if (!personalBoardSchedule.known(entry.schedule_id)) return false
+              if (!personalBoardSchedule.isActiveManaged(entry.schedule_id, sessionId)) return true
+              if (rt.readOnly?.() !== undefined || rt.live?.get?.(sessionId)?.turn !== undefined) return true
+              return rt.hasOpenPersonalBoardTasks?.() !== true
+            })
+          }
+          if (hasGitGov && remaining) {
+            remaining = filterGitGovernanceReminderMessage(remaining, (entry) => {
+              if (!gitGovernanceSchedule.known(entry.schedule_id)) return false
+              if (!gitGovernanceSchedule.isActiveManaged(entry.schedule_id, sessionId)) return true
+              if (rt.readOnly?.() !== undefined || rt.live?.get?.(sessionId)?.turn !== undefined) return true
+              return rt.hasGitGovernanceTargets?.() !== true
+            })
+          }
+          skipped = !remaining
+          if (remaining) target.followup(remaining)
+        }
+        if (property === 'whenIdle' && skipped) return () => Promise.resolve()
+        const value = Reflect.get(target, property, target)
+        return typeof value === 'function' ? value.bind(target) : value
+      },
+    })
+  }, { prepend: true })
 
   async function blockedScheduleSessionIds() {
     const blocked = new Set()

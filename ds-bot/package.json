@@ -148,7 +148,7 @@
     "ds-bot-mcp": "./bin/ds-bot-mcp.mjs"
   },
   "dsBot": {
-    "build": "aios-20261216.2-rc2-review",
+    "build": "aios-20261217.2-rc3-review",
     "fork": "hariag/DS-Bot",
     "upstreamCommit": "9f5c1ee38f2e6da145afeed8e3559384089d22b6",
     "changes": [
@@ -226,7 +226,8 @@
       "plane-unblock-owner-fallback-retry-and-blocker-escalation",
       "plane-yield-pending-review-and-nudge-guard",
       "upstream-v0.4.13",
-      "fork-regression-gates-and-board-host-boundary"
+      "fork-regression-gates-and-board-host-boundary",
+      "main-bot-git-governance-harness"
     ],
     "forkCommit": "cf181a7c46326142edb503800c4a310d9620d746"
   },

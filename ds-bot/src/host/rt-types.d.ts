@@ -754,6 +754,8 @@ export interface HostRuntime {
   hasLoadedPacks: any
   /** @owner src/host/feed.js */
   hasLocalFeedClient: any
+  /** @owner src/host/git-governance.mjs */
+  hasGitGovernanceTargets: any
   /** @owner src/host/board-service.js */
   hasOpenPersonalBoardTasks: any
   /** @owner src/host/approvals.js */
