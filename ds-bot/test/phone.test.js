@@ -10,6 +10,7 @@ import { startRelayServer } from '../../link/server/server.ts'
 import { fakeAttachments, fakeContext } from './fake-ctx.js'
 import { PNG } from 'pngjs'
 import { makeFakeTailscale, rejectServeWrites } from './fake-tailscale.js'
+import { ENGINES } from '../src/host/local-agents/engines.js'
 import { BROWSER_ALLOWED, DEFAULT_SERVER, install as installPhone, remoteAccessError, resolveRelayCloudIssuer } from '../src/host/phone.js'
 import { COMPUTER_ONLY_ENDPOINTS, COMPUTER_ONLY_PREFIXES, TEAM_COMPUTER_PREFIX_EXCEPTIONS, TEAM_ENDPOINTS, isClassifiedEndpoint, isComputerOnlyEndpoint, isTeamEndpoint } from '../src/shared/remote-endpoints.js'
 
@@ -128,6 +129,8 @@ test('a phone pairs with the QR code and calls the same endpoints as the window'
 
 test('local agent quota is readable in a read-only computer window', async t => {
   const home = mkdtempSync(join(tmpdir(), 'dsb-phone-quota-'))
+  // The host may have a signed-in CLI. Never probe its real account from this test.
+  t.mock.method(ENGINES['local-claude-code'].quota, 'probe', async () => ({ status: 'unsupported', unsupportedReason: 'version' }))
   const { ctx, rt, call } = open(home)
   t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
   rt.readOnly = () => 'The team is open elsewhere'

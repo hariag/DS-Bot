@@ -932,6 +932,7 @@ test('Feishu sendImage uploads multipart to /open-apis/im/v1/images and delivers
 test('WeChat sendImage encrypts AES-128-ECB, uploads to CDN, and sends type=2 image_item', async (t) => {
   const calls = []
   let uploadedCipher = null
+  let uploadLength
   const http = createServer((req, res) => {
     const chunks = []
     req.on('data', chunk => chunks.push(chunk))
@@ -945,6 +946,7 @@ test('WeChat sendImage encrypts AES-128-ECB, uploads to CDN, and sends type=2 im
       }
       if (req.url.startsWith('/cdn/upload?')) {
         uploadedCipher = buf
+        uploadLength = req.headers['content-length']
         res.writeHead(200, { 'x-encrypted-param': 'dl-param-99' })
         res.end('ok')
         return
@@ -968,6 +970,7 @@ test('WeChat sendImage encrypts AES-128-ECB, uploads to CDN, and sends type=2 im
   const upReq = JSON.parse(calls.find(c => c.path === '/ilink/bot/getuploadurl').buf.toString('utf8'))
   assert.equal(upReq.media_type, 1)
   assert.ok(uploadedCipher && uploadedCipher.byteLength >= PNG.byteLength)
+  assert.equal(uploadLength, String(uploadedCipher.byteLength))
   // Verify ciphertext decrypts cleanly back to exact PNG bytes using the announced AES key.
   const decipher = createDecipheriv('aes-128-ecb', Buffer.from(upReq.aeskey, 'hex'), null)
   const decrypted = Buffer.concat([decipher.update(uploadedCipher), decipher.final()])

@@ -4,9 +4,10 @@ import { ZH as DESKTOP_ZH } from '../../../ds-bot/src/client/locales/zh.js'
 // Chinese entries here; the English source stays the key, as on the desktop.
 const ZH = DESKTOP_ZH as Record<string, string>
 // Words the desktop uses in another sense (its "New" badge, "Light" motion, the
-// browser's "Back", the "Not parsed" meaning of "Unknown", OAuth "Verified");
+// browser's "Back", the "Not parsed" meaning of "Unknown", OAuth "Verified",
+// and the task board's dispatch status "Ready");
 // the phone's own meaning wins for these.
-const MOBILE_SENSE = new Set(['New', 'Light', 'Back', 'Unknown', 'Verified'])
+const MOBILE_SENSE = new Set(['New', 'Light', 'Back', 'Unknown', 'Verified', 'Ready'])
 
 const MOBILE_ZH: Record<string, string> = {
   'queued': '排队中',

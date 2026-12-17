@@ -645,11 +645,20 @@ export function createRoomReports(rt, deps) {
     }
   }
 
-  const hasPausedRoomWork = (roomId) => {
+  const earlierPausedCallOf = (roomId, report) => {
     const handle = existingDb()
     if (handle === null || handle.isClosed?.()) return false
-    return handle.listWorks({ kind: 'room_work', roomId, status: 'paused', limit: 20 })
-      .some(work => !isReportWork(work))
+    const parent = report.parentWorkId === undefined ? undefined : handle.getWork(report.parentWorkId)
+    // A foreground post can ask about the caller's earlier work in this room,
+    // but a report owned by another background work must not adopt that pause.
+    const ownForeground = parent?.kind === 'foreground' && parent.botId === report.botId
+    return handle.listWorks({ kind: 'room_work', roomId, status: 'paused', limit: null })
+      .some(work => work.meta?.kind === 'room_call'
+        && work.pauseReason === 'no_progress'
+        && work.meta.callerBotId === report.botId
+        && (report.parentWorkId === undefined || ownForeground
+          || work.parentWorkId === report.parentWorkId
+          || work.workId === report.parentWorkId))
   }
 
   async function deliverRoomReport(room, report, { deleted = false, neverStarted = false } = {}) {
@@ -705,9 +714,11 @@ export function createRoomReports(rt, deps) {
               : goal.status === 'drafting' || (goal.status === 'active' && goal.idle === true)
                 ? `Goal "${goal.title}" is waiting for input from the user in "${room.name}".`
                 : ''
-      const pausedLine = report.paused === true || (!Array.isArray(report.ids) && hasPausedRoomWork(room.id))
+      const pausedLine = report.paused === true
         ? `Paused in "${room.name}": members made no measurable progress on the same step; waiting for the user there.`
-        : ''
+        : lines.length === 0 && earlierPausedCallOf(room.id, report)
+          ? `Paused in "${room.name}": earlier work you requested made no measurable progress. It is waiting for the user there.`
+          : ''
       const goalStopped = goal?.status === 'stopped' && (goal.endedAt ?? 0) >= report.at
       const stoppedLine = report.stopped === true && !goalStopped
         ? `Work in "${room.name}" was stopped before finishing.`

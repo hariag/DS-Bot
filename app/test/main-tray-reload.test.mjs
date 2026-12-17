@@ -1,7 +1,8 @@
 // The tray's 「Reload team view」 and the crash dumps of the team window's renderer (#3241).
 import assert from 'node:assert/strict'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { homedir } from 'node:os'
+import { isAbsolute, join, relative, sep } from 'node:path'
 import { after, before, test } from 'node:test'
 import { app, paths, state } from './helpers/fake-electron.mjs'
 import { state as hostState } from './helpers/fake-host-process.mjs'
@@ -217,7 +218,12 @@ test('a crashed team renderer names its crash dump in the log', async () => {
   writeFileSync(file, minidump(4242))
   // The GPU process went down a moment later: its dump is not the renderer's.
   setTimeout(() => { writeFileSync(join(dir, 'reports', 'gpu-3241.dmp'), minidump(9999)) }, 20)
-  await waitFor(() => log().includes(`main renderer crash dump ${file}`), 'log the crash dump', 5000)
+  // Windows normally keeps the temp folder under the user's redacted home.
+  const local = relative(homedir(), file)
+  const underHome = !isAbsolute(local) && !local.startsWith('..' + sep)
+  const reported = underHome ? join(process.platform === 'win32' ? '%USERPROFILE%' : '~', local) : file
+  await waitFor(() => log().includes(`main renderer crash dump ${reported}`), 'log the crash dump', 5000)
+  if (underHome) assert.ok(!log().includes(file))
   assert.doesNotMatch(log(), /crash dump .*gpu-3241\.dmp/u)
   loaded()
 })

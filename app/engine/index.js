@@ -25,7 +25,7 @@ import {
 const APP_BOOT_MODULE = '@deepseek-ai/dsh-app-boot'
 
 export const name = 'dsbot-engine'
-export const inject = ['webServer', 'connection', 'connection.authentication']
+export const inject = ['webServer', 'connection']
 
 const HTML_MIME = 'text/html; charset=utf-8'
 const MIME = {
@@ -300,13 +300,28 @@ export function apply(ctx, config) {
 
   const distDir = resolveDistDir(config)
   const authorizeIndex = (request) => {
-    try {
-      const admission = ctx.connection.authentication.authenticate(request)
-      return 'peer' in admission ? undefined : new Response(null, { status: admission.rejection, headers: SECURITY_HEADERS })
-    } catch (error) {
-      console.error('dsbot-engine authorizeIndex failed', error)
-      return new Response(null, { status: 401, headers: SECURITY_HEADERS })
+    if (typeof ctx.connection.authorizeIndex !== 'function') {
+      try {
+        const admission = ctx.connection.authentication.authenticate(request)
+        return 'peer' in admission ? undefined : new Response(null, { status: admission.rejection, headers: SECURITY_HEADERS })
+      } catch (error) {
+        console.error('dsbot-engine authorizeIndex failed', error)
+        return new Response(null, { status: 401, headers: SECURITY_HEADERS })
+      }
     }
+    let status = 401
+    let headers = new Headers()
+    let body
+    const allowed = ctx.connection.authorizeIndex(request, {
+      writeHead(nextStatus, nextHeaders) {
+        status = nextStatus
+        headers = new Headers(nextHeaders)
+      },
+      end(text) {
+        body = text
+      },
+    })
+    return allowed ? undefined : new Response(body, { status, headers })
   }
   let cachedUiSnapshot = null
   let appBootPromise = null

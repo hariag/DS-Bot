@@ -1630,6 +1630,10 @@ function pendingInboxRowsOf(log, roster) {
   return rows
 }
 
+export function committedConversationRows(events, { roster, sessionId, classic = false } = {}) {
+  return committedRowsOf(Array.isArray(events) ? events : [], roster, sessionId, classic).rows
+}
+
 /**
  * Converts a SessionLog into ordered display rows for a DM chat.
  * @param {import('../../../ds-bot/src/client/session-log.js').SessionLog} log

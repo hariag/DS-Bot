@@ -961,14 +961,25 @@ test('DraftKeeper waits during claimed slash-command phase and uses insertText w
 
 test('pinned DSH client UI packages satisfy the sessionStatus, PendingQuestion, and InputActions contracts used for rescue', async () => {
   const { readFileSync } = await import('node:fs')
-  const { join } = await import('node:path')
-  const harnessPkg = (pkg, rel) => readFileSync(join(PLUGIN_DIR, 'dev', 'harness', 'node_modules', '@deepseek-ai', pkg, rel), 'utf8')
-  const sessionTypes = harnessPkg('dsh-client-ui-session', 'lib/types/client/index.d.ts')
-  const questionTypes = harnessPkg('dsh-client-ui-user-questions', 'lib/types/client/contract/slots.d.ts')
-  const inputTypes = harnessPkg('dsh-client-ui-conversation', 'lib/types/client/contract/input.d.ts')
+  // Follow the public /client type export, including a named re-export's
+  // declaration file. The package chooses where those declarations live.
+  const clientTypes = (pkg, name) => {
+    const manifest = new URL(import.meta.resolve(`@deepseek-ai/dsh-client-ui-${pkg}/package.json`))
+    const entry = new URL(JSON.parse(readFileSync(manifest, 'utf8')).exports['./client'].types, manifest)
+    const types = readFileSync(entry, 'utf8')
+    const reexport = [...types.matchAll(/export (?:type )?\{([^}]+)\} from ['"]([^'"]+)['"]/g)]
+      .find(([, list]) => list.split(',').some(item => item.trim() === name))
+    const source = reexport ? readFileSync(new URL(reexport[2].replace(/\.tsx?$/, '.d.ts'), entry), 'utf8') : types
+    assert.match(source, new RegExp(`export (?:interface|type|declare class) ${name}\\b`))
+    return source
+  }
+  const sessionTypes = clientTypes('session', 'SessionPendingInteractionBase')
+  const statusTypes = clientTypes('session-status', 'SessionStatus')
+  const questionTypes = clientTypes('user-questions', 'PendingQuestion')
+  const inputTypes = clientTypes('conversation', 'InputActions')
 
   // SessionStatus exposes the single highest-precedence pendingInteraction.
-  assert.match(sessionTypes, /readonly pendingInteraction: SessionPendingInteraction \| undefined;/)
+  assert.match(statusTypes, /readonly pendingInteraction: SessionPendingInteraction \| undefined;/)
   assert.match(sessionTypes, /readonly key: string;/)
   assert.match(sessionTypes, /readonly kind: string;/)
 

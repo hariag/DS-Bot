@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { install } from '../src/host/git-governance.mjs'
+import { install } from '../src/host/git-governance.js'
 
 const exec = { agent: { id: 'chief' } }
 function setup(platform, options = {}) {
@@ -137,7 +137,7 @@ test('a confirmed issue is linked to one verified card before a single reply, ev
 })
 
 test('a long-lived Bot branch counts toward the quota even after merging', async () => {
-  const { auditBranches } = await import('../src/host/git-governance.mjs')
+  const { auditBranches } = await import('../src/host/git-governance.js')
   const report = auditBranches({
     branches: [{ name: 'work/backend', merged: true }, { name: 'fix/be-new', merged: false }],
     botNames: [{ name: 'Backend', role: 'backend' }],

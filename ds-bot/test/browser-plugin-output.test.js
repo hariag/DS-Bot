@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
+import { MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { createToolResultMessage, ToolCallId } from '@deepseek-ai/dsh-llm'
 import { createSessionFixture } from './session-fixture.js'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
@@ -11,6 +12,7 @@ import { mountBrowserPlugin } from '../src/host/browser/mount.js'
 import { toolDefs as refsTools } from '../src/host/browser/refs.js'
 
 async function mountTools(ctx) {
+  await ctx.plugin(MemorySessionDataService)
   await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(ToolRuntime)
@@ -156,9 +158,11 @@ test('a stored browser screenshot is repaired before the next step and survives 
   }
   plugin.inject = ['tools']
   await ctx.plugin(plugin)
-  const step = () => ctx.waterfall('agent/pre-step', { agent: { id: 'bot-1', session } }, async () => 'next')
-  await step()
-  assert.ok(flushed, 'the repair is durable before the model sees it')
+  const step = () => ctx.waterfall('agent/pre-step', { agent: { id: 'bot-1', session } }, async () => {
+    assert.ok(flushed, 'the repair has been flushed before the model step runs')
+    return 'next'
+  })
+  assert.equal(await step(), 'next')
   const restored = createSessionFixture('old-browser-chat', flushed)
   assert.deepEqual(restored.deriveMessages()[0].content, [
     { type: 'text', text: 'Old screenshot' }, { type: 'image', attachment: ref, offloaded: true },

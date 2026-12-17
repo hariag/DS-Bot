@@ -97,6 +97,9 @@ function dshShellDeclarations() {
   const ctx = new Proxy({
     slots: {
       inject: (_, fn) => fn(),
+      registerFactory(options) {
+        return this.register(options)
+      },
       register: (options) => {
         Object.assign(children, options.children ?? {})
         if (options.name === 'sidebar.settings') seat = options
@@ -745,6 +748,31 @@ test('DSH\'s General rows join Appearance (look), New Bots (permission), Basics 
   assert.deepEqual(only(generalSections.find(node => node.props.key === 'new-bots')), ['permission'])
   assert.deepEqual(only(generalSections.find(node => node.props.key === 'basics')), ['language'])
   assert.deepEqual(only(generalSections.find(node => node.props.key === 'more')), ['developer-tools'])
+})
+
+test('grouped General rows render from the registered slot and survive a duplicate slot unmount', () => {
+  const rig = seatRig()
+  const source = rig.slots.entries('sidebar.settings')[0].options.inject().hooks.generalItems
+  let changes = 0
+  const unsubscribe = source.subscribe(() => { changes++ })
+  const slot = 'settings.general.group.interaction.item'
+  const id = 'plugin-interaction'
+  const grouped = rig.slots.register({ name: slot, id }, () => null)
+  const items = source.getSnapshot()
+  assert.equal(source.getSnapshot(), items)
+  const { tree, drawn } = dialog({ items })
+  const [general] = walk(tree, node => typeof node.type === 'function' && node.type.name === 'GeneralPage')
+  general.type({ ...general.props, openAdvanced: true })
+  assert.ok(drawn.some(([name, only]) => name === slot && only === id))
+  const legacy = rig.slots.register({ name: 'settings.general.item', id }, () => null)
+  assert.equal(source.getSnapshot().filter(row => row.id === id).length, 1)
+  legacy()
+  assert.equal(source.getSnapshot().find(row => row.id === id).slot, slot)
+  grouped()
+  assert.ok(!source.getSnapshot().some(row => row.id === id))
+  assert.equal(changes, 4)
+  unsubscribe()
+  rig.installed.dispose()
 })
 
 test('DS Bot draws known General selectors, while unrelated DSH rows keep their public slots', () => {

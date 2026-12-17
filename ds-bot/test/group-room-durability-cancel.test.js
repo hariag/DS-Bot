@@ -13,6 +13,14 @@ import {
   textOf,
 } from './web-dm-send-durability-helpers.js'
 
+// DSH now restores a pre-step failure to nextTurn. Exercise the crash case
+// with no remaining recovery path, after checking exactly which input survived.
+function discardRestoredInput(agent, requestId) {
+  const restored = [...agent.inbox.nextStep, ...agent.inbox.nextTurn].filter(m => m.source?.rpcId === requestId)
+  assert.equal(restored.length, 1)
+  assert.equal(agent.inbox.remove(restored[0].id), true)
+}
+
 test('PR #3128 R34 P1-1: completed handoff takeover on superseded room part does not confirm replacement pre-step failure', { timeout: 30000 }, async (t) => {
   clearFailedSends()
   t.after(() => clearFailedSends())
@@ -73,6 +81,7 @@ test('PR #3128 R34 P1-1: completed handoff takeover on superseded room part does
   const newAgent = host.root.get('agents').get(newSid)
   newGo.resolve()
   await Promise.race([Promise.all([oldAgent.whenIdle(), newAgent.whenIdle()]), delay(6000).then(() => assert.fail('parts did not settle'))])
+  discardRestoredInput(newAgent, rid)
   assert.equal(await host.root.sessions.flush(oldAgent.session), true)
   assert.equal(await host.root.sessions.flush(newAgent.session), true)
   await host.rt.ledger.flush()
@@ -1812,6 +1821,8 @@ test('PR #3128 R39 P1-2: if restored A fails on second claim before user/message
   await cold1.rt.recoverPendingRoomLedgerDispatches(room.id)
   const { agent: cold1Agent } = await cold1.root.sessionController.resolveAgent(sid)
   await settle(() => trippedSecondClaim && cold1Agent.status === 'idle', 8000, 'second claim did not fail and go idle')
+  assert.equal(cold1Agent.session.snapshotEvents().filter(e => e.type === 'turn/end').at(-1)?.data?.reason?.kind, 'error')
+  discardRestoredInput(cold1Agent, ridA)
   assert.equal(await cold1.root.sessions.flush(cold1Agent.session), true)
   await cold1.rt.ledger.flush()
 

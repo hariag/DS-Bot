@@ -740,6 +740,8 @@ export interface HostRuntime {
   hasExistingCoordDb: any
   /** @owner src/host/store.js */
   hasExistingTeamData: any
+  /** @owner src/host/git-governance.js */
+  hasGitGovernanceTargets: any
   /** @owner src/host/memory.js */
   hasGroupMemory: any
   /** @owner src/host/store.js */
@@ -754,8 +756,6 @@ export interface HostRuntime {
   hasLoadedPacks: any
   /** @owner src/host/feed.js */
   hasLocalFeedClient: any
-  /** @owner src/host/git-governance.mjs */
-  hasGitGovernanceTargets: any
   /** @owner src/host/board-service.js */
   hasOpenPersonalBoardTasks: any
   /** @owner src/host/approvals.js */
@@ -764,6 +764,8 @@ export interface HostRuntime {
   hasPendingHandback: any
   /** @owner src/host/resume.js */
   hasPendingRecovery: any
+  /** @owner src/host/room-schedule-delivery.js */
+  hasPendingRoomReview: any
   /** @owner src/host/resume.js */
   hasPendingTaskReport: any
   /** @owner src/host/plane-session-context.js */

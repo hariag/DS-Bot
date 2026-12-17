@@ -37,19 +37,23 @@ on:
         type: string
 
 permissions:
-  contents: write
-  pull-requests: write
-  issues: read
+  contents: read
 
 concurrency:
   group: cut-release
   cancel-in-progress: false
 
+# Upstream release jobs are a different trust domain than fork builds.
 jobs:
   cut-release:
+    if: github.repository == 'Fei-Craft/DS-Bot'
     name: Cut release v${{ inputs.version }} (${{ inputs.mode }})
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: read
     env:
       GH_TOKEN: ${{ secrets.RELEASE_BOT_TOKEN || github.token }}
       HAS_RELEASE_BOT_TOKEN: ${{ secrets.RELEASE_BOT_TOKEN != '' }}

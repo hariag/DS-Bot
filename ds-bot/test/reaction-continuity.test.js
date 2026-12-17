@@ -704,7 +704,7 @@ test('P1-2: real claimsFor object renders in plugin TriggerCell and GroupReplies
     actions: { openSession() {}, quote() {} },
   })
   const trigText = textOf(trig.render())
-  assert.match(trigText, /No background work detected/)
+  assert.match(trigText, /No execution recorded for this reply/)
   assert.match(trigText, /File not found: \.\/out\/report\.pptx/)
 
   // Plugin group_relay (ToolCell -> GroupReplies).
@@ -728,7 +728,7 @@ test('P1-2: real claimsFor object renders in plugin TriggerCell and GroupReplies
     actions: { openSession() {}, quote() {}, noteLive() {}, noteCards() {} },
   })
   const toolText = textOf(tool.render())
-  assert.match(toolText, /No background work detected/)
+  assert.match(toolText, /No execution recorded for this reply/)
   assert.match(toolText, /File not found: \.\/out\/report\.pptx/)
 })
 

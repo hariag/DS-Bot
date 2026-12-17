@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, test } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { build } from 'esbuild'
+import { buildDesktopTest as build } from './helpers/desktop-test-build.mjs'
 import { installMiniDom } from './mini-dom.mjs'
 
 installMiniDom()

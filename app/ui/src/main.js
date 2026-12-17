@@ -6,7 +6,6 @@ import { readSavedPrefs } from '../../../ds-bot/src/client/team-core/store.js'
 import { readAppearance } from '../../../ds-bot/src/shared/appearance.js'
 import { createLocale, registerBuiltinPresetLocales, setAppLocaleService } from './locale.js'
 import { App } from './app.js'
-import { openSessionFollow } from './api.js'
 import { startInitialStatePrefetch } from './boot-prefetch.js'
 import { registerEngineSettingsPlugin } from './engine-settings-bridge.js'
 import { ChatErrorBoundary } from './error-boundary.js'
@@ -50,7 +49,7 @@ installLocale(appLocale, {
 // opening DM session stream) immediately at T=0 so network/chunk I/O overlaps with IPC,
 // plugin setup, and initial React mount.
 const guessedLang = appLocale.getLocale().active
-startInitialStatePrefetch(guessedLang, openSessionFollow)
+startInitialStatePrefetch(guessedLang)
 const guessedLocaleLoad = ensureLocale(guessedLang).catch((err) => {
   console.error(`ds-bot: failed to load initial locale "${guessedLang}"`, err)
   noteClientError('i18n-load', err)

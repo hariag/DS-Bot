@@ -6,10 +6,10 @@ import { install as installResume } from '../../src/host/resume.js'
 function fixture() {
   const sent = [], session = {}, agent = {session, followup:message => sent.push(message), steer:message => sent.push(message)}
   const rt = {
-    ctx:{sessionController:{resolveAgent:async()=>({agent})}, sessions:{flush:async value=>assert.equal(value, session)}},
-    resolveAgent: async () => agent,
+    ctx:{sessionController:{resolveAgent:async()=>assert.fail('delivery bypassed the SessionPool')}, sessions:{flush:async value=>assert.equal(value, session)}},
     state:{exchanges:[], works:{}}, ledger:{importer(){},records(){return []}},
     botOf:id=>id==='bot'?{id:'bot',name:'Bot'}:undefined, roomOf:()=>undefined, chatOf:()=> 'session',
+    resolveAgent:async id=>{ assert.equal(id, 'session'); return agent },
     ensureCapabilities:async()=>{}, hideBotUnusedTools(){}, save:async()=>{},
   }
   install(rt)
@@ -17,10 +17,12 @@ function fixture() {
 }
 
 test('delivery resolves the target through the installed SessionPool resolver', async () => {
-  const {rt, agent, sent} = fixture()
-  rt.ctx.sessionController.resolveAgent = async () => assert.fail('delivery bypassed the SessionPool')
-  rt.resolveAgent = async id => { assert.equal(id, 'session'); return agent }
+  const {rt, sent} = fixture()
+  let resolved = false
+  const resolveAgent = rt.resolveAgent
+  rt.resolveAgent = async id => { resolved = true; return resolveAgent(id) }
   await rt.deliver({toId:'bot',role:'continue',text:'Continue the chat'})
+  assert.equal(resolved, true)
   assert.equal(sent[0].source.role, 'continue')
 })
 

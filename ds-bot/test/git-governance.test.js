@@ -5,7 +5,7 @@ import {
   fetchRepositoryGovernance,
   install as installGitGovernance,
   parseForgeRemoteUrl,
-} from '../src/host/git-governance.mjs'
+} from '../src/host/git-governance.js'
 import { fakeContext } from './fake-ctx.js'
 
 test('parseForgeRemoteUrl supports GitHub, GitLab.com, nested GitLab subgroups, and self-hosted GitLab', () => {

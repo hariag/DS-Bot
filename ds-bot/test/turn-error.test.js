@@ -108,8 +108,8 @@ function cell({ code, message = '', turn = 3, blocked, model = models[0].ref, la
   const roster = { ready: true, byId, bots: [bot], rooms, roomsById: {}, models: catalog, defaultModel, exchangeTurns: asked ? { [sessionId]: asked === true ? [turn] : asked } : {} }
   const ops = account ? { hooks: { account: { subscribe: () => () => {}, getSnapshot: () => ({ view: account }) } } } : {}
   const actions = {
-    resume: async (id, sid, failedTurn) => {
-      calls.push(['resume', id, sid, failedTurn])
+    resume: async (id, target) => {
+      calls.push(['resume', id, { ...target }])
       if (actions.failResume) throw new Error(actions.failResume)
       return actions.resumeAccepted ?? true
     },
@@ -154,7 +154,7 @@ test('an AUTH block in another session gates Retry without replacing private fai
   assert.equal(retryIsShown(), true)
 })
 
-test('a hidden group failure still retries its original member session after credentials are repaired', () => {
+test('a hidden group failure still retries its original member session after credentials are repaired', async () => {
   const room = { id: 'desk', memberSessions: { chief: 'desk-chief' }, parts: ['desk-chief', 'desk-chief-older'] }
   const side = cell({ code: 'AUTH', sessionId: 'desk-chief', rooms: [room], blocked: { code: 'AUTH', roomId: 'desk', sessionId: 'desk-chief' } })
   side.actions.resume = (id, target) => side.calls.push(['resume', id, { ...target }])
@@ -164,7 +164,8 @@ test('a hidden group failure still retries its original member session after cre
   const retry = side.buttons(side.render()).find(button => button.label === 'Retry')
   assert.ok(retry)
   retry.node.props.onClick()
-  assert.deepEqual(side.calls, [['resume', 'chief', { sessionId: 'desk-chief', roomId: 'desk' }]])
+  await tick()
+  assert.deepEqual(side.calls, [['resume', 'chief', { sessionId: 'desk-chief', roomId: 'desk', turn: 3 }]])
 
   const retired = cell({ code: 'AUTH', sessionId: 'desk-chief-older', rooms: [room] })
   assert.ok(!labels(retired.buttons(retired.render())).includes('Retry'))
@@ -224,7 +225,7 @@ test('once the host no longer holds the failure, Retry leads and asks the Bot to
   const [again] = side.buttons(side.render())
   assert.equal(again.label, 'Retrying…')
   assert.equal(again.node.props.disabled, true)
-  assert.deepEqual(side.calls, [['resume', 'chief', 'chief-part', 3]])
+  assert.deepEqual(side.calls, [['resume', 'chief', { sessionId: 'chief-part', roomId: undefined, turn: 3 }]])
   side.props.node.data.turn = 4
   assert.equal(side.buttons(side.render())[0].label, 'Retry')
 })

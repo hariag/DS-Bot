@@ -81,32 +81,24 @@ async function boot(t, recover, provider = openAI, { retryPolicy } = {}) {
   return { failures, attempts, events: agent.session.snapshotEvents() }
 }
 
-async function probeMalformedStream(t) {
-  const result = await boot(t, false)
-  if (result.failures.length === 0) {
-    assert.equal(result.attempts, 2)
-    assert.equal(result.events.findLast(event => event.type === 'turn/end').data.reason.kind, 'completed')
-    t.skip('The bundled adapter accepts the same-index stream without MALFORMED_RESPONSE')
-    return undefined
-  }
-  assert.equal(result.failures[0]?.code, 'MALFORMED_RESPONSE')
-  return result
-}
+// RC.2 splits completed invalid JSON from stream protocol violations.
+const INVALID_COMPLETED_ARGUMENTS = 'INVALID_TOOL_ARGUMENTS'
 
-test('the real pi-ai malformed stream reaches agent/request-error as MALFORMED_RESPONSE', async t => {
-  const result = await probeMalformedStream(t)
-  if (result === undefined) return
+test('the real pi-ai stream reports invalid completed JSON before any tool runs', async t => {
+  const result = await boot(t, false)
   assert.equal(result.attempts, 1, JSON.stringify(result.failures))
-  assert.equal(result.failures[0]?.code, 'MALFORMED_RESPONSE')
+  assert.deepEqual(result.failures.map(failure => failure.code), [INVALID_COMPLETED_ARGUMENTS])
   assert.equal(result.events.findLast(event => event.type === 'turn/end').data.reason.kind, 'error')
+  assert.equal(result.events.some(event => event.type === 'tool/call' || event.type === 'tool/result'), false)
 })
 
-test('a Bot retries the malformed stream and completes on the next response', async t => {
-  if (await probeMalformedStream(t) === undefined) return
-  const result = await boot(t, true)
-  assert.equal(result.failures[0]?.code, 'MALFORMED_RESPONSE')
+test('a Bot retries invalid completed arguments and completes on the next response', async t => {
+  const retryPolicy = { mode: 'normal', maxRetries: 1, retryableCodes: [INVALID_COMPLETED_ARGUMENTS], backoff: fastBackoff }
+  const result = await boot(t, true, openAI, { retryPolicy })
+  assert.deepEqual(result.failures.map(failure => failure.code), [INVALID_COMPLETED_ARGUMENTS])
   assert.equal(result.attempts, 2)
   assert.equal(result.events.findLast(event => event.type === 'turn/end').data.reason.kind, 'completed')
+  assert.equal(result.events.some(event => event.type === 'tool/call' || event.type === 'tool/result'), false)
 })
 
 // The runtime context DSH admits for a request is its newest user message. DSH 0.2.2-rc.5 wraps
@@ -133,7 +125,7 @@ function assertRecoveredWithOneTool(result, hints) {
   const turnEnd = result.events.findLast(event => event.type === 'turn/end')
   assert.equal(turnEnd.data.reason.kind, 'completed', JSON.stringify({ hints, attempts: result.attempts, failures: result.failures }))
   assert.deepEqual(hints, [false, true, false])
-  assert.deepEqual(result.failures.map(failure => failure.code), ['MALFORMED_RESPONSE'])
+  assert.deepEqual(result.failures.map(failure => failure.code), [INVALID_COMPLETED_ARGUMENTS])
   const toolCalls = result.events.find(event => event.type === 'assistant/message').data.message.content.filter(block => block.type === 'tool-call')
   assert.deepEqual(toolCalls.map(({ id, name, arguments: args }) => [id, name, JSON.parse(args)]), [
     ['call_A', 'bash', { command: 'ls', description: 'a' }],
@@ -146,29 +138,40 @@ test('a Bot recovers when the provider repeats malformed parallel calls unless a
   const hints = []
   const result = await boot(t, true, parallelCalls(hints), { retryPolicy: { mode: 'normal', maxRetries: 2 } })
   assertRecoveredWithOneTool(result, hints)
-  assert.equal(result.events.some(event => event.type === 'llm/retry'), false)
+  assert.equal(result.events.filter(event => event.type === 'llm/retry').length, 1)
 })
 
-for (const [retryPolicy, expectedLlmRetries] of [
-  [{ mode: 'normal', maxRetries: 2, retryableCodes: ['MALFORMED_RESPONSE'], backoff: fastBackoff }, 1],
-  [{ mode: 'always', backoff: fastBackoff }, 0],
+for (const [label, retryableCodes, expectedLlmRetries] of [
+  ['legacy code only', ['MALFORMED_RESPONSE'], 0],
+  ['RC.2 code only', [INVALID_COMPLETED_ARGUMENTS], 1],
+  ['both codes', ['MALFORMED_RESPONSE', INVALID_COMPLETED_ARGUMENTS], 1],
+  ['always', undefined, 0],
 ]) {
-  test(`a Bot asks for one tool call when a ${retryPolicy.mode} policy retries malformed parallel calls`, async t => {
+  test(`a Bot asks for one tool call under ${label}`, async t => {
     const hints = []
+    const retryPolicy = retryableCodes
+      ? { mode: 'normal', maxRetries: 2, retryableCodes, backoff: fastBackoff }
+      : { mode: 'always', backoff: fastBackoff }
     const result = await boot(t, true, parallelCalls(hints), { retryPolicy })
     assertRecoveredWithOneTool(result, hints)
     assert.equal(result.events.filter(event => event.type === 'llm/retry').length, expectedLlmRetries)
   })
 }
 
-test('a malformed response keeps one retry budget when the policy already retries MALFORMED_RESPONSE', async t => {
-  const hints = []
-  const retryPolicy = { mode: 'normal', maxRetries: 1, retryableCodes: ['MALFORMED_RESPONSE'], backoff: fastBackoff }
-  const result = await boot(t, true, parallelCalls(hints, { ignoreHint: true }), { retryPolicy })
-  assert.equal(result.attempts, 2, JSON.stringify(hints))
-  assert.deepEqual(hints, [false, true])
-  assert.equal(result.events.findLast(event => event.type === 'turn/end').data.reason.kind, 'error')
-})
+for (const [label, code, expectedLlmRetries] of [
+  ['legacy code only', 'MALFORMED_RESPONSE', 0],
+  ['RC.2 code only', INVALID_COMPLETED_ARGUMENTS, 1],
+]) {
+  test(`invalid completed arguments retain a single retry under ${label}`, async t => {
+    const hints = []
+    const retryPolicy = { mode: 'normal', maxRetries: 1, retryableCodes: [code], backoff: fastBackoff }
+    const result = await boot(t, true, parallelCalls(hints, { ignoreHint: true }), { retryPolicy })
+    assert.equal(result.attempts, 2, JSON.stringify(hints))
+    assert.deepEqual(hints, [false, true])
+    assert.equal(result.events.filter(event => event.type === 'llm/retry').length, expectedLlmRetries)
+    assert.equal(result.events.findLast(event => event.type === 'turn/end').data.reason.kind, 'error')
+  })
+}
 
 for (const finishReason of ['MALFORMED_FUNCTION_CALL', 'UNEXPECTED_TOOL_CALL', 'MALFORMED_RESPONSE']) {
   test(`a Bot retries a Gemini ${finishReason} stop and completes on the next response`, async t => {
@@ -397,10 +400,11 @@ test('auxiliary calls retry TRANSPORT, TIMEOUT, and STREAM_CLOSED per policy whi
     let attempts = 0
     const ctx = {
       llm: {
-        providerRetryPolicy: () => ({ mode: 'normal', maxRetries: 2, retryableCodes: ['EMPTY_RESPONSE', 'SERVER', 'RATE_LIMIT', 'TRANSPORT', 'TIMEOUT'] }),
+        providerRetryPolicy: () => ({ mode: 'normal', maxRetries: 2, retryableCodes: ['EMPTY_RESPONSE', 'SERVER', 'RATE_LIMIT', 'TRANSPORT', 'TIMEOUT', 'STREAM_CLOSED'] }),
         async *stream() {
           attempts += 1
           if (attempts === 1) {
+            yield { type: 'text-delta', index: 0, text: 'partial attempt must be discarded' }
             yield { type: 'finish', reason: { kind: 'error', failure: { code, message: `transient ${code}` } } }
             return
           }
@@ -412,6 +416,7 @@ test('auxiliary calls retry TRANSPORT, TIMEOUT, and STREAM_CLOSED per policy whi
     const result = await assembleLlmStream(ctx, { provider: 'mock', model: 'mock' }, { backoff: { initialDelayMs: 0, maxDelayMs: 0, jitterRatio: 0 } })
     assert.equal(attempts, 2, code)
     assert.equal(result.finish.kind, 'stop', code)
+    assert.deepEqual(result.blocks().filter(block => block.type === 'text').map(block => block.text), ['{"action":"compact","reason":"recovered"}'], code)
   }
 
   for (const callerOwned of ['EMPTY_RESPONSE', 'SERVER']) {
@@ -443,4 +448,22 @@ test('auxiliary calls retry TRANSPORT, TIMEOUT, and STREAM_CLOSED per policy whi
   const offResult = await assembleLlmStream(offCtx, { provider: 'mock', model: 'mock' }, { backoff: { initialDelayMs: 0, maxDelayMs: 0, jitterRatio: 0 } })
   assert.equal(offAttempts, 1)
   assert.equal(offResult.finish.failure.code, 'STREAM_CLOSED')
+})
+
+test('auxiliary STREAM_CLOSED is not retried when omitted from normal policy or canceled', async () => {
+  for (const abort of [false, true]) {
+    let attempts = 0
+    const controller = new AbortController()
+    const ctx = { llm: {
+      providerRetryPolicy: () => ({ mode: 'normal', maxRetries: 2, retryableCodes: abort ? ['STREAM_CLOSED'] : ['TRANSPORT'] }),
+      async *stream() {
+        attempts += 1
+        if (abort) controller.abort()
+        yield { type: 'finish', reason: { kind: 'error', failure: { code: 'STREAM_CLOSED', message: 'closed' } } }
+      },
+    } }
+    const result = await assembleLlmStream(ctx, { provider: 'mock', model: 'mock' }, { signal: controller.signal, backoff: fastBackoff })
+    assert.equal(attempts, 1)
+    assert.equal(result.finish.failure.code, 'STREAM_CLOSED')
+  }
 })

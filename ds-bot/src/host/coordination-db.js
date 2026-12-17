@@ -1074,6 +1074,11 @@ export function openCoordinationDb({
       WHERE work_id = ?
     `),
     getInboxByDedup: db.prepare('SELECT * FROM inbox WHERE work_id = ? AND dedup_key = ? LIMIT 1'),
+    hasUnreadNoteWithKeyPrefix: db.prepare(
+      "SELECT 1 FROM inbox WHERE work_id = ? AND read_at IS NULL AND kind = 'note' AND dedup_key IS NOT NULL"
+      + (hasInboxArchived ? ' AND archived = 0' : '')
+      + ' AND substr(dedup_key, 1, length(?)) = ? LIMIT 1',
+    ),
     nextInboxSeq: db.prepare('SELECT COALESCE(MAX(seq), 0) + 1 AS next_seq FROM inbox WHERE work_id = ?'),
     maxInboxSeq: db.prepare('SELECT COALESCE(MAX(seq), 0) AS max_seq FROM inbox WHERE work_id = ?'),
     countInboxByIdempotencyKey: db.prepare(
@@ -5161,6 +5166,14 @@ export function openCoordinationDb({
     if (bounded) args.push(limit)
     return prepareCached(sql).all(...args).map(mapInbox)
   }
+  // Check the entire unread lane without transferring inbox bodies or imposing a page limit.
+  function hasUnreadNoteWithKeyPrefix(workId, prefix) {
+    ensureOpen()
+    nonEmptyString(workId, 'workId')
+    nonEmptyString(prefix, 'prefix')
+    return stmt.hasUnreadNoteWithKeyPrefix.get(workId, prefix, prefix) !== undefined
+  }
+
   function listWaits({ workId, kind, status, targetId, targetWorkId, limit = 200 } = {}) {
     ensureOpen()
     const where = []
@@ -5327,6 +5340,7 @@ export function openCoordinationDb({
     getCall,
     listCalls,
     listInbox,
+    hasUnreadNoteWithKeyPrefix,
     replaceInboxDeliveryKey,
     listWaits,
     findUserQuestionWaitsByCard,

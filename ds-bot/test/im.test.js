@@ -8,8 +8,11 @@ import { join } from 'node:path'
 import { setImmediate as nextTurn, setTimeout as delay } from 'node:timers/promises'
 import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
+import { MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
 import LocalJobRegistry from '@deepseek-ai/dsh-jobs-local'
 import { createScope } from '@deepseek-ai/dsh-scope'
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
+import * as nativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import * as toolJobs from '@deepseek-ai/dsh-tool-jobs'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
@@ -2390,31 +2393,45 @@ test('group question and view cards omit vault inputs before room and IM deliver
   }
 })
 
+async function mountImJobServices(t) {
+  const jobsCtx = new Context()
+  const agents = new Map()
+  jobsCtx.provide('agents', agents)
+  t.after(() => jobsCtx.fiber.dispose())
+  await jobsCtx.plugin(MemorySessionDataService)
+  await jobsCtx.plugin(SessionProjectionRegistry)
+  await jobsCtx.plugin(SystemPrompt)
+  await jobsCtx.plugin(ToolRuntime)
+  await jobsCtx.plugin(nativeToolRegistry)
+  await jobsCtx.plugin(LocalJobRegistry)
+  return { jobsCtx, agents }
+}
+
+async function mountImJobOwner(t, jobsCtx, agent) {
+  const scope = createScope(jobsCtx, agent)
+  t.after(() => scope.dispose())
+  agent.ctx = scope.ctx
+  // RC.2 requires an actual controller in this Agent's composition.
+  await scope.ctx.plugin(toolJobs)
+  return jobsCtx.jobs
+}
+
 for (const result of ['calculated total: 431', '', undefined]) {
   test(`reply origin: #2033 a real background job settled within its IM turn keeps the reply (${result === undefined ? 'failed' : result === '' ? 'empty' : 'output'})`, async (t) => {
-    const jobsCtx = new Context()
-    const agents = new Map()
-    jobsCtx.provide('agents', agents)
-    t.after(() => jobsCtx.fiber.dispose())
-    await jobsCtx.plugin(SystemPrompt)
-    await jobsCtx.plugin(ToolRuntime)
-    await jobsCtx.plugin(LocalJobRegistry)
-    await jobsCtx.plugin(toolJobs)
+    const { jobsCtx, agents } = await mountImJobServices(t)
     const s = await start({ services: { agents, jobs: jobsCtx.jobs } })
     t.after(s.stop)
     await pairedConn(s)
     const agent = s.agentOf('a')
     agents.set('a', agent)
-    const scope = createScope(jobsCtx, agent)
-    t.after(() => scope.dispose())
-    agent.ctx = scope.ctx
+    const jobs = await mountImJobOwner(t, jobsCtx, agent)
     agent.session.append = (type, data) => s.emitEvent('a', type, data)
     agent.inject = message => agent.inbox.nextStep.push(message)
     await dm(s, 'u1', 'Run a background calculation')
     s.imTurn('a')
     agent.status = 'running'
     const done = Promise.withResolvers()
-    const jobId = jobsCtx.jobs.start({
+    const jobId = jobs.start({
       kind: 'bash', label: 'Calculate', owner: 'a',
       run: () => ({ done: done.promise, cancel: () => done.resolve({ status: 'killed' }) }),
     })
@@ -2457,14 +2474,7 @@ for (const [label, launch, source, text, delivered] of [
 }
 
 test('reply origin: a background job from one IM turn must not be reported to the next chat', async (t) => {
-  const jobsCtx = new Context()
-  const agents = new Map()
-  jobsCtx.provide('agents', agents)
-  t.after(() => jobsCtx.fiber.dispose())
-  await jobsCtx.plugin(SystemPrompt)
-  await jobsCtx.plugin(ToolRuntime)
-  await jobsCtx.plugin(LocalJobRegistry)
-  await jobsCtx.plugin(toolJobs)
+  const { jobsCtx, agents } = await mountImJobServices(t)
 
   const s = await start({ services: { agents, jobs: jobsCtx.jobs } })
   t.after(s.stop)
@@ -2474,9 +2484,7 @@ test('reply origin: a background job from one IM turn must not be reported to th
 
   const agent = s.agentOf('a')
   agents.set('a', agent)
-  const scope = createScope(jobsCtx, agent)
-  t.after(() => scope.dispose())
-  agent.ctx = scope.ctx
+  const jobs = await mountImJobOwner(t, jobsCtx, agent)
   agent.session.append = (type, data) => s.emitEvent('a', type, data)
   agent.inject = message => agent.inbox.nextStep.push(message)
 
@@ -2485,7 +2493,7 @@ test('reply origin: a background job from one IM turn must not be reported to th
   s.imTurn('a')
   agent.status = 'running'
   const done = Promise.withResolvers()
-  const jobId = jobsCtx.jobs.start({
+  const jobId = jobs.start({
     kind: 'bash',
     label: 'Calculate a private total',
     owner: 'a',
@@ -2509,6 +2517,7 @@ test('reply origin: a background job from one IM turn must not be reported to th
     ['dm-u2', 'Hello, U2'],
   ])
 
+  const deliveriesBeforeSettlement = s.fake.sent.map(entry => [entry.chat.key, entry.text])
   const privateResult = 'U1 private total: 431'
   done.resolve({ status: 'completed', result: privateResult })
   await s.flush()
@@ -2522,9 +2531,8 @@ test('reply origin: a background job from one IM turn must not be reported to th
   reply(admittedText)
   await s.flush()
 
-  assert.deepEqual(s.fake.sent
-    .filter(entry => entry.chat.key === 'dm-u2' && entry.text.includes(privateResult))
-    .map(entry => [entry.chat.key, entry.text]), [], 'U2 must not receive U1’s background result')
+  assert.deepEqual(s.fake.sent.map(entry => [entry.chat.key, entry.text]), deliveriesBeforeSettlement,
+    'late private settlement must not send to the new, old, or any other IM chat')
 })
 
 for (const beforeClaim of [false, true]) {

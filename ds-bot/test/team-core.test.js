@@ -645,6 +645,36 @@ test('team-core pull preserves question drafts for rescue when session recovery 
   assert.equal(removedLog[0].includes('bot-a-p3'), true)
 })
 
+test('team-core reuses instructions only from the request snapshot and fences pending pulls on reset', async () => {
+  const storage = makeStorage()
+  const store = createTeamStore({ storage })
+  const pending = Promise.withResolvers()
+  const requests = []
+  const { pull, reset } = createTeamPull({
+    store, storage,
+    call: async (name, body) => {
+      assert.equal(name, 'state')
+      requests.push(body)
+      if (requests.length === 1) return { revision: 1, instructionsKey: 'i1', rosterKey: 'r1', bots: [{ id: 'a', instructions: 'Writer' }] }
+      if (requests.length === 2) return Object.freeze({ revision: 2, instructionsKey: 'i1', bots: [{ id: 'a' }] })
+      if (requests.length === 3) return { revision: 3, instructionsKey: 'i2', bots: [{ id: 'a' }] }
+      return pending.promise
+    },
+  })
+  await pull()
+  await pull()
+  assert.equal(requests[1].rosterKey, 'r1')
+  assert.equal(requests[1].instructionsKey, 'i1')
+  assert.equal(store.roster.getSnapshot().byId.a.instructions, 'Writer')
+  await pull()
+  assert.equal(store.roster.getSnapshot().byId.a.instructions, undefined)
+  const late = pull()
+  reset()
+  pending.resolve({ revision: 4, bots: [] })
+  assert.equal(await late, false)
+  assert.equal(store.roster.getSnapshot().revision, 3)
+})
+
 test('team-core pull does not drop live roster fields on overlapping pulls while avatar hydration is pending', async () => {
   const storage = makeStorage()
   const store = createTeamStore({ storage })

@@ -6,7 +6,7 @@ ARG NODE_IMAGE=node:24-bookworm-slim
 FROM ${NODE_IMAGE} AS build
 
 ARG NPM_REGISTRY=https://registry.npmjs.org/
-ARG DSH_VERSION=0.2.2-rc.5
+ARG DSH_VERSION=0.3.0-rc.3
 
 RUN corepack enable \
     && npm config set registry "$NPM_REGISTRY" --global \
@@ -50,6 +50,8 @@ WORKDIR /opt/ds-bot-deps
 # .npmrc keeps npm from installing the DSH peer dependencies into this folder;
 # the profile supplies those at runtime.
 COPY ds-bot/package.json ds-bot/package-lock.json ds-bot/.npmrc ./
+# The plugin lockfile resolves this relative to /opt/ds-bot-deps.
+COPY vendor/mafs/mafs-0.21.0-dsb.1.tgz /opt/vendor/mafs/
 RUN npm ci --no-fund --no-audit
 
 COPY docker/docker.patch.yml /opt/ds-bot/docker.patch.yml

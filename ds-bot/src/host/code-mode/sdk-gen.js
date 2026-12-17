@@ -13,6 +13,9 @@ export const TOP_LEVEL_ONLY_TOOLS = new Set([
   'mail_send',
   // Team / async / packs
   'message_bot',
+  'delegate_work',
+  'git_governance_snapshot',
+  'git_governance_action',
   'post_to_group',
   'list_bots',
   'stop_bot',

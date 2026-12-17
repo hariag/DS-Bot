@@ -523,7 +523,9 @@ export function install(rt) {
         onNotAdmitted?.()
         throw error
       }
-      if (returned !== undefined && typeof returned.then === 'function') {
+      if (returned != null && typeof returned.then === 'function') {
+        // The async result cannot authorize admission; observe rejection to keep it local.
+        void Promise.resolve(returned).catch(() => {})
         onNotAdmitted?.()
         throw new Error('beforeAdmission must be synchronous')
       }

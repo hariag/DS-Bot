@@ -167,7 +167,7 @@ test('apply registers core listeners and effects in dependency order', (t) => {
     'prompt bot-extra-folders 10315',
     'effect ds-bot: resume lifecycle',
     'on session/event',
-    'effect ds-bot: memory journal pool',
+    // Journal shard reads close their handles per query, including on Windows.
     'effect ds-bot: memory recovery',
     'effect ds-bot: memory section',
     'prompt bot-memory 10320',
@@ -226,6 +226,8 @@ test('apply registers core listeners and effects in dependency order', (t) => {
     'on tools/execute',
     'on agent/inbox/inserted',
     'on agent/created',
+    'on agent/pre-step',
+    'on schedule/resolve-agent (prepend)',
     'on session/flush',
     'on schedule/resolve-agent (prepend)',
     'effect ds-bot: managed room schedule retries',

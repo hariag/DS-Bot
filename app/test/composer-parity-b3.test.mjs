@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
-import { build } from 'esbuild'
+import { buildDesktopTest as build } from './helpers/desktop-test-build.mjs'
 
 const { outputFiles } = await build({
   stdin: {

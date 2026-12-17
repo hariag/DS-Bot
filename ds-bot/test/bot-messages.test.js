@@ -1601,6 +1601,8 @@ for (const id of ['b', 'gb']) {
       hasMore: false,
     })
     const header = { config: { provider: 'custom', model: 'image-model' } }
+    // The in-memory fixture has no request-header projection service.
+    t.mock.method(session, 'requestHeader', () => events.findLast(event => event.type === 'request/header')?.data.header)
     const system = { role: 'system', content: textBlock('System instructions. '.padEnd(36_000, 's')) }
     record('request/header', { header })
     record('system/message', { turn: 1, step: 1, message: system }, true)

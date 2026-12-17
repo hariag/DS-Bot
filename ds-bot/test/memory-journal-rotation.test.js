@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -94,6 +94,58 @@ test('memory journal rotates into SQLite shards, supports paginated memoryHistor
   assert.equal(afterRestore.rows.find(r => r.id === oldestId)?.restored, true)
   await assert.rejects(rt.memoryEndpoint('memory-restore', { botId: 'b1', id: oldestId }), /already restored/)
 })
+
+test('history pages cross multiple shards without leaking another owner’s rows', async t => {
+  const { home, rt } = await setupTeam(t)
+  await rt.memoryAdd({ botId: 'b1', text: 'First live fact' })
+  const path = join(home, 'memory', 'journal.jsonl')
+  const old = Array.from({ length: 55 }, (_, i) => JSON.stringify({
+    id: `older-${i}`, time: new Date(1000 + i).toISOString(), scope: i === 3 ? 'bot:other' : 'bot:b1',
+    actor: 'user', op: 'add', file: 'MEMORY.md', after: `- Old fact ${i}`,
+  }))
+  writeFileSync(path, old.join('\n') + '\n' + readFileSync(path, 'utf8'))
+  await rt.memoryAdd({ botId: 'b1', text: 'Second live fact' })
+  const page = await rt.memoryEndpoint('memory-history', { botId: 'b1' })
+  assert.equal(page.rows.length, 50)
+  assert.equal(page.more, page.rows.at(-1).id)
+  const next = await rt.memoryEndpoint('memory-history', { botId: 'b1', before: page.more })
+  assert.deepEqual(next.rows.map(row => row.id), ['older-6', 'older-5', 'older-4', 'older-2', 'older-1', 'older-0'])
+  assert.equal(next.more, null)
+  await assert.rejects(rt.memoryEndpoint('memory-restore', { botId: 'b1', id: 'older-3' }), /not in the change log/)
+})
+
+for (const interruption of ['staged', 'published', 'trimmed']) {
+  test(`a lost writer lease after rotation is ${interruption} leaves each change visible exactly once`, async t => {
+    const { home, rt } = await setupTeam(t)
+    const hot = join(home, 'memory', 'journal.jsonl')
+    const dir = `${hot}.shards`
+    const index = join(dir, 'manifest.json')
+    const lines = () => readFileSync(hot, 'utf8').trim().split('\n').length
+    for (const text of ['First fact', 'Second fact']) await rt.memoryAdd({ botId: 'b1', text })
+    const check = rt.assertTeamWriteLease
+    rt.assertTeamWriteLease = (...args) => {
+      check(...args)
+      const reached = interruption === 'staged' ? existsSync(join(dir, 'shard-000001.sqlite'))
+        : existsSync(index) && (interruption === 'published' || lines() === 2)
+      if (reached) throw Object.assign(new Error('Writer interrupted'), { code: 'ELOCKLOST' })
+    }
+    await assert.rejects(rt.memoryAdd({ botId: 'b1', text: 'Third fact' }), { code: 'ELOCKLOST' })
+    rt.assertTeamWriteLease = check
+    const history = async () => (await rt.memoryEndpoint('memory-history', { botId: 'b1' })).rows.map(row => row.text)
+    const expected = ['Third fact', 'Second fact', 'First fact']
+    const readOnly = rt.readOnly
+    rt.readOnly = () => 'Another writer is active'
+    assert.deepEqual(await history(), expected)
+    assert.equal(lines(), interruption === 'trimmed' ? 2 : 3)
+    assert.equal(existsSync(index), interruption !== 'staged')
+    rt.readOnly = readOnly
+    await rt.memoryAdd({ botId: 'b1', text: 'Fourth fact' })
+    assert.deepEqual(await history(), ['Fourth fact', ...expected])
+    assert.equal(lines(), 2)
+    assert.equal(JSON.parse(readFileSync(index, 'utf8')).pendingTrim, null)
+    assert.equal(existsSync(join(home, 'memory', 'pending.json')), false)
+  })
+}
 
 test('private Bot journal rotates strictly inside its own folder and remains blocked from other Bots by privacy guard', async (t) => {
   const { home, rt, execute } = await setupTeam(t)

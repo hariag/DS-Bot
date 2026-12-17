@@ -13,7 +13,7 @@ import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
-import { build } from 'esbuild'
+import { buildDesktopTest as build } from './helpers/desktop-test-build.mjs'
 import { installMiniDom } from './mini-dom.mjs'
 
 const appDir = fileURLToPath(new URL('..', import.meta.url))
@@ -372,8 +372,10 @@ test('Desktop SessionTranscript renders clean-part earlier messages directly inl
     const head = view.host.querySelector('.bt-head')
     assert.ok(head, 'desktop header mounts')
     const headButtons = [...head.querySelectorAll('button')]
-    assert.equal(headButtons.length, 1, 'desktop header mounts only the conversation pill (no Earlier messages button)')
-    assert.ok(headButtons[0].className.includes('bt-pill'))
+    assert.equal(headButtons.filter(button => button.className.split(' ').includes('bt-pill')).length, 1, 'desktop mounts one conversation pill')
+    const earlier = headButtons.find(button =>
+      /earlier messages/i.test([button.textContent, button.getAttribute('title'), button.getAttribute('aria-label')].join(' ')))
+    assert.equal(earlier, undefined, 'inline clean history must not add an Earlier messages button to the header')
     assert.equal(view.host.querySelector('[data-bt-clean-earlier]'), null, 'desktop never mounts the plugin clean-history portal')
     assert.ok(view.host.querySelector('.bt-earlier'), 'EarlierParts mounts directly inside the chat transcript')
     assert.match(view.host.textContent ?? '', /Previous clean-part question/)

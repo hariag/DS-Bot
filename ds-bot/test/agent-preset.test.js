@@ -160,7 +160,7 @@ test('nine consecutive synthesized calls add no repeat-tool reminder', async (t)
   t.after(stop)
   const listeners = []
   repeatReminder.apply({ on: (name, listener) => listeners.push([name, listener]) }, {
-    thresholds: [3, 5, 8], include: [], exclude: [], argumentsPreviewChars: 500,
+    thresholds: [3, 5, 8], include: [], exclude: [], restartCountAfter: [], argumentsPreviewChars: 500,
   })
   const observe = listeners.find(([name]) => name === 'tools/post-execute')[1]
   const agent = { id: 'room' }
@@ -171,15 +171,25 @@ test('nine consecutive synthesized calls add no repeat-tool reminder', async (t)
       const exec = { name: block.name, arguments: args, agent }
       if (block.name === 'run_code') {
         const { inner } = await runPtc(block)
-        exec.name = 'group_relay'
-        exec.arguments = inner
-        const nested = await observe(exec, {}, async () => ({ kind: 'continue' }))
-        assert.equal(nested.additionalContexts, undefined, 'the inner relay stays distinct across varying run_code calls')
+        const nested = await observe(
+          { name: 'group_relay', arguments: inner, agent, parent: exec },
+          {},
+          async () => ({ kind: 'continue' }),
+        )
+        assert.equal(nested.additionalContexts, undefined, 'a nested relay does not count as a model-direct call')
       }
       const decision = await observe(exec, {}, async () => ({ kind: 'continue' }))
       assert.equal(decision.additionalContexts, undefined)
     }
   }
+  const repeated = { name: 'group_relay', arguments: { roundId: 'same-round' }, agent: { id: 'other' } }
+  const next = async () => ({ kind: 'continue' })
+  for (let index = 0; index < 2; index += 1) {
+    assert.equal((await observe(repeated, {}, next)).additionalContexts, undefined)
+  }
+  const decision = await observe(repeated, {}, next)
+  assert.equal(decision.additionalContexts?.length, 1, 'the guard still reminds on a genuinely repeated direct call')
+  assert.equal(decision.additionalContexts[0].source.kind, 'repeat-tool-reminder')
 })
 
 test('a group Session without either relay tool ends visibly instead of calling nothing', async (t) => {

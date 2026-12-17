@@ -3,12 +3,14 @@
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
+import { desktopPlaneSources } from '../../app/desktop-plane-sources.mjs'
 
 const repoRoot = dirname(dirname(dirname(fileURLToPath(import.meta.url))))
 
 export async function loadClientBundle(contents) {
   const { outputFiles } = await build({
     stdin: { contents, resolveDir: join(repoRoot, 'ds-bot') },
+    alias: desktopPlaneSources,
     bundle: true,
     format: 'cjs',
     platform: 'browser',

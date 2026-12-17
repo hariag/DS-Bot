@@ -1,3 +1,4 @@
+import { authenticatedBrowserEntryUrl } from '../src/browser-entry-url.mjs'
 import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import http from 'node:http'
@@ -193,6 +194,11 @@ describe('dsbot-engine UI static resource', () => {
       const conn = ctx.plugin(connectionPlugin, { trustedHosts: [] })
       const eng = ctx.plugin(enginePlugin, { distDir, uiPluginsDir, botHome })
       await Promise.all([ws.await(), conn.await(), eng.await()])
+      const separateLaunchTokenPlugin = typeof ctx.connection.authenticatedUrl !== 'function'
+      if (separateLaunchTokenPlugin) {
+        const tokenPlugin = await import('@deepseek-ai/dsh-host-authentication-token')
+        await ctx.plugin(tokenPlugin, {}).await()
+      }
       // Wait one turn for child plugin (`NativeDirectoryPicker`/`BrowseDirectoryPicker`) mounted inside `eng`.
       await new Promise(resolve => setImmediate(resolve))
 
@@ -211,7 +217,7 @@ describe('dsbot-engine UI static resource', () => {
         }),
       })
       try {
-        const launchUrl = ctx.connection.authenticatedUrl(`http://127.0.0.1:${String(ctx.webServer.port)}`)
+        const launchUrl = authenticatedBrowserEntryUrl(ctx, ctx.webServer)
         const origin = new URL(launchUrl).origin
 
         // 1. Unauthenticated / and /Index.html both return 401.
@@ -231,7 +237,10 @@ describe('dsbot-engine UI static resource', () => {
         assert.equal(htmlRes.headers.get('cache-control'), 'no-store')
         assert.match(await htmlRes.text(), /DS Bot/)
 
-        const assetRes = await fetch(`${origin}/assets/app.js`)
+        // The retained Token plugin protects static requests as well; the app browser sends the
+        // same origin cookie automatically. Keep this stricter runtime behavior.
+        if (separateLaunchTokenPlugin) assert.equal((await fetch(`${origin}/assets/app.js`)).status, 401)
+        const assetRes = await fetch(`${origin}/assets/app.js`, { headers: { cookie } })
         assert.equal(assetRes.status, 200)
         assert.equal(await assetRes.text(), 'console.log("ok")')
 

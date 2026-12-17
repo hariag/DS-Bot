@@ -100,7 +100,7 @@ export const ComputerPage = lazyPage(
   { chunkPattern: /\/computer(?:-[^/?#]+)?\.js(?:$|[?#])/i },
 )
 export const PlaneSettingsPage = lazyPage(
-  () => import('../../../ds-bot/src/client/plane-settings.js'),
+  () => import('ds-bot/desktop/plane-settings'),
   'PlaneSettingsPage',
   { chunkPattern: /\/plane-settings(?:-[^/?#]+)?\.js(?:$|[?#])/i },
 )

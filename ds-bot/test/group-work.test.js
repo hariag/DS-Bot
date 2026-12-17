@@ -5998,10 +5998,36 @@ test('repeated group calls while a member is busy coalesce unread room messages 
   const roomMessages = [...inbox.nextStep, ...inbox.nextTurn].filter(m => m.source?.role === 'room')
   assert.equal(roomMessages.length, 1, 'unread plain room messages must coalesce to a single latest snapshot')
   const latest = text(roomMessages[0])
+  assert.match(latest, /Members: the user/, 'replacing the first queued prompt retains the full group instructions')
+  assert.doesNotMatch(latest, /context only/, 'queued requests still need a response')
   for (let i = 1; i <= 5; i += 1) {
     assert.match(latest, new RegExp(`step ${i}`), `coalesced prompt preserves unseen line step ${i}`)
   }
   assert.equal(roomMessages[0].source.roomFromSeq, 0)
+})
+
+test('an unread room snapshot survives a failed replacement and keeps other deliveries intact', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const host = await start(t)
+  const writer = host.agentOf('gb')
+  host.emit('gb', 'turn/start', { turn: 1 })
+  const first = host.round('c1', host.say('@Writer original'))
+  await settle(() => first() !== undefined)
+  const [queued] = writer.inbox.nextStep
+  assert.match(text(queued), /original/)
+  const steer = writer.steer
+  writer.steer = () => { throw new Error('admission failed') }
+  const failed = host.round('c2', host.say('@Writer retry'))
+  await settle(() => failed() !== undefined)
+  assert.deepEqual(writer.inbox.nextStep, [queued])
+  const ledger = { ...queued, id: 'protected', source: { ...queued.source, ledgerDispatchSeqs: [1] } }
+  writer.inbox.nextStep.push(ledger)
+  writer.steer = steer
+  const next = host.round('c3', host.say('@Writer next'))
+  await settle(() => next() !== undefined)
+  assert.equal(writer.inbox.nextStep.length, 2)
+  assert.equal(writer.inbox.nextStep[0], ledger)
+  assert.match(text(writer.inbox.nextStep[1]), /original[\s\S]*retry[\s\S]*next/)
 })
 
 test('boardMention room deliveries are never dropped by unread room message coalescing', async (t) => {
@@ -6219,8 +6245,39 @@ test('post_to_group when room has paused no-progress work reports paused instead
   await waitRound(round)
   await settle(() => host.agentOf('a').calls.length === 1, SETTLE_MS, () => `Chief notified with paused report (a.calls=${host.agentOf('a').calls.length}, reports=${activeRoomReports('r1').length})`)
   const msg = text(host.agentOf('a').calls[0])
-  assert.match(msg, /Paused in "Ops"/)
+  assert.match(msg, /Paused in "Ops": earlier work you requested/)
   assert.doesNotMatch(msg, /Nobody replied/)
+})
+
+test('a scoped report does not attribute other callers or manually paused calls to its sender', async (t) => {
+  const host = await start(t)
+  const room = rt.roomOf('r1')
+  for (const [workId, callerBotId, reason] of [
+    ['unrelated-paused-call', 'c', 'no_progress'],
+    ['manually-paused-call', 'a', 'user_pause'],
+  ]) {
+    rt.coordDb.createWork({
+      workId,
+      botId: 'b',
+      kind: 'room_work',
+      roomId: room.id,
+      logicalAddress: 'room:r1:b',
+      status: 'running',
+      originKind: 'group',
+      meta: { kind: 'room_call', callerBotId, calleeBotId: 'b' },
+    })
+    rt.coordDb.pauseWork(workId, { reason })
+  }
+  await host.tool('post_to_group', { group: 'Ops', message: '@Tester 确认待命' }, 'a')
+  const round = host.round('c-unrelated-pause', host.takePost())
+  await settle(() => host.agentOf('gc').calls.length === 1)
+  host.begin('gc')
+  host.finish('gc', '[PASS]')
+  await waitRound(round)
+  await settle(() => host.agentOf('a').calls.length === 1)
+  const report = text(host.agentOf('a').calls[0])
+  assert.doesNotMatch(report, /Paused in "Ops"/)
+  assert.match(report, /Stayed silent: Tester/)
 })
 
 test('deleting a working group member settles pending roomReports cleanly (#1894)', async (t) => {
@@ -9918,4 +9975,30 @@ test('recovering a large group ledger keeps the next message sequence unique', a
   assert.equal(room.log.at(-2).seq, count - 1)
   assert.equal(appended.seq, count + 1)
   assert.equal(rt.ledger.record('group-restored', 1).text, 'Test entry')
+})
+
+test('foreground group-at cap holds behind more than one unread inbox page', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 2_000_000_000_000 })
+  const host = await start(t)
+  const { work } = rt.coordDb.ensureForegroundWork({ botId: 'b', sessionId: rt.chatOf('b') })
+  const groupNotes = () => notesFor('b').filter(note => note.dedupKey?.startsWith('group-at:r1:b:'))
+  // The matched hint is later than the first fifty rows. Other notes must stay unread.
+  for (let n = 0; n < 60; n++) {
+    rt.coordDb.receiveMessage({ workId: work.workId, kind: 'note', dedupKey: `test-other:${n}`, wake: false })
+  }
+  await lateRound(host, 'gb', 1, '@Tester First visible mention')
+  await settle(() => groupNotes().length === 1)
+  const first = groupNotes()[0]
+  assert.ok(first.seq > 50)
+  t.mock.timers.tick(65_000)
+  await lateRound(host, 'gb', 2, '@Tester Second visible mention')
+  await loopTurn(30)
+  assert.deepEqual(groupNotes().map(note => note.seq), [first.seq])
+
+  rt.coordDb.ackInboxSeq(work.workId, first.seq)
+  assert.equal(notesFor('b').filter(note => note.dedupKey?.startsWith('test-other:')).length, 60)
+  t.mock.timers.tick(65_000)
+  await lateRound(host, 'gb', 3, '@Tester Third visible mention')
+  await settle(() => groupNotes().length === 1)
+  assert.ok(groupNotes()[0].seq > first.seq)
 })

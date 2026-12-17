@@ -503,12 +503,13 @@ export function SessionQueueDock(props) {
   const { sessionId, useRoster, useSessionQueues, useSession, updateQueue, loadImage, renderFactorySlot, actions } = props
   const parent = useSession(s => s.subagent?.address?.parentSessionId)
   const privateQueue = useRoster(roster => isPrivateQueue(roster, parent ?? sessionId))
-  const queue = useSessionQueues(queues => queues?.[sessionId]) ?? EMPTY_QUEUE
+  const hostQueue = useSessionQueues(queues => queues?.[sessionId]) ?? EMPTY_QUEUE
+  const queue = useMemo(() => hostQueue.filter(row => typeof row?.id === 'string' && OWN_QUEUE_KINDS.has(row.source?.kind)), [hostQueue])
   const running = useSession(s => s.running) === true
   const queueMutable = useSession(s => s.subagent == null || s.subagent.address?.mode === 'continuable')
-  if (privateQueue) return h(QueueDock, props)
+  if (privateQueue) return h(QueueDock, { ...props, key: sessionId })
   if (queue.length === 0) return null
-  return h(QueueDockPresenter, { queue, running, queueMutable, updateQueue, loadImage, renderFactorySlot, actions })
+  return h(QueueDockPresenter, { key: sessionId, queue, running, queueMutable, updateQueue, loadImage, renderFactorySlot, actions })
 }
 
 export const QUEUE_CSS = `

@@ -24,7 +24,7 @@ Plane 的“任务面板”实际由四层组成：
 3. **视图**：List / Board / Calendar / Table / Timeline 五种布局；Group by、Sub-group by、Order by、显示属性、Show sub-items、Show empty groups；Filters（字段 + 操作符 + 多条件）；保存的公共/私有 View。
 4. **协作与治理**：多成员/角色、订阅与通知、评论/反应、批量操作、工作流/审批、自动化与集成。
 
-DS-Bot 的 `scope` 只有 `room` 与 `personal`，没有 Plane 的 workspace/project/teamspace 层级。因此本次把 `room` 视作项目、`personal` 视作个人工作区；不复制 Plane 的 Workspace/Teamspace/Pages/Wiki/AI/计费/集成市场。
+DS-Bot 的 `scope` 只有 `room` 与 `personal`，没有 Plane 的 工作区、项目和团队空间层级。因此本次把 `room` 视作项目、`personal` 视作个人工作区；不复制 Plane 的 Workspace/Teamspace/Pages/Wiki/AI/计费/集成市场。
 
 ## 2. 现状差距矩阵
 

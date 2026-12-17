@@ -207,7 +207,7 @@ export function apply(ctx) {
     foldWrites,
     onLiveValue: value => sessionQueues.set(value.sessionQueues),
     onChatsRemoved: (gone) => { pruneRemovedChatDrafts(gone, questionDrafts) },
-    onHydrated: (indexed) => {
+    onHydrated: (indexed, previous) => {
       try {
         const ids = (indexed.agents ?? []).flatMap(agent => agent.sessions ?? [])
         localStorage.setItem(STORAGE.agentSessions, JSON.stringify(ids))
@@ -228,6 +228,8 @@ export function apply(ctx) {
       for (const id of activeIds) {
         if (refreshed.has(id)) continue
         refreshed.add(id)
+        // Initial navigation loads its own projection. Refresh only new parts.
+        if (!previous.ready) continue
         void Promise.resolve(ctx.sessions.refreshProjections?.(id)).catch(quietly('refresh projections'))
       }
     },

@@ -6,10 +6,13 @@ import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
+import { MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
 import LocalJobRegistry from '@deepseek-ai/dsh-jobs-local'
 import { createScope } from '@deepseek-ai/dsh-scope'
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import * as toolJobs from '@deepseek-ai/dsh-tool-jobs'
+import * as nativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
 import { createRuntime } from '../index.js'
 import { fakeContext } from './fake-ctx.js'
@@ -209,10 +212,12 @@ test('reply origin: #2033 a real background job settled after its IM turn ended 
   const agents = new Map()
   jobsCtx.provide('agents', agents)
   t.after(() => jobsCtx.fiber.dispose())
+  await jobsCtx.plugin(MemorySessionDataService)
+  await jobsCtx.plugin(SessionProjectionRegistry)
   await jobsCtx.plugin(SystemPrompt)
   await jobsCtx.plugin(ToolRuntime)
+  await jobsCtx.plugin(nativeToolRegistry)
   await jobsCtx.plugin(LocalJobRegistry)
-  await jobsCtx.plugin(toolJobs)
   const s = await start({ services: { agents, jobs: jobsCtx.jobs } })
   t.after(s.stop)
   await pairedConn(s)
@@ -221,6 +226,8 @@ test('reply origin: #2033 a real background job settled after its IM turn ended 
   const scope = createScope(jobsCtx, agent)
   t.after(() => scope.dispose())
   agent.ctx = scope.ctx
+  // The controller must belong to the Agent that starts the job.
+  await scope.ctx.plugin(toolJobs)
   agent.session.append = (type, data) => s.emitEvent('a', type, data)
   agent.inject = message => agent.inbox.nextStep.push(message)
 

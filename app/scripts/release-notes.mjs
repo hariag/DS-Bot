@@ -4,6 +4,7 @@
 //
 // Usage:
 //   node scripts/release-notes.mjs <version> <folder with the packages> <folder for the files to attach> [<current notes>]
+//     [--tag <exact-release-tag>]
 //     [--external-package <file>=<version>[:<sizeBytes>]]
 //     [--pending <file>]
 //     [--write-manifest <manifest.json>]
@@ -49,8 +50,8 @@ export function formatSize(bytes) {
   return `${String(Math.max(1, Math.round(bytes / 1024 ** 2)))} MB`
 }
 
-export function releaseUrl({ repo = REPO, version, name }) {
-  return `https://github.com/${repo}/releases/download/v${version}/${encodeURIComponent(name)}`
+export function releaseUrl({ repo = REPO, version, name, tag = `v${version}` }) {
+  return `https://github.com/${repo}/releases/download/${encodeURIComponent(tag)}/${encodeURIComponent(name)}`
 }
 
 function mirrorUrl(mirror, name) {
@@ -76,6 +77,7 @@ function mirrorBaseForVersion(mirror, currentVersion, targetVersion) {
  */
 export function downloadBlock({
   version,
+  tag,
   sizes = {},
   repo = REPO,
   mirror,
@@ -84,7 +86,7 @@ export function downloadBlock({
 }) {
   const pendingSet = new Set(pendingPackages)
   const links = (targetVersion, name, customMirror) => {
-    const github = releaseUrl({ repo, version: targetVersion, name })
+    const github = releaseUrl({ repo, version: targetVersion, name, tag: targetVersion === version ? tag : undefined })
     const effectiveMirror = customMirror ?? mirrorBaseForVersion(mirror, version, targetVersion)
     return effectiveMirror
       ? `${name}: [Mirror / 国内镜像](${mirrorUrl(effectiveMirror, name)}) · [GitHub](${github})`
@@ -108,7 +110,7 @@ export function downloadBlock({
     }
     return `| ${system} | ${links(version, name)} | ${formatSize(sizes[name])} |`
   })
-  const sums = releaseUrl({ repo, version, name: SUMS })
+  const sums = releaseUrl({ repo, version, tag, name: SUMS })
   return [
     START,
     '## Download / 下载',
@@ -167,6 +169,7 @@ export function parseCliArgs(argv) {
   const pendingPackages = []
   let writeManifest = null
   let mergeManifest = null
+  let tag
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i]
@@ -179,6 +182,10 @@ export function parseCliArgs(argv) {
         throw new Error(`Unknown package key "${file}" in --pending`)
       }
       pendingPackages.push(file)
+    } else if (arg === '--tag') {
+      if (tag !== undefined) throw new Error('Provide --tag only once')
+      tag = argv[++i]
+      if (!tag || !/^v[0-9][0-9A-Za-z.+-]*$/u.test(tag)) throw new Error('Expected a release tag after --tag')
     } else if (arg === '--write-manifest') {
       writeManifest = argv[++i] ?? null
     } else if (arg === '--merge-manifest') {
@@ -199,6 +206,7 @@ export function parseCliArgs(argv) {
     pendingPackages,
     writeManifest,
     mergeManifest,
+    ...(tag === undefined ? {} : { tag }),
   }
 }
 
@@ -217,10 +225,17 @@ async function main(argv) {
     process.exit(2)
   }
 
-  const { version, from, to, notesFile, writeManifest, mergeManifest } = opts
+  const { version, tag, from, to, notesFile, writeManifest, mergeManifest } = opts
   if (!version || !from || !to) {
     console.error('release-notes: usage: node scripts/release-notes.mjs <version> <folder with the packages> <folder for the files to attach> [<current notes>]')
     process.exit(2)
+  }
+
+  const baseTag = `v${version}`
+  if (tag !== undefined && tag !== baseTag && (!tag.startsWith(baseTag)
+    || !/^\+aios\.[1-9]\d{7}\.[1-9]\d*$/u.test(tag.slice(baseTag.length)))) {
+    console.error('release-notes: release tag does not match the packaged version')
+    process.exit(1)
   }
 
   let baseSizes = {}
@@ -230,6 +245,10 @@ async function main(argv) {
     const loaded = JSON.parse(readFileSync(mergeManifest, 'utf8'))
     if (loaded.version && loaded.version !== version) {
       console.error(`release-notes: manifest version ${loaded.version} does not match ${version}`)
+      process.exit(1)
+    }
+    if ((tag !== undefined || loaded.tag !== undefined) && loaded.tag !== tag) {
+      console.error('release-notes: manifest belongs to a different release tag')
       process.exit(1)
     }
     baseSizes = { ...(loaded.sizes ?? {}) }
@@ -269,7 +288,7 @@ async function main(argv) {
   if (writeManifest) {
     const dir = dirname(resolve(writeManifest))
     if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
-    writeFileSync(writeManifest, `${JSON.stringify({ version, sizes, hashes, externalPackages }, null, 2)}\n`)
+    writeFileSync(writeManifest, `${JSON.stringify({ version, ...(tag === undefined ? {} : { tag }), sizes, hashes, externalPackages }, null, 2)}\n`)
   }
 
   const effectivePending = opts.pendingPackages.filter((file) => {
@@ -279,6 +298,7 @@ async function main(argv) {
 
   const block = downloadBlock({
     version,
+    tag,
     sizes,
     repo: process.env.GITHUB_REPOSITORY || REPO,
     mirror: process.env.MIRROR_BASE || undefined,

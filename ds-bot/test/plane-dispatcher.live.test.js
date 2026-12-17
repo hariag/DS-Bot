@@ -642,6 +642,57 @@ test('a failed module refresh keeps the last roles, backs off, and a role gap is
   assert.equal(rt.planeDispatcherStatus().projects[0].roleViolations, 1)
 })
 
+test('managed assignee routing uses the project roster even when the module feed is unavailable', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 2_000_000_000_000 })
+  const project = boundProject('one', 'ONE', 'MOCK_ONLY')
+  let rosterReads = 0
+  let rosterAvailable = true
+  let cardId = 'member-card'
+  const { rt, db, log } = createDispatcher(t, {
+    planeSettings: { runtimeConfig: () => ({ projects: [project], planePollMs: 0 }) },
+    resolvePlaneDispatchTarget: (_project, candidate) => ({ bot: { id: 'builder', name: candidate.target }, sessionId: 'session-one' }),
+  })
+  globalThis.fetch = async (request, options) => {
+    const { pathname } = new URL(request)
+    if (pathname.endsWith('/states/')) return Response.json({ results: [{ id: 'todo', group: 'unstarted' }] })
+    if (pathname.endsWith('/work-items/')) return Response.json({ results: [
+      card({ id: cardId, identifier: 'ONE-10', description_html: '<p>Review report.</p>', assignees: ['user-fe'] }),
+    ] })
+    if (pathname.endsWith('/modules/')) return new Response(null, { status: 503 })
+    if (pathname.endsWith('/project-members/')) {
+      assert.strictEqual(pathname, '/api/v1/workspaces/workspace/projects/one/project-members/')
+      assert.strictEqual(options.headers['X-API-Key'], 'test-value')
+      rosterReads++
+      if (!rosterAvailable) return new Response(null, { status: 503 })
+      return Response.json([{ id: 'user-fe', display_name: 'FRONTEND' }])
+    }
+    if (pathname.endsWith('/dependencies/')) return Response.json({ blocked_by: [] })
+    return new Response(null, { status: 404 })
+  }
+  installPlane(rt)
+  await rt.planeDispatcherTick()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(rosterReads, 1, 'the project roster must not depend on the module service')
+  await rt.planeDispatcherTick()
+  assert.equal(log().ready[0]?.outcome, 'queued')
+  assert.equal(log().roleViolations.length, 0)
+  const work = db.getWork(log().ready[0].workId)
+  assert.equal(work.sessionId, 'session-one')
+  await rt.planeDispatcherTick()
+  assert.equal(db.listWorks().length, 1, 'same card revision must not be admitted again')
+
+  rosterAvailable = false
+  cardId = 'fresh-card'
+  t.mock.timers.tick(305_000)
+  await rt.planeDispatcherTick()
+  await new Promise(resolve => setImmediate(resolve))
+  await rt.planeDispatcherTick()
+  assert.equal(rosterReads, 2)
+  assert.equal(rt.planeDispatcherStatus().projects[0].memberRolesError, 'unavailable')
+  assert.equal(log().roleViolations[0]?.reason, 'no-role')
+  assert.equal(db.listWorks().length, 1, 'an expired roster cannot route a new card')
+})
+
 test('reassigned Plane card whose previous bot work is terminal or idle dispatches under a bot-scoped work ID and supports -u redispatch', async t => {
   const baseMs = Date.parse('2026-01-01T01:00:00.000Z')
   t.mock.timers.enable({ apis: ['Date'], now: baseMs })
@@ -869,6 +920,64 @@ test('stalledBlockerNotice escalates deduplicated-done upstream blockers when do
   assert.equal(posted.length, 1)
 })
 
+for (const terminalGroup of ['completed', 'cancelled']) {
+  test(`a ${terminalGroup} downstream card cannot cause a new stale blocker notice`, async t => {
+    const now = Date.parse('2026-01-01T07:00:00.000Z')
+    t.mock.timers.enable({ apis: ['Date'], now })
+    const project = {
+      ...boundProject('one', 'ONE', 'MOCK_ONLY'),
+      followup: { enabled: true, cooldownMinutes: 120, idleMinutes: 24 * 60 },
+    }
+    const chief = { id: 'chief-bot', name: 'Chief' }
+    const pm = { id: 'pm-bot', name: '项目经理' }
+    const dev = { id: 'builder', name: 'Builder', sessionId: 'builder-session' }
+    const bots = { [chief.id]: chief, [pm.id]: pm, [dev.id]: dev }
+    const posted = []
+    let downstreamState = 'todo'
+    const { rt, log } = createDispatcher(t, {
+      state: {
+        bots,
+        mainBotIds: [chief.id],
+        rooms: { r1: { id: 'r1', name: 'fixture', admin: pm.id, members: [pm.id, chief.id, dev.id] } },
+      },
+      botOf: id => bots[id],
+      findBot: q => bots[q],
+      planeRoomProjectId: roomId => roomId === 'r1' ? 'one' : undefined,
+      planeSettings: { runtimeConfig: () => ({ projects: [project], planePollMs: 0 }) },
+      resolvePlaneDispatchTarget: () => ({ bot: dev, sessionId: 'builder-session' }),
+      postToRoom: async (_room, sender, text, options) => {
+        posted.push({ senderId: sender.id, text, options })
+        return { seq: posted.length }
+      },
+    })
+    globalThis.fetch = async request => {
+      const { pathname } = new URL(request)
+      if (pathname.endsWith('/states/')) return Response.json({ results: [
+        { id: 'todo', group: 'unstarted' },
+        { id: 'doing', group: 'started' },
+        { id: 'terminal', group: terminalGroup },
+      ] })
+      if (pathname.endsWith('/work-items/')) return Response.json({ results: [
+        { id: 'up-1', identifier: 'ONE-501', name: 'Still open', state: 'doing', priority: 'high', revision: 1, updated_at: '2026-01-01T00:00:00.000Z', description_html: '<p>负责人: Developer</p>' },
+        { id: 'child-1', identifier: 'ONE-502', name: 'Downstream', state: downstreamState, priority: 'medium', revision: 1, updated_at: '2026-01-01T00:00:00.000Z', description_html: '<p>负责人: Developer</p>' },
+      ] })
+      if (pathname.endsWith('/dependencies/')) return Response.json({ blocked_by: [{ id: 'up-1', project_id: 'one' }] })
+      return new Response(null, { status: 404 })
+    }
+    installPlane(rt)
+    await rt.planeDispatcherTick()
+    assert.equal(log().ready.find(x => x.id === 'ONE-502').outcome, 'deps-pending')
+    assert.equal(log().stalledBlockerNotice?.outcome, 'posted')
+    assert.equal(posted.length, 1)
+    assert.match(posted[0].text, /ONE-501/)
+    downstreamState = 'terminal'
+    t.mock.timers.tick(5 * 60 * 60_000)
+    await rt.planeDispatcherTick()
+    assert.equal(log().ready.some(x => x.id === 'ONE-502'), false)
+    assert.equal(log().stalledBlockerNotice, undefined)
+    assert.equal(posted.length, 1)
+  })
+}
 test('cold-room nudge (post-unconfirmed) skips same-tick stalledBlockerNotice and allows it on the next tick', async t => {
   const baseMs = Date.parse('2026-01-01T06:00:00.000Z')
   t.mock.timers.enable({ apis: ['Date'], now: baseMs })

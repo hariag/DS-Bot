@@ -77,23 +77,26 @@ function loaderForFile(filePath) {
 export function extractSlotRegistrations(text, filePath = 'input.tsx') {
   if (!text.includes('slots') || !text.includes('register')) return []
   const loader = loaderForFile(filePath)
-  const esbuildOptions = {
-    loader,
+  const parse = code => acorn.parse(code, { ecmaVersion: 'latest', sourceType: 'module' })
+  const transform = syntax => transformSync(text, {
+    loader: syntax,
+    target: 'es2022',
     legalComments: 'none',
     jsx: 'transform',
-    // DSH's built packages use TypeScript decorators on remote-service classes.
+    // Older DSH dist files retain TypeScript decorators in emitted .js.
+    // Lower them for the scanner only; the installed code is never executed
+    // or modified by this extraction.
     tsconfigRaw: { compilerOptions: { experimentalDecorators: true } },
-  }
-  const js = loader === 'js'
-    ? text
-    : transformSync(text, esbuildOptions).code
+  }).code
   let ast
   try {
-    ast = acorn.parse(js, { ecmaVersion: 'latest', sourceType: 'module' })
-  } catch {
-    // A plain .js bundle can still carry decorators; parse it as TypeScript.
-    const transformed = transformSync(text, { ...esbuildOptions, loader: 'tsx' }).code
-    ast = acorn.parse(transformed, { ecmaVersion: 'latest', sourceType: 'module' })
+    if (loader === 'js') {
+      try { ast = parse(text) } catch { ast = parse(transform('tsx')) }
+    } else {
+      ast = parse(transform(loader))
+    }
+  } catch (cause) {
+    throw new Error(`Unable to parse the DSH settings slot source: ${filePath}`, { cause })
   }
   const results = []
   const visit = (node) => {
@@ -257,6 +260,26 @@ test('slot parser handles built lib/ outputs, >600-char nested objects, template
     }, Component)
   `
   assert.deepEqual(extractSlotRegistrations(synthetic), [{ name: 'settings.section', id: 'deep-entry' }])
+})
+
+test('slot parser scans a decorated runtime .js file without executing it', () => {
+  const built = `
+    @observe
+    class SettingsService {
+      @rpc() register(ctx) {
+        const falsePositive = "slots.register({ name: 'settings.section', id: 'literal' })"
+        ctx.slots.register({ name: 'settings.section', id: 'decorated' }, () => null)
+      }
+    }
+    throw new Error('The static scanner must not execute this file')
+  `
+  assert.deepEqual(extractSlotRegistrations(built, 'lib/settings.js'), [
+    { name: 'settings.section', id: 'decorated' },
+  ])
+  assert.throws(
+    () => extractSlotRegistrations('slots.register({', 'lib/broken.js'),
+    /Unable to parse the DSH settings slot source: lib\/broken\.js/,
+  )
 })
 
 test('every DSH settings capability discovered from slots has a DS Bot entry point or explicit exclusion', () => {

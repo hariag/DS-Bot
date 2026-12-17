@@ -1115,8 +1115,19 @@ test('uploads are confined to allowed roots and gated before setting files', asy
   const outside = join(profileRoot, 'outside.txt')
   await writeFile(file, 'hello')
   await writeFile(outside, 'private')
-  const linked = join(allowedRoot, 'outside-link.txt')
-  await symlink(outside, linked)
+  let linked = join(allowedRoot, 'outside-link.txt')
+  try {
+    await symlink(outside, linked)
+  } catch (error) {
+    if (process.platform !== 'win32' || error.code !== 'EPERM') throw error
+    // A directory junction still exercises real-path confinement without Developer Mode.
+    const target = join(profileRoot, 'external')
+    const link = join(allowedRoot, 'linked')
+    await mkdir(target)
+    await writeFile(join(target, 'outside-link.txt'), 'private')
+    await symlink(target, link, 'junction')
+    linked = join(link, 'outside-link.txt')
+  }
   const actions = []
   let reject = true
   const gate = action => {

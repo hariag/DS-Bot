@@ -461,6 +461,64 @@ test('local-agent account routes register outside the inline switch with account
   })
 })
 
+test('registered board, review and inspection routes retain the owner and read-only checks', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-registry-owner-'))
+  writeFileSync(join(home, 'state.json'), JSON.stringify(TEAM))
+  const { ctx, rt, call } = openRuntime(home)
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+
+  const board = [
+    'board-project', 'board-project-bind', 'board-project-decide', 'board-list',
+    'board-release-list', 'board-release-create', 'board-release-plan', 'board-release-configure-team',
+    'board-release-update', 'board-release-assign', 'board-release-remove', 'board-release-queue',
+    'board-release-start', 'board-release-cancel', 'board-release-gate', 'board-release-check', 'board-release-report',
+    'board-proposal-list', 'board-proposal-decide', 'board-history', 'board-redo-preview', 'board-redo-confirm',
+    'board-operation', 'board-command', 'board-held-decision', 'board-queued-delivery-decision',
+    'board-operation-cancel', 'board-image',
+  ]
+  const review = [
+    'legacy-review-list', 'legacy-review-get', 'legacy-review-prepare', 'legacy-review-operation',
+    'legacy-review-create', 'legacy-review-finding', 'legacy-review-decision',
+  ]
+  const byName = new Map(rt.channelRoutes().map(entry => [entry.endpoint, entry]))
+  const payload = { roomId: 'fixture', revision: 1 }
+  rt.boardCall = async (endpoint, body) => ({ service: 'board', endpoint, body })
+  rt.legacyReviewCall = async (endpoint, body) => ({ service: 'legacy-review', endpoint, body })
+  for (const [service, endpoints] of [['board', board], ['legacy-review', review]]) {
+    for (const endpoint of endpoints) {
+      assert.deepEqual(byName.get(endpoint), { endpoint, domain: service, kind: 'registered', readOnly: false })
+      assert.deepEqual(await call(endpoint, payload), { ok: true, value: { service, endpoint, body: payload } })
+    }
+  }
+  for (const endpoint of [...board, ...review, 'board-upload', 'queue-inspect']) {
+    assert.equal((await rt.channelCall(endpoint, payload)).error.code, 'bot/refused', endpoint)
+  }
+  assert.deepEqual(await call('board-upload', payload), {
+    ok: false, error: { code: 'bot/invalid', message: 'Use the streaming image upload route.', details: {} },
+  })
+  assert.equal((await call('queue-inspect', payload)).error.code, 'bot/invalid')
+  rt.linearProjectWatchStatus = undefined
+  assert.deepEqual(await call('linear-project-watch-status'), { ok: true, value: { enabled: false } })
+  rt.linearProjectWatchStatus = () => ({ enabled: true })
+  assert.deepEqual(await call('linear-project-watch-status'), { ok: true, value: { enabled: true } })
+  const version = await call('version')
+  assert.equal(version.ok, true)
+  assert.equal(version.value.home, home)
+  assert.equal(version.value.stateRevision, rt.state.revision)
+  rt.boardCall = async () => {
+    throw Object.assign(new Error('Rejected'), { code: 'bot/refused', details: { reason: 'stale' } })
+  }
+  assert.deepEqual(await call('board-command', payload), {
+    ok: false, error: { code: 'bot/refused', message: 'Rejected', details: { reason: 'stale' } },
+  })
+
+  rt.readOnly = () => 'The team is open elsewhere'
+  for (const endpoint of [...board, ...review, 'board-upload', 'queue-inspect', 'linear-project-watch-status', 'version']) {
+    assert.equal(byName.get(endpoint).kind, 'registered', endpoint)
+    assert.equal((await call(endpoint, payload)).error.code, 'bot/read-only', endpoint)
+  }
+})
+
 test('runtime rt.registerChannelRoutes enforces collisions, read-only policy, and errorCode mapping', async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'dsb-registry-rt-'))
   const { ctx, rt, call } = openRuntime(home)

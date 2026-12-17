@@ -28,7 +28,7 @@ function waitSocketRetry(ms, signal) {
       signal?.removeEventListener?.('abort', onAbort)
       resolve()
     }, ms)
-    timer.unref?.()
+    // The caller is awaiting this read. The backoff can be its last live handle.
     signal?.addEventListener?.('abort', onAbort, { once: true })
   })
 }

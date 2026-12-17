@@ -402,7 +402,7 @@ export default {
         }
         const envelopeId = packet.envelope_id
         const ack = () => {
-          if (envelopeId === undefined || stopped || next.readyState !== 1) return
+          if (envelopeId === undefined || stopped || generation !== gen || socket !== next || next.readyState !== 1) return
           try { next.send(JSON.stringify({ envelope_id: envelopeId })) } catch { /* closing */ }
         }
         // Slack asks for a reconnect with a disconnect frame, not a close. A
@@ -414,11 +414,20 @@ export default {
         const payload = packet.payload ?? {}
         const fallback = envelopeId ? `envelope:${envelopeId}` : `local:${++fallbackSequence}`
         if (packet.type === 'events_api' && payload.type === 'event_callback') {
-          const key = payload.event_id ? `event:${payload.event_id}` : fallback
-          deliver(key, 'event', () => onEvent(payload.event ?? {}), ack)
+          const event = payload.event ?? {}
+          const id = payload.event_id
+            ? JSON.stringify(['event', payload.event_id])
+            : event.channel && event.ts
+              ? JSON.stringify(['message', payload.team_id, event.type, event.channel, event.ts])
+              : fallback
+          deliver(id, 'event', () => onEvent(event), ack)
         } else if (packet.type === 'interactive') {
-          const key = payload.trigger_id ? `action:${payload.trigger_id}` : fallback
-          deliver(key, 'action', () => onInteractive(payload), ack)
+          const action = payload.actions?.[0]
+          const channel = payload.channel?.id ?? payload.container?.channel_id
+          const id = action?.action_ts && action.action_id && channel && payload.user?.id
+            ? JSON.stringify(['action', payload.team?.id, channel, payload.user.id, action.action_id, action.action_ts])
+            : payload.trigger_id ? JSON.stringify(['trigger', payload.trigger_id]) : fallback
+          deliver(id, 'action', () => onInteractive(payload), ack)
         } else ack()
       })
       next.addEventListener('close', () => {

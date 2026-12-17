@@ -94,6 +94,8 @@ test('versions compare in semver order and lose their v and build metadata', () 
   assert.equal(newer('0.2.0', '0.1.9'), true)
   assert.equal(newer('0.10.0', '0.9.0'), true)
   assert.equal(newer('1.0.0', '1.0.0'), false)
+  assert.equal(newer('1.0.0+aios.2', '1.0.0+aios.1'), false)
+  assert.equal(newer('1.0.0+aios.1', '1.0.0+aios.2'), false)
   assert.equal(newer('1.0.0', '1.0.0-beta.2'), true)
   assert.equal(newer('1.0.0-beta.10', '1.0.0-beta.2'), true)
   assert.equal(newer('0.1.0', '0.2.0'), false)
@@ -740,24 +742,25 @@ test('rollback restores manifest/lockfile atomically and repairs mutated or dele
 })
 
 test('aborted upgrade that deleted node_modules repairs with pinned exact oldVersion without lockfile and logs if repair fails', async () => {
+  const oldVersion = '0.4.12'
   const home = newHome()
   const profileDir = mkdtempSync(join(tmpdir(), 'ds-bot-update-nolock-'))
   const manifestPath = join(profileDir, 'package.json')
   writeFileSync(manifestPath, JSON.stringify({
     name: 'dsh-profile',
-    dependencies: { [PKG.name]: `^${PKG.version}` },
+    dependencies: { [PKG.name]: `^${oldVersion}` },
     dsh: { profile: { bundles: [PKG.name] } },
   }, null, 2))
   const installedDir = join(profileDir, 'node_modules', PKG.name)
   const installedManifest = join(installedDir, 'package.json')
   mkdirSync(installedDir, { recursive: true })
-  writeFileSync(installedManifest, JSON.stringify({ name: PKG.name, version: PKG.version }, null, 2))
+  writeFileSync(installedManifest, JSON.stringify({ name: PKG.name, version: oldVersion }, null, 2))
   writeFileSync(join(installedDir, 'index.js'), 'export default {}\n')
   const beforeManifest = readFileSync(manifestPath, 'utf8')
   const calls = []
   let releaseAdd
   const { rt, warnings, dispose } = start({
-    source: `${PKG.name}@^${PKG.version}`,
+    source: `${PKG.name}@^${oldVersion}`,
     config: { updateRegistry: 'https://registry.example' },
     answers: { [`https://registry.example/${PKG.name}/latest`]: { version: '9.0.0' } },
     result: { error: { code: 'already-installed' } },
@@ -774,7 +777,7 @@ test('aborted upgrade that deleted node_modules repairs with pinned exact oldVer
         return { exitCode: 1, output: 'cancelled', truncated: false, logPath: '' }
       }
       // Simulate repair modifying package.json before failing so we verify original manifest is still restored.
-      writeFileSync(manifestPath, JSON.stringify({ name: 'dsh-profile', dependencies: { [PKG.name]: PKG.version } }))
+      writeFileSync(manifestPath, JSON.stringify({ name: 'dsh-profile', dependencies: { [PKG.name]: oldVersion } }))
       return { exitCode: 1, output: 'offline cache miss', truncated: false, logPath: '' }
     },
     home,
@@ -790,7 +793,7 @@ test('aborted upgrade that deleted node_modules repairs with pinned exact oldVer
   assert.equal(calls.length, 2)
   assert.equal(calls[0].signal.aborted, true)
   // Without an original lockfile, repair pins exact oldVersion so `^oldVersion` cannot re-resolve to the new release.
-  assert.deepEqual(calls[1].args, ['add', `${PKG.name}@${PKG.version}`, '--save-exact', '--config.lockfile=false', '--prefer-offline', '--force', '--registry=https://registry.example/'])
+  assert.deepEqual(calls[1].args, ['add', `${PKG.name}@${oldVersion}`, '--save-exact', '--config.lockfile=false', '--prefer-offline', '--force', '--registry=https://registry.example/'])
   assert.notEqual(calls[1].signal, calls[0].signal)
   assert.equal(calls[1].abortedAtStart, false)
   assert.ok(warnings.some(args => String(args[0]).includes('failed to repair node_modules')), JSON.stringify(warnings))
@@ -799,24 +802,25 @@ test('aborted upgrade that deleted node_modules repairs with pinned exact oldVer
 })
 
 test('no-lockfile rollback installs pinned oldVersion and atomically restores original range package.json', async () => {
+  const oldVersion = '0.4.12'
   const home = newHome()
   const profileDir = mkdtempSync(join(tmpdir(), 'ds-bot-update-nolock-ok-'))
   const manifestPath = join(profileDir, 'package.json')
   writeFileSync(manifestPath, JSON.stringify({
     name: 'dsh-profile',
-    dependencies: { [PKG.name]: `^${PKG.version}` },
+    dependencies: { [PKG.name]: `^${oldVersion}` },
     dsh: { profile: { bundles: [PKG.name] } },
   }, null, 2))
   const installedDir = join(profileDir, 'node_modules', PKG.name)
   const installedManifest = join(installedDir, 'package.json')
   const installedEntry = join(installedDir, 'plugin.js')
   mkdirSync(installedDir, { recursive: true })
-  writeFileSync(installedManifest, JSON.stringify({ name: PKG.name, version: PKG.version, main: 'plugin.js' }, null, 2))
+  writeFileSync(installedManifest, JSON.stringify({ name: PKG.name, version: oldVersion, main: 'plugin.js' }, null, 2))
   writeFileSync(installedEntry, 'export const v = 1\n')
   const beforeManifest = readFileSync(manifestPath, 'utf8')
   const calls = []
   const { rt, warnings } = start({
-    source: `${PKG.name}@^${PKG.version}`,
+    source: `${PKG.name}@^${oldVersion}`,
     config: { updateRegistry: 'https://registry.example' },
     answers: { [`https://registry.example/${PKG.name}/latest`]: { version: '9.0.0' } },
     result: { error: { code: 'already-installed' } },
@@ -830,10 +834,10 @@ test('no-lockfile rollback installs pinned oldVersion and atomically restores or
       }
       // Simulate pnpm add pinning package.json and restoring node_modules to oldVersion.
       assert.equal(existsSync(installedDir), false)
-      writeFileSync(manifestPath, JSON.stringify({ name: 'dsh-profile', dependencies: { [PKG.name]: PKG.version } }))
+      writeFileSync(manifestPath, JSON.stringify({ name: 'dsh-profile', dependencies: { [PKG.name]: oldVersion } }))
       writeFileSync(join(profileDir, 'pnpm-lock.yaml'), 'accidental-lock\n')
       mkdirSync(installedDir, { recursive: true })
-      writeFileSync(installedManifest, JSON.stringify({ name: PKG.name, version: PKG.version, main: 'plugin.js' }, null, 2))
+      writeFileSync(installedManifest, JSON.stringify({ name: PKG.name, version: oldVersion, main: 'plugin.js' }, null, 2))
       writeFileSync(installedEntry, 'export const v = 1\n')
       return { exitCode: 0, output: '', truncated: false, logPath: '' }
     },
@@ -843,10 +847,10 @@ test('no-lockfile rollback installs pinned oldVersion and atomically restores or
   rt.updateStart()
   await settle(rt)
   assert.equal(calls.length, 2)
-  assert.deepEqual(calls[1], ['add', `${PKG.name}@${PKG.version}`, '--save-exact', '--config.lockfile=false', '--prefer-offline', '--force', '--registry=https://registry.example/'])
+  assert.deepEqual(calls[1], ['add', `${PKG.name}@${oldVersion}`, '--save-exact', '--config.lockfile=false', '--prefer-offline', '--force', '--registry=https://registry.example/'])
   assert.equal(readFileSync(manifestPath, 'utf8'), beforeManifest)
   assert.equal(existsSync(join(profileDir, 'pnpm-lock.yaml')), false)
-  assert.equal(JSON.parse(readFileSync(installedManifest, 'utf8')).version, PKG.version)
+  assert.equal(JSON.parse(readFileSync(installedManifest, 'utf8')).version, oldVersion)
   assert.equal(warnings.filter(args => String(args[0]).includes('failed to repair')).length, 0)
   rmSync(profileDir, { recursive: true, force: true, maxRetries: 5 })
   rmSync(home, { recursive: true, force: true, maxRetries: 5 })
@@ -1037,6 +1041,55 @@ test('rollback detects when repair exits 0 without restoring pre-update entry co
   }
 })
 
+test('unlocked registry fork builds refuse in-place update before writing the profile', async (t) => {
+  for (const originalSpec of ['^0.4.12', 'npm:alt-ds-bot@latest', null]) {
+    await t.test(originalSpec ?? 'missing original spec', async (st) => {
+      const home = newHome()
+      const profileDir = mkdtempSync(join(tmpdir(), 'ds-bot-update-fork-identity-'))
+      st.after(() => {
+        rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+        rmSync(profileDir, { recursive: true, force: true, maxRetries: 5 })
+      })
+      const exact = '0.4.12+aios-test.20261215.4'
+      const manifestPath = join(profileDir, 'package.json')
+      const pkgDir = join(profileDir, 'node_modules', PKG.name)
+      const pkgManifestPath = join(pkgDir, 'package.json')
+      const entryPath = join(pkgDir, 'plugin.js')
+      const manifest = JSON.stringify({ name: 'dsh-profile', dependencies: originalSpec ? { [PKG.name]: originalSpec } : {} })
+      const installed = JSON.stringify({ name: originalSpec?.startsWith('npm:') ? 'alt-ds-bot' : PKG.name, version: exact, main: 'plugin.js' })
+      writeFileSync(manifestPath, manifest)
+      mkdirSync(pkgDir, { recursive: true })
+      writeFileSync(pkgManifestPath, installed)
+      writeFileSync(entryPath, 'export default {}\n')
+      const calls = []
+      const { rt } = start({
+        source: originalSpec ?? `${PKG.name}@^0.4.12`,
+        config: { updateRegistry: 'https://registry.example' },
+        answers: { [`https://registry.example/${PKG.name}/latest`]: { version: '9.0.0' } },
+        result: { error: { code: 'already-installed' } },
+        profileDir,
+        home,
+        runPluginCommand: async (_ctx, args) => {
+          calls.push(args)
+          return { exitCode: 1, output: 'unexpected package command' }
+        },
+      })
+      await rt.updateCheck()
+      rt.updateStart()
+      await settle(rt)
+      assert.deepEqual(calls, [])
+      assert.equal(readFileSync(manifestPath, 'utf8'), manifest)
+      assert.equal(readFileSync(pkgManifestPath, 'utf8'), installed)
+      assert.equal(readFileSync(entryPath, 'utf8'), 'export default {}\n')
+      assert.equal(existsSync(join(profileDir, 'pnpm-lock.yaml')), false)
+      const view = await rt.updateCheck()
+      assert.equal(view.phase, 'failed')
+      assert.match(view.error, /needs its original lockfile for safe rollback/)
+      assert.ok(view.error.includes(exact))
+    })
+  }
+})
+
 test('no-lockfile rollback preserves original GitHub-tag install spec instead of pinning an npm version', async () => {
   const home = newHome()
   const profileDir = mkdtempSync(join(tmpdir(), 'ds-bot-update-gh-nolock-'))
@@ -1162,6 +1215,7 @@ test('no-lockfile rollback preserves non-registry git, tarball, file, and worksp
 })
 
 test('no-lockfile rollback pins npm alias targets to exact oldVersion and restores original package.json', async () => {
+  const oldVersion = '0.4.12'
   const cases = [
     { originalSpec: 'npm:alt-ds-bot@^0.4.0', aliasPkg: 'alt-ds-bot' },
     { originalSpec: 'npm:alt-ds-bot@latest', aliasPkg: 'alt-ds-bot' },
@@ -1181,7 +1235,7 @@ test('no-lockfile rollback pins npm alias targets to exact oldVersion and restor
     const installedDir = join(profileDir, 'node_modules', PKG.name)
     const installedManifest = join(installedDir, 'package.json')
     const installedEntry = join(installedDir, 'plugin.js')
-    const healthyManifest = JSON.stringify({ name: aliasPkg, version: PKG.version, main: 'plugin.js' }, null, 2)
+    const healthyManifest = JSON.stringify({ name: aliasPkg, version: oldVersion, main: 'plugin.js' }, null, 2)
     const healthyEntry = `export const alias = ${JSON.stringify(aliasPkg)}\n`
     mkdirSync(installedDir, { recursive: true })
     writeFileSync(installedManifest, healthyManifest)
@@ -1204,7 +1258,7 @@ test('no-lockfile rollback pins npm alias targets to exact oldVersion and restor
         assert.equal(existsSync(installedDir), false, originalSpec)
         writeFileSync(manifestPath, JSON.stringify({
           name: 'dsh-profile',
-          dependencies: { [PKG.name]: `npm:${aliasPkg}@${PKG.version}` },
+          dependencies: { [PKG.name]: `npm:${aliasPkg}@${oldVersion}` },
         }))
         writeFileSync(join(profileDir, 'pnpm-lock.yaml'), 'accidental-lock\n')
         mkdirSync(installedDir, { recursive: true })
@@ -1220,7 +1274,7 @@ test('no-lockfile rollback pins npm alias targets to exact oldVersion and restor
     assert.equal(calls.length, 2, originalSpec)
     assert.deepEqual(
       calls[1],
-      ['add', `${PKG.name}@npm:${aliasPkg}@${PKG.version}`, '--save-exact', '--config.lockfile=false', '--prefer-offline', '--force', '--registry=https://registry.example/'],
+      ['add', `${PKG.name}@npm:${aliasPkg}@${oldVersion}`, '--save-exact', '--config.lockfile=false', '--prefer-offline', '--force', '--registry=https://registry.example/'],
       originalSpec,
     )
     assert.equal(readFileSync(manifestPath, 'utf8'), beforeManifest, originalSpec)

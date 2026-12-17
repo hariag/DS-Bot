@@ -1,8 +1,8 @@
 import semver from 'semver'
 import host from '@deepseek-ai/dsh-tools/package.json' with { type: 'json' }
 
-const minimum = '0.2.2-rc.1'
-const required = ['@deepseek-ai/dsh-tool-executor-native', '@deepseek-ai/schemastery']
+const minimum = '0.3.0-rc.2'
+const required = ['@deepseek-ai/dsh-tool-registry-native', '@deepseek-ai/schemastery']
 const missing = required.filter(name => {
   try {
     import.meta.resolve(name)
@@ -17,7 +17,7 @@ if (missing.length > 0 || semver.lt(host.version, minimum)) {
   throw new Error(`${requirement}${missing.length > 0 ? `; missing packages: ${missing.join(', ')}` : ''}`)
 }
 
-const implementation = await import('./src/host/code-mode.js').catch(error => {
+const implementation = await import('./src/host/code-mode-rc2.mjs').catch(error => {
   if (error.code !== 'ERR_MODULE_NOT_FOUND') throw error
   throw new Error(`${requirement}; ${error.message}`, { cause: error })
 })
@@ -28,6 +28,6 @@ export const {
   Config,
   VALID_CODE_MODES,
   apply,
-  createFallbackExecutor,
+  createFallbackRegistry,
   renderDeltaBindings,
 } = implementation

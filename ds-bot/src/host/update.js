@@ -28,6 +28,15 @@ const VERSION = /^v?(\d+\.\d+\.\d+(?:-[\w.]+)?)(?:\+[\w.]+)?$/
 /** A release version without its `v` and build metadata, or null. */
 export const cleanVersion = value => VERSION.exec(String(value ?? '').trim())?.[1] ?? null
 
+// An installed manifest is a package identity, not just a SemVer precedence
+// value. A fork's build suffix must survive a registry repair.
+const INSTALLED_VERSION = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/
+function installedVersion(value) {
+  if (typeof value !== 'string' || value.trim() !== value || !INSTALLED_VERSION.test(value)) return null
+  const prerelease = value.split('+')[0].split(/-(.*)/s)[1]
+  return prerelease?.split('.').some(id => /^0\d+$/.test(id)) ? null : value
+}
+
 /** Normalize an update channel preference (`'stable' | 'alpha'`), or return `null`. */
 export function normalizeUpdateChannel(value) {
   if (typeof value !== 'string') return null
@@ -198,7 +207,7 @@ function readInstalledPackageState(dir, name) {
   try {
     const raw = readFileSync(manifestPath, 'utf8')
     const parsed = JSON.parse(raw)
-    const version = cleanVersion(parsed?.version)
+    const version = installedVersion(parsed?.version)
     const main = typeof parsed?.main === 'string' && parsed.main.trim() !== '' ? parsed.main.trim() : 'index.js'
     const candidate = join(pkgDir, main)
     const entryPath = existsSync(candidate) || /\.[cm]?js$/i.test(main)
@@ -250,7 +259,7 @@ function snapshotProfileState(dir) {
     hadLockfile: files.some(file => file.name === 'pnpm-lock.yaml' && file.content !== undefined),
     originalSpec: readProfileDependencySpec(manifest, PKG.name),
     installed,
-    oldVersion: installed.exists ? installed.version : cleanVersion(PKG.version),
+    oldVersion: installed.exists ? installed.version : installedVersion(PKG.version),
   }
 }
 
@@ -294,6 +303,13 @@ function inspectInstalledState(after, snapshot) {
   return { ok: true, reason: null }
 }
 
+function needsRegistryRollback(spec) {
+  if (!spec || /^npm:/i.test(spec)) return true
+  if (NON_REGISTRY_ALIASED_PROTOCOL.test(spec)) return false
+  const kind = sourceOf(spec).kind
+  return (kind === 'registry' || kind === 'unknown') && !/^[a-z][a-z0-9+.-]*:/i.test(spec)
+}
+
 function rollbackRepairArgs(snapshot, chosen) {
   if (snapshot.hadLockfile) {
     return ['install', '--frozen-lockfile', '--prefer-offline', '--force']
@@ -325,8 +341,7 @@ function rollbackRepairArgs(snapshot, chosen) {
         '--force',
       ]
     }
-    const kind = sourceOf(spec).kind
-    if ((kind !== 'registry' && kind !== 'unknown') || /^[a-z][a-z0-9+.-]*:/i.test(spec)) {
+    if (!needsRegistryRollback(spec)) {
       return [
         'add',
         spec,
@@ -645,6 +660,14 @@ export function install(rt) {
         if (!snapshot.oldVersion) {
           return {
             unavailable: `In-place update is unavailable because the installed ${PKG.name} version could not be determined.`,
+          }
+        }
+        // A bare registry pin (including an npm alias) can resolve to a
+        // different artifact with the same precedence. With no original
+        // lockfile, don't start a mutation that cannot be rolled back exactly.
+        if (snapshot.installed.exists && !snapshot.hadLockfile && snapshot.oldVersion.includes('+') && needsRegistryRollback(snapshot.originalSpec)) {
+          return {
+            unavailable: `In-place update is unavailable: the installed ${PKG.name} build (${snapshot.oldVersion}) needs its original lockfile for safe rollback.`,
           }
         }
         let run

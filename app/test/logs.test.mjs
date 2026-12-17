@@ -331,6 +331,24 @@ test('the console goes on as before and into the log', (t) => {
   assert.equal(readFileSync(join(dir, 'main.log'), 'utf8'), '2026-10-28T08:00:00.000Z [main] hello sk-<hidden>\n2026-10-28T08:00:00.000Z [main] bytes\n')
 })
 
+test('binary console frames cannot hold subsequent renderer diagnostics inside an unfinished record', async (t) => {
+  const dir = folder(t)
+  const log = new LogFile({ dir, now: at })
+  t.after(() => log.close())
+  const seen = []
+  const stream = () => ({ write: chunk => { seen.push(chunk); return true } })
+  const stdout = stream()
+  const stderr = stream()
+  captureStdio(log, { stdout, stderr })
+  const frame = Buffer.from('\0\x01{"test":"unfinished"')
+  const warning = 'DS Bot: main renderer gone (reason=killed)\n'
+  assert.equal(stdout.write(frame), true)
+  stderr.write(warning)
+  await log.flushAsync()
+  assert.deepEqual(seen, [frame, warning])
+  assert.equal(readFileSync(join(dir, 'main.log'), 'utf8'), '2026-10-28T08:00:00.000Z [main] ' + warning)
+})
+
 test('a console whose reader went away fails its writes quietly (#2171)', async (t) => {
   const dir = folder(t)
   const log = new LogFile({ dir, now: at })

@@ -99,9 +99,9 @@ test('saved Plane key is write-only and discovery ignores stale results when the
   await view.tick()
   assert.equal(view.requests.length, 2, 'saved credentials are not reused with a different server')
   assert.equal(oldSignal.aborted, true)
-  view.edit('input[type=password]', 'synthetic-fixture-value')
+  view.edit('input[type=password]', 'sample-key-b')
   await view.tick()
-  assert.deepEqual(view.requests[2].payload, { baseUrl: 'https://new.example.test/team', workspace: 'team', apiKey: 'synthetic-fixture-value' })
+  assert.deepEqual(view.requests[2].payload, { baseUrl: 'https://new.example.test/team', workspace: 'team', apiKey: 'sample-key-b' })
   await act(async () => resolveOld(reply({ projects: [project('late', 'Stale project')] })))
   assert.match(document.body.textContent, /Current project/)
   assert.doesNotMatch(document.body.textContent, /Stale project|Previous project/)
@@ -110,7 +110,7 @@ test('saved Plane key is write-only and discovery ignores stale results when the
   await view.click('input[type=checkbox]')
   await view.click('button[type=submit]')
   assert.deepEqual(view.requests[3], { endpoint: 'plane-settings-save', payload: {
-    baseUrl: 'https://new.example.test/team', workspace: 'team', enabled: false, projectIds: ['fresh'], apiKey: 'synthetic-fixture-value',
+    baseUrl: 'https://new.example.test/team', workspace: 'team', enabled: false, projectIds: ['fresh'], apiKey: 'sample-key-b',
   } })
   assert.equal(document.querySelector('input[type=password]').value, '')
 })
@@ -245,7 +245,7 @@ test('a linked Plane board keeps its frame and controls through loading and refr
   assert.equal(refresh.getAttribute('aria-busy'), 'true')
   assert.match(dialog.textContent, /Second work item/u)
 
-  await act(async () => finishRead(Response.json({ ok: false, error: { code: 'bot/plane-unavailable', message: 'Plane refresh failed.' } })))
+  await act(async () => finishRead(Response.json({ ok: false, error: { code: 'bot/refused', message: 'Plane refresh failed.' } })))
   assert.equal(document.querySelector('[role=dialog]'), dialog)
   assert.equal(refresh.hasAttribute('aria-busy'), false)
   assert.match(dialog.querySelector('[role=alert]').textContent, /Plane refresh failed/u)
@@ -257,6 +257,40 @@ test('a linked Plane board keeps its frame and controls through loading and refr
   assert.equal(dialog.querySelector('[role=alert]'), null)
   assert.match(dialog.textContent, /New work item title/u)
   assert.doesNotMatch(dialog.textContent, /Second work item/u)
+})
+
+test('partial Plane save refreshes the server snapshot, preserves the draft and blocks replay', async t => {
+  const linked = project('board', 'Login')
+  const scope = { kind: 'room', id: 'login' }
+  const original = { id: 'item-a', identifier: 'LOGIN-1', title: 'Original title', stateId: 'todo', revision: 'r0', dependencies: [] }
+  const changed = { ...original, revision: 'r1', dependencies: ['item-b'] }
+  const states = [{ id: 'todo', name: 'To do', group: 'unstarted' }]
+  let wrote = false
+  const message = 'Some work item changes may already be saved. Review the updated board, then reopen the item before saving again.'
+  const view = await fixture(t, ({ endpoint }) => {
+    if (endpoint === 'plane-board-source') return reply({ kind: 'plane', project: linked })
+    if (endpoint === 'plane-board-view') return reply({ project: linked, tasks: [wrote ? changed : original], releases: [], states })
+    if (endpoint === 'plane-board-detail') return reply(wrote ? changed : original)
+    assert.equal(endpoint, 'plane-board-command')
+    assert.equal(wrote, false, 'the compound write must not be replayed')
+    wrote = true
+    return Response.json({ ok: false, error: { code: 'bot/refused', message, details: { planeCode: 'partial-write' } } })
+  })
+  await view.render(h(GroupBoardFixture, { scope, title: 'Login', close() {} }))
+  await view.click('.bt-plane-work-list-item button')
+  view.edit('.bt-plane-board-detail input[required]', 'Still my draft')
+  await view.clickText('Save')
+  assert.match(document.querySelector('.bt-plane-board-detail').textContent, /Some work item changes may already be saved/)
+  assert.equal(document.querySelector('.bt-plane-board-detail input[required]').value, 'Still my draft')
+  assert.equal(document.querySelector('.bt-plane-board-detail button[type=submit]').disabled, true)
+  assert.equal(view.requests.filter(({ endpoint }) => endpoint === 'plane-board-view').length, 2)
+  assert.equal(view.requests.filter(({ endpoint }) => endpoint === 'plane-board-detail').length, 2)
+  await act(async () => document.querySelector('.bt-plane-board-detail form').dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true })))
+  assert.equal(view.requests.filter(({ endpoint }) => endpoint === 'plane-board-command').length, 1)
+  await view.clickText('Back')
+  await view.click('.bt-plane-work-list-item button')
+  assert.equal(document.querySelector('.bt-plane-board-detail input[required]').value, 'Original title')
+  assert.equal(document.querySelector('.bt-plane-board-detail button[type=submit]').disabled, false)
 })
 
 test('Plane work item layouts reuse the same data and date edits write to the opened item', async (t) => {

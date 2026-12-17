@@ -16,9 +16,13 @@ import { output, toolNamesOf } from '../tools.js'
 
 const REGISTRY_PACKAGE = '@deepseek-ai/dsh-computer-use'
 const PROVIDER_PACKAGES = {
-  darwin: '@deepseek-ai/dsh-experimental-cua-macos',
+  darwin: '@deepseek-ai/dsh-cua-macos',
   win32: '@deepseek-ai/dsh-experimental-computer-use-cua-driver-native',
   linux: '@deepseek-ai/dsh-experimental-computer-use-cua-driver-native',
+}
+
+export function computerProviderPackage(platform) {
+  return Object.hasOwn(PROVIDER_PACKAGES, platform) ? PROVIDER_PACKAGES[platform] : undefined
 }
 // The provider's prompt section, filtered out of Sessions that get no computer tools.
 const PROVIDER_SECTION = /^computer-use:/
@@ -595,7 +599,7 @@ export function install(rt) {
         setProviderStatus({ state: 'off' })
         return
       }
-      const name = PROVIDER_PACKAGES[process.platform]
+      const name = computerProviderPackage(process.platform)
       if (name === undefined) {
         setProviderStatus({ state: 'unsupported' })
         return

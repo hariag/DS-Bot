@@ -1277,7 +1277,7 @@ export function install(rt) {
                   entry.userInput = true
                   if (Number.isInteger(entry.turn)) unmarkExchangeTurn(sessionId, entry.turn)
                 }
-              } else if (source?.kind === SOURCE_KIND && (expectsReply(source) || source.role === 'room') && !answersUser(source)
+              } else if (source?.kind === SOURCE_KIND && joinsTurn(source)
                 && source.exchangeId !== entry.info?.exchangeId
                 && !(entry.joined ?? []).some(joined => joined.info.exchangeId === source.exchangeId)) {
                 const blocks = Array.isArray(ev.data?.content) ? ev.data.content : []
@@ -1739,6 +1739,7 @@ export function install(rt) {
   // Board actions and system notices use the request role without a Bot to answer.
   const expectsReply = info => info?.role === 'request'
     && (replyRecipientOf(info) !== undefined || (typeof info.fromId === 'string' && info.fromId !== ''))
+  const joinsTurn = info => info?.role === 'room' || (expectsReply(info) && !answersUser(info))
   const isHiddenBotWorkTurn = (botId, info) => info !== undefined
     && ((expectsReply(info) && info.audience !== 'user')
       || (rt.workOf?.(info) !== undefined && rt.ownsWork?.(botId, rt.workOf(info)) === true))
@@ -2497,14 +2498,21 @@ export function install(rt) {
     void rt.settleRoomReports?.(owner.roomId).catch(error => rt.warn('ds-bot: group report settle failed: %s', error))
   })
 
-  // Track non-coordDb legacy Bot messages claimed out of an Agent's inbox during preStep
-  // before `user/message` is appended so preStep failures still settle cleanly.
-  ctx.on('agent/inbox/claimed', ({ agent, message } = {}) => {
+  // A pre-step failure can happen before the claimed request reaches user/message.
+  ctx.on('agent/inbox/claimed', ({ agent, message, turn } = {}) => {
     const id = agent?.id ?? agent?.session?.id
     if (id === undefined || !rt.isBotSession(id)) return
     const source = message?.source
-    if (source?.kind !== SOURCE_KIND || source.coordWorkId !== undefined) return
+    if (source?.kind !== SOURCE_KIND) return
     const entry = liveOf(id)
+    if (source.coordWorkId !== undefined) {
+      if (hasCoordClaimOnInfo(source) && source.role === 'request' && !answersUser(source)
+        && message.id && Number.isInteger(turn) && turn === entry.turn) {
+        entry.claimedRequests ??= new Map()
+        entry.claimedRequests.set(message.id, source)
+      }
+      return
+    }
     const list = entry.claimed ??= []
     if (source.exchangeId !== undefined && list.some(item => item.exchangeId === source.exchangeId)) return
     list.push(source)
@@ -2763,6 +2771,7 @@ export function install(rt) {
         entry.askedBackWork = undefined
         entry.lastAskedBackWork = undefined
         entry.claimed = []
+        entry.claimedRequests = undefined
         entry.joined = []
         entry.later = []
         entry.retrying = false
@@ -2801,7 +2810,7 @@ export function install(rt) {
           if (carry.info !== undefined) claimTrigger(id, entry, carry.info)
           if (carry.info !== undefined && claimedPending !== undefined
             && claimedPending.exchangeId !== carry.info.exchangeId
-            && (expectsReply(claimedPending) || claimedPending.role === 'room') && !answersUser(claimedPending)) {
+            && joinsTurn(claimedPending)) {
             entry.joined = [...entry.joined, {
               info: claimedPending,
               text: claimedPendingText ?? '',
@@ -2992,7 +3001,8 @@ export function install(rt) {
         } else if (source?.kind === SOURCE_KIND) {
           if (Array.isArray(source.joined) && source.joined.length > 0) {
             const existingIds = new Set((entry.joined ?? []).map(item => item?.info?.exchangeId).filter(Boolean))
-            const restored = source.joined.filter(item => item?.info?.exchangeId !== undefined && !existingIds.has(item.info.exchangeId))
+            const restored = source.joined.filter(item => item?.info?.exchangeId !== undefined
+              && joinsTurn(item.info) && !existingIds.has(item.info.exchangeId))
             if (restored.length > 0) entry.joined = [...(entry.joined ?? []), ...restored]
           }
           const markTaken = () => {
@@ -3014,7 +3024,7 @@ export function install(rt) {
             // Arrived mid-turn for a different work than the one currently running:
             // defer handback until the running turn finishes instead of losing it.
             entry.later = [...(entry.later ?? []), { info: source, ...extractRelayPayload(event.data.content) }]
-          } else if ((expectsReply(source) || source.role === 'room') && !answersUser(source)
+          } else if (joinsTurn(source)
             && source.exchangeId !== entry.info?.exchangeId
             && !(entry.joined ?? []).some(joined => joined.info.exchangeId === source.exchangeId)) {
             // A request that lands inside a running turn is answered in its own hidden turn
@@ -3167,6 +3177,8 @@ export function install(rt) {
         const joined = entry.joined ?? []
         const later = entry.later ?? []
         const claimed = entry.claimed ?? []
+        const claimedRequests = entry.claimedRequests
+        entry.claimedRequests = undefined
         const askedBackWork = entry.askedBackWork
         const texts = entry.texts.slice(entry.shown)
         const wroteText = entry.texts.length > 0
@@ -3626,6 +3638,27 @@ export function install(rt) {
         }
         const disposedTurn = reason?.kind === 'aborted' && reason?.reason?.kind === 'disposed'
         const unrecoverableFailure = failure !== undefined && UNRECOVERABLE_SESSION_FAILURE_CODES.has(failure.code)
+
+        // DSH can requeue the exact claim before reporting a blocking pre-step failure.
+        // Retire only that generation, never an unrelated request waiting for this Bot.
+        if (claimedRequests && !hadUserMessage && info === undefined && !suppressed && BLOCKING_CODES.has(failure?.code)) {
+          const inbox = liveAgentInMemory(id)?.inbox
+          for (const message of [...(inbox?.nextStep ?? []), ...(inbox?.nextTurn ?? [])]) {
+            const source = claimedRequests.get(message.id)
+            if (!source || source.coordWorkId !== message.source?.coordWorkId
+              || source.coordDeliveryKey !== message.source?.coordDeliveryKey
+              || source.coordClaimToken !== message.source?.coordClaimToken
+              || !rt.hasActiveWorkClaim?.(source.coordWorkId, source.coordClaimToken)) continue
+            if (!settleBlockedCoordDelivery(source, failure, { toolCount: 0 })) continue
+            // The session cannot append another inbox splice from inside its turn/end event.
+            queueMicrotask(() => {
+              if (readCoordWork(source.coordWorkId)?.status !== 'failed') return
+              try { inbox.remove(message.id) } catch (error) {
+                rt.warn?.('ds-bot: removing a failed pre-step request from %s failed: %s', id, error)
+              }
+            })
+          }
+        }
 
         // Hand back deferred replies/answers/ask_backs that landed inside another work's turn.
         for (const item of later) {

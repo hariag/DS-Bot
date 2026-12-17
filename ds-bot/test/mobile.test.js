@@ -483,7 +483,7 @@ test('an existing web roster loads while model discovery is pending', async t =>
   await call('state', {})
   const discover = Promise.withResolvers()
   let calls = 0
-  rt.catalog = () => { calls++; return discover.promise }
+  rt.prepareStateCatalog = () => { calls++; return discover.promise }
   try {
     const state = await Promise.race([
       call('state', { rosterKey:'', instructionsKey:'', avatars:'ref' }),
@@ -1457,12 +1457,10 @@ test('markdown-image resolves archived part workspaces, returns rev, allows grou
   rt.state.rooms[room.id].workDir = roomDir
 
   const sessionCwds = { [part1]: oldDir, [part2]: newDir, [roomSession]: roomDir }
-  const origResolveAgent = ctx.sessionController.resolveAgent
-  ctx.sessionController.resolveAgent = async (sessionId) => {
-    const resolved = await origResolveAgent(sessionId)
-    const cwd = sessionCwds[sessionId]
-    return cwd === undefined ? resolved : { ...resolved, agent: { ...resolved.agent, session: { ...resolved.agent.session, header: { cwd } } } }
-  }
+  // Archived sessions expose their original workspace without waking an Agent.
+  ctx.sessionPersistence.stat = async id => ({
+    header: { id, cwd: sessionCwds[id] }, formatStatus: 'current', sizeBytes: 512,
+  })
 
   const archivedPage = await call('chat', { botId: chief, cursor: { part: 0 } })
   assert.equal(archivedPage.ok, true)

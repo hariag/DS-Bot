@@ -19,6 +19,8 @@ function checkEntries(keys) {
 
 test('all seven locales cover Plane board text and dynamic controls', () => {
   const keys = new Set([
+    "Some work item changes may already be saved. Review the updated board, then reopen the item before saving again.",
+    "Plane did not confirm the saved work item. Refresh the board before retrying.",
     'Open Plane task board', 'Plane board', 'Work items', 'Cycles', 'Releases',
     'List', 'Board', 'Calendar', 'Table', 'Timeline', 'Day', 'Week', 'Month',
     'Previous month', 'Next month', 'Previous period', 'Next period',

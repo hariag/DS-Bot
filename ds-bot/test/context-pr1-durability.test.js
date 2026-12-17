@@ -15,7 +15,7 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 import { createRuntime } from '../index.js'
 import { SOURCE_KIND } from '../src/host/constants.js'
 import { output } from '../src/host/tools.js'
-import { fakeContext } from './fake-ctx.js'
+import { fakeContext, partsPreStep } from './fake-ctx.js'
 
 const NOTE_SECTIONS = ['Goals', 'Constraints and preferences', 'Progress', 'Decisions', 'Facts to keep', 'Open threads', 'Next step', 'Where to look']
 const validNote = marker => NOTE_SECTIONS.map(name => `## ${name}\n- ${marker}`).join('\n\n')
@@ -67,7 +67,7 @@ async function bootRealDshBot(t, {
     providerRetryPolicy(provider) {
       return alwaysRetry ? resolveRetryPolicy({ mode: 'always' }, provider) : super.providerRetryPolicy(provider)
     }
-    async listModels() { return [{ id: 'm', name: 'm', inputModalities: ['text'] }] }
+    async listModels(provider) { return [{ provider, id: 'm', name: 'm', inputModalities: ['text'] }] }
     async resolveModel(provider, id) {
       return {
         provider,
@@ -790,7 +790,7 @@ function makeSwitchFixture({ fail = {}, home: reuse } = {}) {
   })
 
   const rt = createRuntime(ctx, { home })
-  const preStep = (sessionId, messages = [], step = 2) => ctx.listeners.get('agent/pre-step').at(-1)(
+  const preStep = (sessionId, messages = [], step = 2) => partsPreStep(ctx)(
     { agent: agentOf(sessionId), messages, step, signal: AbortSignal.timeout(60_000) }, async () => 'next')
   const state = () => JSON.parse(readFileSync(join(home, 'state.json'), 'utf8'))
   const stop = async ({ keep = false } = {}) => {
@@ -947,7 +947,9 @@ test('B2-steer: mid-turn pruning uses turn/start so a mid-turn steer does not ex
   const { rt, agent, calls, runTurn } = await bootRealDshBot(t, {
     contextWindow: 50_000,
     defaultMaxTokens: 4_000,
-    checkRatio: 0.7, // usable=46k, check=32.2k, hard=43.7k
+    // The first turn includes ~17k of system and tool overhead. Keep its 34.6k
+    // below check (36.8k) until the steer pushes turn 2 past hard (43.7k).
+    checkRatio: 0.8,
     withPruner: true,
     toolExecute: async ({ path }) => (path === 'old.log' ? oldHugeOutput : path === 't2-first.log' ? turn2FirstOutput : turn2SecondOutput),
     onTurn: (step) => {
@@ -968,6 +970,9 @@ test('B2-steer: mid-turn pruning uses turn/start so a mid-turn steer does not ex
   assert.equal(rt.chatOf('m1'), 'm1')
   assert.equal(calls.filter(c => c.kind === 'steward').length, 0)
 
+  const beforeSteer = calls.find(c => c.kind === 'turn' && c.step === 4)
+  assert.equal(beforeSteer.messages.find(m => m.role === 'tool')?.content[0].text, oldHugeOutput,
+    'the full older output must still be available to prune at the steer')
   const lastTurnMsgs = calls.filter(c => c.kind === 'turn').at(-1)?.messages ?? []
   const toolTexts = lastTurnMsgs.filter(m => m.role === 'tool').map(m => (m.content ?? []).map(b => b.text ?? '').join(''))
   const oldTxt = toolTexts.find(s => s.includes('TURN1_OLD_LOG')) ?? ''
@@ -977,6 +982,7 @@ test('B2-steer: mid-turn pruning uses turn/start so a mid-turn steer does not ex
   assert.doesNotMatch(firstTxt, /\[\.\.\. tool result middle pruned \.\.\.\]/, 'current turn first tool output before mid-turn steer must stay protected')
   assert.match(firstTxt, /T2_FIRST_KEEP/)
   assert.doesNotMatch(secondTxt, /\[\.\.\. tool result middle pruned \.\.\.\]/, 'current turn second tool output must stay protected')
+  assert.equal(secondTxt, turn2SecondOutput)
 })
 
 test('B6-nonbinding: an explicit checkTokens above the ratio-based check line does not lower the mid-turn threshold', async (t) => {
@@ -2213,7 +2219,7 @@ test('real DSH JSONL persistence flushes buffered handoff out of drainPaused on 
 
   class MinimalAdapter extends LlmAdapter {
     providerInfo() { return { id: 'mock', name: 'mock' } }
-    async listModels() { return [{ id: 'm', name: 'm', inputModalities: ['text'] }] }
+    async listModels(provider) { return [{ provider, id: 'm', name: 'm', inputModalities: ['text'] }] }
     async resolveModel(provider, id) {
       return {
         provider,
@@ -2397,7 +2403,7 @@ test('real DSH agent-loop paused after inbox.claim() keeps handoffPending set un
 
   class MinimalAdapter extends LlmAdapter {
     providerInfo() { return { id: 'mock', name: 'mock' } }
-    async listModels() { return [{ id: 'm', name: 'm', inputModalities: ['text'] }] }
+    async listModels(provider) { return [{ provider, id: 'm', name: 'm', inputModalities: ['text'] }] }
     async resolveModel(provider, id) {
       return {
         provider,

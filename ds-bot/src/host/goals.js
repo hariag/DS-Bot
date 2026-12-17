@@ -236,6 +236,12 @@ function taskStatusTimeText(task, now = Date.now(), zh = false) {
 
 const goalId = () => `goal-${randomUUID().replace(/-/g, '').slice(0, 8)}`
 
+// A real change reopens the immediate burst without changing the pre-existing periodic deadline.
+function reopenImmediateGoalChecks(goal) {
+  goal.nudges = 0
+  delete goal.immediateReviewDeferred
+}
+
 // The goal's own stamp on every change: a new revision the client polls, the
 // change in its event list, and the idle bookkeeping reset.
 export function touchGoal(goal, event, now = Date.now(), { keepNudges = false } = {}) {
@@ -244,7 +250,7 @@ export function touchGoal(goal, event, now = Date.now(), { keepNudges = false } 
   goal.revision += 1
   goal.updatedAt = now
   if (!keepNudges) {
-    goal.nudges = 0
+    reopenImmediateGoalChecks(goal)
   } else if (autoIdle) {
     // A known task update does not invalidate the reason we parked this goal.
     goal.idleRevision = goal.revision
@@ -512,7 +518,9 @@ export function taskGoal(room, input, by, memberOf, memberNames, now = Date.now(
     if (name === '') return { error: required('bot', 'task') }
     const bot = memberOf(name)
     if (bot === undefined) return { error: `${name} is not a member of "${room.name}". Members: ${memberNames.join(', ')}.` }
-    task = stage.tasks.find(item => item.botId === bot.id)
+    const owned = stage.tasks.filter(item => item.botId === bot.id)
+    if (owned.length > 1) return { error: `${name} has multiple tasks in stage ${number} of "${room.name}". Use the exact task_id from show.` }
+    task = owned[0]
     if (task === undefined) return { error: `${name} has no task in stage ${number} of "${room.name}".` }
   }
   const status = input.status === undefined ? undefined : String(input.status)
@@ -544,16 +552,15 @@ export function passGoal(room, input, by, now = Date.now()) {
   const evidence = String(input.evidence ?? '').trim()
   if (evidence === '') return { error: required('evidence', 'pass') }
   if (evidence.length > TEXT_MAX) return { error: tooLong('evidence', TEXT_MAX) }
-  // A stage passes on its tasks' results, not on the admin's say-so: every task
-  // must have been reported (or already done), and each report must carry a note.
+  // A stage needs a current result for each task, not just a status change.
   const unfinished = stage.tasks.filter(task => !['reported', 'done'].includes(task.status))
   if (unfinished.length > 0) {
     const names = unfinished.slice(0, 5).map(task => task.task ?? task.id).join('; ')
     return { error: `Stage ${goal.current + 1} has ${unfinished.length} task(s) not reported yet (${names}); check each result before pass.` }
   }
-  const unproven = stage.tasks.filter(task => task.status === 'reported'
-    && !(task.goalBoardReplies ?? []).some(reply => String(reply.text ?? '').trim() !== '')
-    && String(task.evidence ?? '').trim() === '')
+  // Audit replies survive rework. Only a note bound to this status version is current.
+  const unproven = stage.tasks.filter(task => typeof task.note !== 'string' || !task.note.trim()
+    || goalNoteContext(task, now).kind !== 'current')
   if (unproven.length > 0) {
     const names = unproven.slice(0, 5).map(task => task.task ?? task.id).join('; ')
     return { error: `Stage ${goal.current + 1} has ${unproven.length} task(s) without evidence (${names}); record each result before pass.` }
@@ -700,7 +707,7 @@ export function markTasks(room, botId, from, to, note, now = Date.now(), { keepI
     changed = true
   }
   if (!changed) return false
-  goal.nudges = 0
+  reopenImmediateGoalChecks(goal)
   if (!keepIdle) clearAutomaticIdle(goal)
   goal.revision += 1
   goal.updatedAt = now
@@ -711,7 +718,7 @@ const GOAL_FOLLOW_UP = 'When a completed delegation opens this turn, pass its wo
 const DUTY_ACTIVE = [
   'You run this goal. Assign pending tasks in the current stage to their members with delegate_work.',
   'When they report back, check the results against the stage\'s "done when" yourself or assign the review to a member with delegate_work.',
-  'Call group_goal pass with the evidence, then assign the next stage\'s tasks with delegate_work. To send work back, call group_goal rework and use delegate_work to explain what is missing to the members who need to act.',
+  'For each verified result, use group_goal task with its exact task_id and put the checked receipt or artifact in note. A reported label is not evidence. Call group_goal pass with the stage evidence, then assign the next stage with delegate_work. To send work back, call group_goal rework and use delegate_work to explain what is missing.',
   GOAL_FOLLOW_UP,
   'Keep all work inside the objective and the rules. When the user corrects the direction, call group_goal revise first. Ask the user only for decisions you cannot make.',
 ].join(' ')
@@ -1175,9 +1182,9 @@ export function install(rt) {
 
   // The <group_goal> block in every round's prompt; nudge and resume add a line
   // after it for the admin. No block at all with no goal or a finished one.
-  function goalBlock(room, member, { nudge = false, resume = false, inspectOnly = false, reviewId } = {}) {
+  function goalBlock(room, member, { nudge = false, resume = false, inspectOnly = false, reviewId, splitBinding = false } = {}) {
     const goal = room.goal
-    if (goal === undefined || goal.status === 'complete' || goal.status === 'stopped') return ''
+    if (goal === undefined || goal.status === 'complete' || goal.status === 'stopped') return splitBinding ? {} : ''
     const isAdmin = rt.isAdminOf(room, member.id)
     const zh = chineseRolePrompt(member.instructions)
     const activeCheck = isAdmin && nudge && goal.status === 'active'
@@ -1211,7 +1218,8 @@ export function install(rt) {
     }
     if (activeCheck && !restrictedCheck) block += zh ? `\n${zhDuty.nudge}\n${zhDuty.reviewRecord}` : `\n${NUDGE_LINE}\nFor each current unfinished task you actually checked, call group_goal review-check with its task ID and exact review fingerprint from show plus the requested structured fields and evidence. Unknown or unverified facts must be marked unknown and review_complete false; only set review_complete true when the required check is actually finished. The runtime records your assertion and will continue missing or changed tasks in another turn; it does not verify the truth of your evidence.`
     if (isAdmin && resume && goal.status === 'active') block += `\n${zh ? zhDuty.resume : RESUME_LINE}`
-    return zh ? `${block}\n更新时使用 ${goalBinding(room)}，绑定变化后重新读取。` : `${block}\nCurrent goal binding: ${goalBinding(room)}. Use these fields for changes; read the goal again when they change.`
+    const binding = zh ? `更新时使用 ${goalBinding(room)}，绑定变化后重新读取。` : `Current goal binding: ${goalBinding(room)}. Use these fields for changes; read the goal again when they change.`
+    return splitBinding ? { block, binding } : `${block}\n${binding}`
   }
 
   // The tool's answer: the ledger as the caller sees it, without the block's tags.
@@ -1589,10 +1597,14 @@ export function install(rt) {
     return { error: 'Nothing to do', code: 'bot/invalid' }
   }
 
-  const scheduleNextGoalReview = (goal, now = Date.now()) => {
+  const scheduleNextGoalReview = (goal, now = Date.now(), { keepEarlierDeadline = false } = {}) => {
     clearAutomaticIdle(goal)
     delete goal.reviewAttempt
-    goal.ownerReviewAt = now + GOAL_REVIEW_INTERVAL_MS
+    const next = now + GOAL_REVIEW_INTERVAL_MS
+    goal.ownerReviewAt = keepEarlierDeadline && Number.isFinite(goal.ownerReviewAt)
+      ? Math.min(goal.ownerReviewAt, next)
+      : next
+    goal.immediateReviewDeferred = true
     goal.nudges = GOAL_NUDGE_BURST
     goal.revision += 1
     goal.updatedAt = now
@@ -2066,7 +2078,9 @@ export function install(rt) {
     // Wake the admin for a bounded burst of immediate checks. An unfinished goal
     // stays active after the burst and is revisited by the periodic review sweep.
     if (round.stoppedOnly === true || round.slots.length === 0) return
-    if (round.userMessage === true || round.slots.some(slot => slot.worked === true && slot.id !== admin.id)) goal.nudges = 0
+    if (round.userMessage === true || round.slots.some(slot => slot.worked === true && slot.id !== admin.id)) reopenImmediateGoalChecks(goal)
+    // Passive or delayed settlements cannot reopen the finished immediate burst or move its deadline.
+    if (goal.immediateReviewDeferred === true) return
     if (round.goalNudge === true && round.slots.some(slot => slot.id === admin.id && slot.status === 'passed')) {
       scheduleNextGoalReview(goal)
       await rt.save({ required: true })
@@ -2076,6 +2090,14 @@ export function install(rt) {
     if (rt.roomBatchPending?.(room.id) === true) return
     if ((rt.roomInbox.get(room.id)?.length ?? 0) > 0) return
     if (goal.nudges >= GOAL_IDLE_NUDGES) {
+      // A settlement or an admin-only ordinary round does not prove that the last
+      // immediate check actually reached the admin and got an unproductive reply.
+      // Leave the goal active for its periodic review instead of reporting a park.
+      if (round.goalNudge !== true || !round.slots.some(slot => slot.id === admin.id && slot.status === 'posted')) {
+        scheduleNextGoalReview(goal, Date.now(), { keepEarlierDeadline: true })
+        await rt.save({ required: true })
+        return
+      }
       goal.idle = true
       goal.idleReason = 'nudge-limit'
       goal.revision += 1
@@ -2185,7 +2207,7 @@ export function install(rt) {
     }
     if (goal.idle === undefined && goal.nudges === 0 && !hasReworkStreak) return
     clearIdle(goal)
-    goal.nudges = 0
+    reopenImmediateGoalChecks(goal)
     if (hasReworkStreak) stage.reworksSinceResume = 0
     goal.revision += 1
     goal.updatedAt = Date.now()
@@ -2230,7 +2252,7 @@ export function install(rt) {
 
   rt.teamTools.push(defineTool({
     name: 'group_goal',
-    description: "Track independent goals separately. Show the target before changes. Copy room_id, goal_id and expected_revision. On conflict re-read and reconcile. Read authorized groups, write in the target group. Start only without an active/paused goal. Pass marks all current-stage tasks done. Verify each completion and its evidence or reconcile scope first. Pause/resume need explicit user direction. Stop requires a request to stop the whole goal and may halt members. Review-check cites sources and marks unknowns. Review-follow-up sends one read-only status question to the current task owner from a scheduled review.",
+    description: "Track independent goals separately. Show the target before changes. Copy room_id, goal_id and expected_revision. On conflict re-read and reconcile. Read authorized groups, write in the target group. Start only without an active/paused goal. Before pass, use task with each current task_id and a note citing the verified result. Status changes alone do not count. Pause/resume need explicit user direction. Stop requires a request to stop the whole goal and may halt members. Review-check cites sources and marks unknowns. Review-follow-up sends one read-only status question to the current task owner from a scheduled review.",
     parameters: {
       group: { type: 'string', description: 'Exact name from list_bots. Must match room_id if both supplied.' },
       room_id: { type: 'string', description: 'Exact target group ID. Defaults to this group.' },
@@ -2279,7 +2301,7 @@ export function install(rt) {
       task_id: { type: 'string', description: 'task: optional task id (e.g. t1) to pick one task when the same member has multiple tasks in one stage' },
       stage: { type: 'integer', description: '1-based task stage, defaults to current.' },
       status: { type: 'string', enum: ['pending', 'working', 'reported', 'done'], description: 'task: the task\'s new status' },
-      note: { type: 'string', description: 'Task: brief progress.' },
+      note: { type: 'string', description: 'Task: brief progress, or the specific checked result when reported/done.' },
       evidence: { type: 'string', description: 'Pass/complete/review-check: verified results.' },
       reason: { type: 'string', description: 'Revise/rework/stop.' },
       summary: { type: 'string', description: 'Complete: delivery for the user.' },

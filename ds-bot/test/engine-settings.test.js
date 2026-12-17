@@ -54,6 +54,12 @@ function makeHarness({ readOnly = undefined, services = {}, workspaceRegistry, s
     sections: [],
   }
   const adopted = []
+  const savedListeners = new Set()
+  const homeDrains = new Set()
+  const subscribe = (listeners, fn) => {
+    listeners.add(fn)
+    return () => listeners.delete(fn)
+  }
   const rt = {
     ctx,
     state,
@@ -62,7 +68,14 @@ function makeHarness({ readOnly = undefined, services = {}, workspaceRegistry, s
     readOnly: () => readOnly,
     refresh: async () => {},
     load: async () => {},
-    save: async () => {},
+    // The production store notifies after the new state is published. Keep
+    // schedule and cache listeners wired rather than stubbing either consumer.
+    save: async ({ commit } = {}) => {
+      commit?.()
+      for (const notify of savedListeners) notify()
+    },
+    onSaved: fn => subscribe(savedListeners, fn),
+    onHomeDrain: fn => subscribe(homeDrains, fn),
     bootstrap: async () => {},
     catalog: async () => {},
     loadSecrets: async () => {},
@@ -390,6 +403,38 @@ test('engine-plugins, engine-presets, engine-archived, and engine-classic-sessio
   assert.deepEqual(adopted, [{ agentId: 'a1', sessionId: 's-archived-1' }])
 })
 
+test('Classic session list invalidates cached rows after a host save', async (t) => {
+  const now = 1_797_270_000_000
+  t.mock.method(Date, 'now', () => now)
+  let title = 'Original session title'
+  let reads = 0
+  const { rt } = makeHarness({
+    agents: { a1: { id: 'a1', sessions: ['classic'] } },
+    sessionController: {
+      async list() {
+        reads++
+        return { items: [{
+          sessionId: 'classic', updatedAt: now, running: false, blank: false,
+          projections: { values: { title } },
+        }] }
+      },
+    },
+  })
+  const listTitle = async () => {
+    const reply = await rt.channelCall('engine-classic-sessions', {})
+    assert.equal(reply.ok, true, JSON.stringify(reply))
+    assert.equal(reply.value.sessions.length, 1)
+    return reply.value.sessions[0].title
+  }
+  assert.equal(await listTitle(), 'Original session title')
+  title = 'Updated session title'
+  assert.equal(await listTitle(), 'Original session title')
+  assert.equal(reads, 1, 'metadata stays cached within the TTL before a save')
+  await rt.save()
+  assert.equal(await listTitle(), 'Updated session title')
+  assert.equal(reads, 2, 'the save must invalidate the cache without waiting for TTL')
+})
+
 test('Classic inactivity preview is off by default and filters out active, uncertain, and protected sessions', async () => {
   const day = 86_400_000
   const now = Date.now()
@@ -461,7 +506,8 @@ test('Classic inactivity preview is off by default and filters out active, uncer
     },
   })
   installSchedules(rt)
-  rt.save = async ({ commit }) => { saves++; commit() }
+  const publish = rt.save
+  rt.save = async (options) => { saves++; await publish(options) }
   rt.isTeamSession = id => id === 'team'
   rt.waitsForApproval = id => id === 'approval'
   rt.hasPendingApproval = id => id === 'descendant-approval'

@@ -234,6 +234,10 @@ test('roleFromAssignees and computeReady resolve Plane assignees via memberRoles
   assert.deepEqual(roleViolations.map(v => v.id), ['TOKENFACT-571'])
   assert.equal(roleFromAssignees(items[0], memberRoles), '前端开发')
   assert.equal(resolveRole(items[0], labelNames, moduleRoles, memberRoles), '前端开发')
+  assert.equal(roleFromAssignees({ assignees: [{ id: 'm-fe', display_name: 'qa' }] }, memberRoles), '前端开发')
+  assert.equal(roleFromAssignees({ assignees: [{ id: 'unlisted', display_name: 'qa' }] }, memberRoles), '')
+  assert.equal(roleFromAssignees({ assignees: ['m-fe', 'm-prod'] }, memberRoles), '')
+  assert.equal(roleFromAssignees({ assignees: ['m-prod', 'm-fe'] }, memberRoles), '')
 })
 
 test('followup cooldown backs off exponentially on unchanged updated_at and resets when updated_at changes', async (t) => {

@@ -41,10 +41,12 @@ import { linesFor } from './steward.js'
 import { estimateTokens, splitRef, stripReasoning, textOf, unquote } from './text.js'
 import { EMPTY_MAIN, GONE, DENIED, MAIN, MEMORY_LIMITS, NO_MATCH, RECENT_REMOVAL, REFUSED, ROUTED, addLink, bodySize, cleanDay, cleanEntry, cleanTopic, entryId, fitWindow, formatEntry, insertEntry, isEmptyTopic, isExpired, isPinned, joinLines, looksSecret, matchEntries, newEntryId, parseAsk, parseMemory, promptEntry, readdMatch, TEAM_SHARED, removeLink, splitMeta, squash, topicAbout, WINDOW_SHARE, wordsOf } from './memory-entries.js'
 import { entryWords, pickRecalled, rankEntries } from './memory-search.js'
-import { GROUP_HEADING, GROUP_MEMORY_SOURCE, GROUP_REVIEW_SOURCE, MEMORY_RECALL_SOURCE, MEMORY_UPDATE_SOURCE, OWN_HEADING, OWN_MEMORY_SOURCE, RECALL_HEADING, RECALL_NOTE, SUMMARY_SYSTEM, UPDATE_HEADING, UPDATE_NOTE, askRequest, askSystem, groupNote, groupSummaryRequest, memoryRules, summaryRequest, teamRule } from './memory-copy.js'
+import { GROUP_HEADING, GROUP_MEMORY_SOURCE, GROUP_REVIEW_SOURCE, MEMORY_RECALL_SOURCE, MEMORY_UPDATE_SOURCE, OWN_HEADING, OWN_MEMORY_SOURCE, RECALL_HEADING, RECALL_NOTE, SUMMARY_SYSTEM, UPDATE_HEADING, UPDATE_NOTE, askRequest, askSystem, groupNote, groupSummaryRequest, memoryPromptZh, memoryRules, summaryRequest, teamRule } from './memory-copy.js'
+import { chineseRolePrompt } from './prompt-language.mjs'
 import { install as ensureContextRuntime } from './context-runtime.js'
 import { installReview } from './memory-review.js'
 import { installTidy } from './memory-tidy.js'
+import { compactRecordsToShards, createShardPool, readManifest, scanJsonLines, sliceAfterLines } from './sqlite-shard-store.mjs'
 import { output } from './tools.js'
 
 export { MEMORY_LIMITS, addLink, cleanEntry, cleanTopic, formatEntry, insertEntry, looksLikeKey, looksSecret, matchEntries, parseAsk, parseMemory, parseReview, removeLink, reviewEntries, splitMeta } from './memory-entries.js'
@@ -66,6 +68,15 @@ const UPDATE_TEXT_MAX = 4_000
 const RECENT_ROWS_MAX = 2_000
 const RECENT_TAIL_CHARS = 512 * 1024
 const JOURNAL_TAIL_BYTES = 64 * 1024
+const JOURNAL_SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS rows (
+  idx INTEGER PRIMARY KEY AUTOINCREMENT,
+  id TEXT, scope TEXT, op TEXT, time TEXT, restored TEXT, payload TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_rows_id ON rows(id);
+CREATE INDEX IF NOT EXISTS idx_rows_scope_time ON rows(scope, time DESC);
+CREATE INDEX IF NOT EXISTS idx_rows_restored ON rows(restored) WHERE restored IS NOT NULL;
+`
 const QUERY_TERMS_MAX = 6
 const SOURCE_READ_MS = 5_000
 const MODEL_TIMEOUT_MS = 120_000
@@ -143,6 +154,13 @@ export function install(rt) {
   const reviewOn = () => config.memoryReview !== false && state.prefs.memoryReview !== false
   const root = join(home, 'memory')
   const journalPath = join(root, 'journal.jsonl')
+  const journalPool = createShardPool()
+  const positiveLimit = (value, fallback) => Number.isSafeInteger(value) && value > 0 ? value : fallback
+  const journalLimit = positiveLimit(config.memoryJournalMaxActiveBytes, 2 * 1024 * 1024)
+  // The newest (possibly still pending) change must always remain in the hot journal.
+  const keepTail = positiveLimit(config.memoryJournalKeepTailRows, 200)
+  const shardBytes = positiveLimit(config.memoryJournalMaxShardBytes, 8 * 1024 * 1024)
+  const shardRows = positiveLimit(config.memoryJournalMaxShardRows, 10_000)
   // The half-written row of the change log, kept beside it as the evidence it is.
   const tornPath = join(root, 'journal.torn')
   const dayFormat = new Intl.DateTimeFormat('en-CA', { ...(config.timeZone ? { timeZone: config.timeZone } : {}), year: 'numeric', month: '2-digit', day: '2-digit' })
@@ -565,10 +583,114 @@ export function install(rt) {
     }
   }
 
+  const shardsDir = path => `${path}.shards`
+
+  function journalManifest(path) {
+    const manifest = readManifest(shardsDir(path))
+    if (manifest === null) return undefined
+    if (!Array.isArray(manifest.shards) || !Number.isSafeInteger(manifest.nextShard) || manifest.nextShard < 1
+      || manifest.shards.some(shard => !Number.isSafeInteger(shard.id) || shard.id < 1 || shard.id >= manifest.nextShard
+        || shard.file !== `shard-${String(shard.id).padStart(6, '0')}.sqlite`
+        || !Number.isSafeInteger(shard.committedIdx) || !Number.isSafeInteger(shard.count)
+        || shard.count <= 0 || shard.committedIdx < shard.count)
+      || (manifest.pendingTrim && !(Number.isSafeInteger(manifest.pendingTrim.prefixLines) && manifest.pendingTrim.prefixLines > 0))) {
+      throw new Error('Invalid memory journal shard manifest')
+    }
+    return manifest
+  }
+
+  // A crash can leave extra SQLite rows ahead of the published manifest. Read only
+  // committed indices and release the handle before yielding, including on Windows.
+  function* archivedChunks(path, { manifest = journalManifest(path), id, since } = {}) {
+    for (const shard of (manifest?.shards ?? []).slice().reverse()) {
+      if (since && shard.maxTime && shard.maxTime < since) continue
+      const file = join(shardsDir(path), shard.file)
+      let last = shard.committedIdx
+      while (last > 0) {
+        const batch = journalPool.read(file, db => id === undefined
+          ? db.prepare('SELECT idx, payload FROM rows WHERE idx <= ? ORDER BY idx DESC LIMIT 64').all(last)
+          : db.prepare('SELECT idx, payload FROM rows WHERE idx <= ? AND (id = ? OR restored = ?) ORDER BY idx DESC LIMIT 64').all(last, id, id), false)
+        if (!batch.length) break
+        yield batch.map(item => JSON.parse(item.payload))
+        last = batch.at(-1).idx - 1
+        if (batch.length < 64) break
+      }
+    }
+  }
+
+  const trimNeeded = (manifest, ino) => manifest?.pendingTrim
+    && (manifest.pendingTrim.oldInode === String(ino) || manifest.pendingTrim.oldInode === String(Number(ino)))
+
+  async function publishManifest(path, manifest, lease) {
+    await writeText(join(shardsDir(path), 'manifest.json'), JSON.stringify(manifest) + '\n', undefined, lease)
+    assertWriteLease(lease, 'memory/journal')
+    await syncDir(shardsDir(path))
+  }
+
+  // Publish the archived prefix before removing it. If a writer is interrupted
+  // after the rename, a different inode proves that replay must not trim twice.
+  async function finishTrim(path, manifest, lease, tail) {
+    const st = await stat(path, { bigint: true })
+    if (trimNeeded(manifest, st.ino)) {
+      if (tail === undefined) {
+        // Publication may have failed while syncing the manifest's directory entry.
+        assertWriteLease(lease, 'memory/journal')
+        await syncDir(shardsDir(path))
+      }
+      const text = tail ?? sliceAfterLines(await readJournalAsync(path), manifest.pendingTrim.prefixLines)
+      if (text === '') throw new Error('Missing memory journal tail during rotation')
+      await writeText(path, text, undefined, lease)
+    }
+    assertWriteLease(lease, 'memory/journal')
+    await syncDir(dirname(path))
+    manifest.pendingTrim = null
+    await publishManifest(path, manifest, lease)
+  }
+
+  async function rotateJournal(path, lease) {
+    const st = await stat(path, { bigint: true })
+    if (st.size < journalLimit) return
+    const text = await readJournalAsync(path)
+    const rows = scanJsonLines(text)
+    if (rows.length <= keepTail) return
+    const cut = rows.length - keepTail
+    const first = rows[cut]
+    // Preserve foreign or damaged lines in place instead of silently losing them.
+    if (first.startLine !== cut) return
+    const previous = journalManifest(path)
+    const last = previous?.shards.at(-1)
+    if (last && !existsSync(join(shardsDir(path), last.file))) throw new Error('Missing memory journal shard')
+    assertWriteLease(lease, 'memory/journal')
+    const manifest = compactRecordsToShards({
+      stageOnly: true, shardsDir: shardsDir(path), oldInode: st.ino, prefixRawLines: first.startLine,
+      prefixRecords: rows.slice(0, cut).map(item => item.record),
+      maxShardBytes: shardBytes, maxShardRows: shardRows, schemaSql: JOURNAL_SCHEMA_SQL, tableName: 'rows',
+      insertRows(db, batch) {
+        const insert = db.prepare('INSERT INTO rows(id, scope, op, time, restored, payload) VALUES (?, ?, ?, ?, ?, ?)')
+        const field = value => typeof value === 'string' ? value : null
+        for (const row of batch) insert.run(field(row.id), field(row.scope), field(row.op), field(row.time), field(row.restored), JSON.stringify(row))
+      },
+      updateMeta(db, shard, batch) {
+        shard.count += batch.length
+        Object.assign(shard, db.prepare('SELECT MIN(time) AS minTime, MAX(time) AS maxTime FROM rows').get())
+        shard.scopes = db.prepare('SELECT DISTINCT scope FROM rows WHERE scope IS NOT NULL').all().map(row => row.scope)
+      },
+    })
+    for (const shard of manifest.shards.slice(Math.max(0, (previous?.shards.length ?? 0) - 1))) {
+      assertWriteLease(lease, 'memory/journal')
+      await syncFile(join(shardsDir(path), shard.file))
+    }
+    assertWriteLease(lease, 'memory/journal')
+    await syncDir(shardsDir(path))
+    await syncDir(dirname(path))
+    await publishManifest(path, manifest, lease)
+    await finishTrim(path, manifest, lease, text.slice(first.startChar))
+  }
+
   // The end of the change log, from where it starts in bytes: at least its last whole
   // row and what follows it. Every write finishes an interrupted change first, so the
   // row of a change that is finished twice is the last one in its log, and a half row
-  // can only be at the end. The log only grows, so a write does not read all of it.
+  // can only be at the end. Rotation always leaves this row in the hot log.
   async function journalTailAsync(path) {
     let fh
     try {
@@ -645,6 +767,8 @@ export function install(rt) {
     const activeLease = lease !== undefined ? lease : captureWriteLease('memory/journal')
     assertWriteLease(activeLease, 'memory/journal')
     const { path, torn } = journalFor(row.scope, row.op)
+    const manifest = journalManifest(path)
+    if (manifest?.pendingTrim) await finishTrim(path, manifest, activeLease)
     const { start, bytes, text } = await journalTailAsync(path)
     const journalDir = dirname(path)
     const journalDirs = new Set()
@@ -714,6 +838,7 @@ export function install(rt) {
       assertWriteLease(activeLease, 'memory/journal')
       await syncDir(dir)
     }
+    if (start + bytes.length + Buffer.byteLength(line) + 1 >= journalLimit) await rotateJournal(path, activeLease)
     rememberRow(row)
     return true
   }
@@ -785,6 +910,24 @@ export function install(rt) {
     }
   }
 
+  // A cold reader must see recent changes even if a different scope owns every
+  // row left in the hot file. Keep the same bounded cache and full-scan fallback.
+  function readArchivedTail(path, bytesLeft) {
+    const manifest = journalManifest(path)
+    if (!manifest?.shards.length) return false
+    const rows = []
+    for (const chunk of archivedChunks(path, { manifest })) {
+      for (const row of chunk) {
+        bytesLeft -= Buffer.byteLength(JSON.stringify(row)) + 1
+        if (typeof row.id === 'string' && typeof row.time === 'string') rows.push(row)
+        if (bytesLeft <= 0 || rows.length >= RECENT_ROWS_MAX) break
+      }
+      if (bytesLeft <= 0 || rows.length >= RECENT_ROWS_MAX) break
+    }
+    for (const row of rows.reverse()) rememberRow(row)
+    return true
+  }
+
   function readTail(path) {
     let stat
     try {
@@ -814,6 +957,7 @@ export function install(rt) {
       minTime = undefined
     }
     const buf = readBufferFrom(path, start, size - start)
+    if (!sameFile && start === 0) truncated = readArchivedTail(path, RECENT_TAIL_CHARS - size)
     if (buf === undefined) {
       tailsRead.delete(path)
       return
@@ -922,6 +1066,7 @@ export function install(rt) {
       minTime = undefined
     }
     const buf = await readBufferFromAsync(path, start, size - start)
+    if (!sameFile && start === 0) truncated = readArchivedTail(path, RECENT_TAIL_CHARS - size)
     if (buf === undefined) {
       tailsRead.delete(path)
       return
@@ -1069,6 +1214,19 @@ export function install(rt) {
     let scanned = []
     try {
       scanned = await rowsToCutoffAsync(path, cutoff)
+      if (kind === 'journal' && !scanned.some(row => row.time && row.time < cutoff)) {
+        let budget = READD_SCAN_MAX_BYTES - Number((await stat(path)).size)
+        if (budget > 0) {
+          for (const chunk of archivedChunks(path, { since: cutoff })) {
+            for (const row of chunk) {
+              budget -= Buffer.byteLength(JSON.stringify(row)) + 1
+              scanned.push(row)
+              if (budget <= 0) break
+            }
+            if (budget <= 0) break
+          }
+        }
+      }
     } catch { /* advisory evidence: a log that cannot be read yields none */ }
     const restored = new Set()
     for (const row of scanned) if (typeof row.restored === 'string') restored.add(row.restored)
@@ -2360,7 +2518,15 @@ export function install(rt) {
     name: 'bot-memory',
     order: 10320,
     interpolate: false,
-    text: context => projectMemorySection(context?.agent?.id, sectionFor(context?.agent?.id)),
+    text: context => {
+      const sessionId = context?.agent?.id
+      const text = projectMemorySection(sessionId, sectionFor(sessionId))
+      if (!text) return text
+      const bot = rt.botOf(rt.selfOf(sessionId))
+      return chineseRolePrompt(bot?.instructions)
+        ? memoryPromptZh(text, reviewOn(), rt.isMain(bot.id), writesTeam(bot.id), rt.isPrivate(bot.id))
+        : text
+    },
   }), 'ds-bot: memory section')
 
   // Resident own+team memory and group memory arrive as part-opening snapshot
@@ -2695,9 +2861,9 @@ export function install(rt) {
     }
     return { time, ids }
   }
-  const allRowsFromAsync = async (paths) => {
+  const allRowsFromAsync = async (paths, since) => {
     const byId = new Map()
-    const lists = await Promise.all(paths.map(path => journalRowsAsync(path)))
+    const lists = await Promise.all(paths.map(path => journalRowsAsync(path, { since })))
     for (const list of lists) {
       for (const row of list) {
         if (typeof row?.id === 'string' && typeof row.time === 'string') byId.set(row.id, row)
@@ -2772,7 +2938,7 @@ export function install(rt) {
     const noChangeKey = `${journalStamp}\x01${earliestNeeded}\x01${groupRefreshed ? 1 : 0}\x01${roomId ?? ''}`
     if (noChangeMemoryUpdates.get(sessionId) === noChangeKey) return undefined
     const rows = needsFullScan(paths, earliestNeeded)
-      ? await allRowsFromAsync(paths)
+      ? await allRowsFromAsync(paths, earliestNeeded)
       : recentRows
     const matched = rows.filter((row) => {
       if (!keys.has(row.scope) || row.session === sessionId) return false
@@ -3649,23 +3815,18 @@ export function install(rt) {
     return [...paths]
   }
 
-  const journalRowsAsync = async (path) => {
+  const journalRowsAsync = async (path, filter) => {
     const rows = []
-    for (const line of (await readJournalAsync(path)).split('\n')) {
-      try {
-        const row = JSON.parse(line)
-        if (row !== null && typeof row === 'object') rows.push(row)
-      } catch { /* a half-written or foreign line is not a row */ }
-    }
-    return rows
+    for await (const chunk of reverseJournalChunksAsync(path, filter)) rows.push(...chunk)
+    return rows.reverse()
   }
 
   // Every change the owner's scopes made, oldest first across the logs they
   // landed in. A row outside those scopes is not the owner's to see or undo.
-  async function ownerRowsAsync(panel) {
+  async function ownerRowsAsync(panel, id) {
     const keys = new Set(Object.values(panel.scopes).map(scopeKey))
     const paths = await journalPathsOfAsync(panel)
-    const lists = await Promise.all(paths.map(path => journalRowsAsync(path)))
+    const lists = await Promise.all(paths.map(path => journalRowsAsync(path, { id })))
     const rows = []
     for (const list of lists) {
       for (const row of list) if (keys.has(row.scope)) rows.push(row)
@@ -3675,14 +3836,30 @@ export function install(rt) {
 
   // Reads a change log backwards in bounded 64 KB byte chunks asynchronously so
   // paging history never loads a large append-only journal synchronously into memory.
-  async function* reverseJournalChunksAsync(path, chunkBytes = JOURNAL_TAIL_BYTES) {
-    const fh = await openReadableFileAsync(path)
-    if (fh === undefined) return
+  async function* reverseJournalChunksAsync(path, filter) {
+    let fh, st, manifest
     try {
-      let pos = (await fh.stat()).size
+      for (;;) {
+        fh = await openReadableFileAsync(path)
+        if (fh === undefined) return
+        st = await fh.stat({ bigint: true })
+        manifest = journalManifest(path) ?? null
+        // A reader on another host may have opened the old file before the
+        // writer published the new manifest and replaced the hot journal.
+        if (!manifest || statSync(path, { bigint: true }).ino === st.ino) break
+        await fh.close()
+      }
+      let pos = Number(st.size)
+      let floor = 0
+      // Read-only hosts can see published shards while the old prefix is still
+      // present. Skip it in memory, leaving repair to the writer.
+      if (trimNeeded(manifest, st.ino)) {
+        const hot = sliceAfterLines(await fh.readFile('utf8'), manifest.pendingTrim.prefixLines)
+        floor = pos - Buffer.byteLength(hot)
+      }
       let tail = Buffer.alloc(0)
-      while (pos > 0) {
-        const readSize = Math.min(chunkBytes, pos)
+      while (pos > floor) {
+        const readSize = Math.min(JOURNAL_TAIL_BYTES, pos - floor)
         pos -= readSize
         const buf = Buffer.alloc(readSize)
         let at = 0
@@ -3707,7 +3884,7 @@ export function install(rt) {
           } catch { /* half-written or foreign line */ }
         }
         tail = combined.subarray(0, end)
-        if (pos === 0 && tail.length > 0) {
+        if (pos === floor && tail.length > 0) {
           try {
             const row = JSON.parse(tail.toString('utf8'))
             if (row !== null && typeof row === 'object') rows.push(row)
@@ -3719,8 +3896,9 @@ export function install(rt) {
     } catch (error) {
       unreadable(path, error)
     } finally {
-      await fh.close().catch(() => {})
+      await fh?.close().catch(() => {})
     }
+    yield* archivedChunks(path, { manifest, ...filter })
   }
 
   const HISTORY_PAGE = 50
@@ -3830,7 +4008,7 @@ export function install(rt) {
       await recoverPending()
       // Only a change the owner's own scopes made can be undone: the row comes
       // from the same logs memory-history reads.
-      const rows = await ownerRowsAsync(panel)
+      const rows = await ownerRowsAsync(panel, id)
       const row = rows.find(record => record.id === id)
       if (row === undefined) throw new Error('That change is not in the change log of this memory.')
       if (rows.some(record => record.restored === id)) throw new Error('That change is already restored.')

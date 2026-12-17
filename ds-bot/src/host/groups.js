@@ -94,9 +94,9 @@ const isLedgerLifecycleEvent = record => (
 )
 const memberLine = record => record !== undefined && record !== null && !isLedgerLifecycleEvent(record) && !SHOWN_ONLY.has(record.kind)
 
-const unseenWindow = (room, memberId) => {
+const unseenWindow = (room, memberId, fromSeq = room.seen?.[memberId]) => {
   const log = Array.isArray(room.log) ? room.log : []
-  const seen = Number.isInteger(room.seen?.[memberId]) ? room.seen[memberId] : undefined
+  const seen = Number.isInteger(fromSeq) ? fromSeq : undefined
   const floor = Number.isInteger(room.cleanFloor?.[memberId]) ? room.cleanFloor[memberId] : undefined
   if (seen === undefined && floor === undefined) {
     return { all: log, lines: log.slice(-ROOM_FIRST_LOOK) }
@@ -109,6 +109,7 @@ const unseenLines = (room, memberId) => unseenWindow(room, memberId).lines
 
 const isCoalescableRoomMessage = (message, roomId) =>
   message?.source?.kind === SOURCE_KIND
+  && typeof message.id === 'string' && message.id !== ''
   && message.source.role === 'room'
   && message.source.roomId === roomId
   && !message.source.reviewId
@@ -117,35 +118,12 @@ const isCoalescableRoomMessage = (message, roomId) =>
   && !message.source.groupKickoff
   && !message.source.boardMention
   && !message.source.resumed
-
-const removeCoalescedRoomMessages = (agent, roomId, rt) => {
-  const inbox = agent?.inbox
-  if (!inbox) return []
-  const removed = []
-  for (const [target, list] of [['next-step', inbox.nextStep], ['next-turn', inbox.nextTurn]]) {
-    if (!Array.isArray(list) || list.length === 0) continue
-    const matches = list.filter(message => isCoalescableRoomMessage(message, roomId))
-    if (matches.length === 0) continue
-    if (typeof inbox.splice === 'function' && matches.length === list.length) {
-      for (const message of inbox.splice(target, 0, list.length, [])) {
-        removed.push(message)
-        if (message?.source?.exchangeId) rt.forgetDelivery?.(message.source.exchangeId)
-      }
-      continue
-    }
-    if (typeof inbox.remove !== 'function') continue
-    for (const message of matches) {
-      if (inbox.remove(message.id) === true) {
-        removed.push(message)
-        if (message?.source?.exchangeId) rt.forgetDelivery?.(message.source.exchangeId)
-      }
-    }
-  }
-  return removed
-}
-// Kept for the fork's coalescing path; upstream's round code owns the current
-// call site, so reference it explicitly instead of leaving it dead.
-void removeCoalescedRoomMessages
+  && !message.source.work
+  && !message.source.resultRef
+  && !message.source.roomReportIds?.length
+  && !message.source.ledgerDispatchSeqs?.length
+  && !message.source.roomMessageIdentities?.length
+  && Number.isSafeInteger(message.source.roomFromSeq)
 
 const goalNotice = (line) => {
   switch (line.event) {
@@ -6274,19 +6252,42 @@ export function install(rt) {
   // ---------------------------------------------------------------------------
   // Prompt building & round execution.
 
-  async function roomPrompt(room, member, round, slot, finished = { results: [], quiet: [] }, sessionId) {
+  async function unreadRoomSnapshot(room, member, round, slot, session) {
+    if (!slot.userOriginated || slot.workId || slot.resultRef || slot.finished || slot.resumedUpstream
+      || slot.ledgerDispatchSeqs?.size || slot.roomReportIds?.length || slot.roomMessageIdentities?.size
+      || round.kickoff || round.goalReviewId || round.goalNudge || round.goalResume || round.references?.length
+      || session.brief !== undefined
+      || (rt.live.get(session.id)?.turn === undefined && !rt.hasSubagents?.(session.id))) return
+    const agent = ctx.get?.('agents')?.get?.(session.id) ?? await rt.resolveAgent(session.id).catch(() => undefined)
+    const inbox = agent?.inbox
+    if (typeof inbox?.remove !== 'function') return
+    const since = Math.max(room.seen[member.id] ?? 0, room.cleanFloor?.[member.id] ?? 0)
+    // A replacement must cover every queued line, including after a part reset
+    // or a burst longer than the transcript window.
+    const log = room.log ?? []
+    const first = log[Math.max(0, log.length - ROOM_DELTA_MAX)]
+    const floor = Math.max(room.cleanFloor?.[member.id] ?? 0, (first?.seq ?? 1) - 1)
+    const pending = [...(inbox.nextStep ?? []), ...(inbox.nextTurn ?? [])].filter(message =>
+      isCoalescableRoomMessage(message, room.id) && message.source.roomFromSeq >= floor)
+    if (!pending.length) return { fromSeq: since }
+    return { fromSeq: Math.min(since, ...pending.map(message => message.source.roomFromSeq)), pending }
+  }
+
+  async function roomPrompt(room, member, round, slot, finished = { results: [], quiet: [] }, sessionId, snapshot) {
     const { results, quiet } = finished
     const zh = chineseRolePrompt(member.instructions)
     const peers = room.members.filter(id => id !== member.id).map(rt.botOf).filter(Boolean)
       .map(bot => `${bot.name}${rt.isAdminOf(room, bot.id) ? (zh ? '（管理员）' : ' (admin)') : ''}`)
     const leads = rt.isAdminOf(room, member.id)
-    const { all: allUnseen, lines } = unseenWindow(room, member.id)
+    const { all: allUnseen, lines } = unseenWindow(room, member.id, snapshot?.pending ? snapshot.fromSeq : undefined)
     const droppedByDelta = Math.max(0, allUnseen.length - lines.length)
-    const earlierAll = lines.filter(line => line.seq < round.startSeq)
+    // Superseded requests are still actionable, so do not label them as context only.
+    const startSeq = snapshot?.pending ? Math.min(round.startSeq, snapshot.fromSeq + 1) : round.startSeq
+    const earlierAll = lines.filter(line => line.seq < startSeq)
     const earlier = earlierAll.slice(-ROOM_EARLIER_MAX)
     const droppedByEarlier = Math.max(0, earlierAll.length - earlier.length)
     const omittedCount = droppedByDelta + droppedByEarlier
-    const current = lines.filter(line => line.seq >= round.startSeq)
+    const current = lines.filter(line => line.seq >= startSeq)
     // Guarantee every ledger-dispatched user message this turn is about to seal as
     // `proof: 'native'` is actually present in the member's prompt context, even if a newer
     // message already advanced `room.seen[member.id]` past its ledger seq.
@@ -6342,7 +6343,8 @@ export function install(rt) {
     const prevMeta = sessionId !== undefined ? rt.contextRuntime?.groupMetaOf?.(sessionId) : undefined
     const metaPayload = { membersList, notice: noticeText, adminText }
     const metaHash = createHash('sha256').update(JSON.stringify(metaPayload)).digest('hex').slice(0, 16)
-    const hasSnapshot = prevMeta !== undefined && prevMeta.epoch === epoch && prevMeta.full === true
+    // The queued prompt being replaced may be the only copy of the full group rules.
+    const hasSnapshot = !snapshot?.pending && prevMeta !== undefined && prevMeta.epoch === epoch && prevMeta.full === true
     const hasCallRules = prevMeta?.hasCallRules === true
     const needsCallRules = !inspectOnly && overrideInstructions === undefined && !hasCallRules
     let headerBlocks
@@ -6383,9 +6385,12 @@ export function install(rt) {
     }
 
     const goalForced = round.goalNudge === true || round.goalResume === true
-    const fullGoal = rt.goalBlock?.(room, member, { nudge: round.goalNudge === true, resume: round.goalResume === true }) ?? ''
-    const baseGoal = goalForced ? (rt.goalBlock?.(room, member) ?? '') : fullGoal
-    const goalHash = baseGoal === '' ? '' : createHash('sha256').update(baseGoal).digest('hex').slice(0, 16)
+    // A new revision can have identical instructions. Always send its current binding.
+    const { block: fullGoal = '', binding } = rt.goalBlock?.(room, member, {
+      nudge: round.goalNudge === true, resume: round.goalResume === true, splitBinding: true,
+    }) ?? {}
+    const baseGoal = goalForced ? (rt.goalBlock?.(room, member, { splitBinding: true })?.block ?? '') : fullGoal
+    const goalHash = baseGoal === '' ? '' : createHash('sha256').update(JSON.stringify([room.goal?.id, baseGoal])).digest('hex').slice(0, 16)
     let goal = fullGoal
     if (fullGoal !== '' && hasSnapshot && !goalForced && room.goal?.status !== 'drafting' && prevMeta?.goalHash === goalHash) {
       const g = room.goal
@@ -6393,6 +6398,7 @@ export function install(rt) {
       const label = g?.title ? `Goal "${g.title}"` : 'The group goal'
       goal = `<group_goal status="${g?.status ?? 'active'}" unchanged="true">${label}${stageInfo ? ` (${stageInfo})` : ''} is unchanged from earlier in this conversation.</group_goal>`
     }
+    if (binding) goal += `\n${binding}`
     if (sessionId !== undefined && goalHash !== (prevMeta?.goalHash ?? '')) {
       nextMeta = { ...(nextMeta ?? prevMeta ?? { hash: metaHash, epoch, full: true, hasCallRules: hasCallRules || overrideInstructions === undefined, ...metaPayload }), goalHash }
     } else if (nextMeta !== undefined) {
@@ -6548,7 +6554,7 @@ export function install(rt) {
     })
   }
 
-  async function roomTurn(room, member, sessionId, { text, images = [], files = [], meta }, note, signal, round, slot, said = [], heard = () => {}, onWork = () => {}, onTurn = () => {}, onDelivered = () => {}) {
+  async function roomTurn(room, member, sessionId, { text, images = [], files = [], meta, snapshot }, note, signal, round, slot, said = [], heard = () => {}, onWork = () => {}, onTurn = () => {}, onDelivered = () => {}) {
     const by = slot.by
     if (signal.aborted) return null
     const reviewId = round.goalReviewId
@@ -6758,6 +6764,7 @@ export function install(rt) {
         sessionId,
         role: 'room',
         roomId: room.id,
+        roomFromSeq: snapshot?.fromSeq,
         exchangeId,
         ...(deliveryKey ? { idempotencyKey: deliveryKey } : {}),
         note,
@@ -6884,6 +6891,13 @@ export function install(rt) {
             }
           }
           return true
+        },
+      }, {
+        afterAdmission: agent => {
+          // Never withdraw an unread request before the replacement is in the inbox.
+          for (const message of snapshot?.pending ?? []) {
+            if (agent.inbox.remove(message.id)) rt.forgetDelivery?.(message.source.exchangeId)
+          }
         },
       })
       if (enqueueSkipped) {
@@ -7618,7 +7632,8 @@ export function install(rt) {
       const consumedFinished = slot.finished
         ? { names: [...(slot.finished.names ?? [])], results: [...(slot.finished.results ?? [])] }
         : undefined
-      const prompt = await roomPrompt(room, member, round, slot, await finishedLines(room, slot), session.id)
+      const snapshot = await unreadRoomSnapshot(room, member, round, slot, session)
+      const prompt = await roomPrompt(room, member, round, slot, await finishedLines(room, slot), session.id, snapshot)
       round.shown?.push(member.id)
       const text = session.brief === undefined ? prompt.text : `${session.brief}\n\n${prompt.text}`
       const said = []
@@ -7646,7 +7661,7 @@ export function install(rt) {
       // has not consumed them yet, so they must keep their visibility until then.
       const turnInvites = inviteSnapshot(room.id, member.id)
       const reply = await roomTurn(
-        room, member, session.id, { text, images: prompt.images, files: prompt.files, meta: prompt.meta }, slot.note ?? 'your turn', signal, round, slot, said,
+        room, member, session.id, { ...prompt, text, snapshot }, slot.note ?? 'your turn', signal, round, slot, said,
         line => publish(line, undefined, undefined, { interim: true }),
         onWork,
         (turnNumber) => { finishedTurn = turnNumber },
@@ -9541,12 +9556,7 @@ export function install(rt) {
     if (!inRoom) {
       const db = existingDb()
       const fgWork = db?.getWorkByLogicalAddress?.(address)
-      if (fgWork !== undefined) {
-        const unread = db.listInbox?.(fgWork.workId, { unreadOnly: true, includeNotes: true, limit: 50 }) ?? []
-        if (unread.some(msg => msg.kind === 'note' && typeof msg.dedupKey === 'string' && msg.dedupKey.startsWith(`group-at:${room.id}:${sender.id}:`))) {
-          return
-        }
-      }
+      if (fgWork !== undefined && db.hasUnreadNoteWithKeyPrefix(fgWork.workId, `group-at:${room.id}:${sender.id}:`)) return
     }
     // A Bot speaking in the room right now is refused by `post_to_group`'s same-room guard, so
     // that way of asking is only offered where it can work.

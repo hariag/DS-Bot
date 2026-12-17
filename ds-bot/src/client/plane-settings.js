@@ -1,7 +1,7 @@
 import { createElement as h, useEffect, useRef, useState } from 'react'
 import { call } from './api.js'
 import { t } from './i18n.js'
-import { planeSettingsChanged } from './plane-session.js'
+import { planeSettingsChanged } from './plane-session-state.js'
 import { SettingRow, SettingSection, StatusAlert, SwitchRow } from './ui/controls.js'
 
 const DISCOVERY_DELAY_MS = 400

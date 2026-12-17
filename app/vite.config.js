@@ -1,3 +1,4 @@
+import { desktopPlaneSources } from './desktop-plane-sources.mjs'
 import { resolve, sep as nativeSep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
@@ -86,6 +87,7 @@ const appResolved = new Map([
   ['maplibre-gl', toVitePath(fileURLToPath(import.meta.resolve('maplibre-gl')))],
   ['ds-bot/deep-view/fence-languages', toVitePath(resolve(here, '../ds-bot/src/deep-view/fence-languages.js'))],
   ['ds-bot/deep-view/react', toVitePath(resolve(here, '../ds-bot/src/deep-view/react.js'))],
+  ...Object.entries(desktopPlaneSources).map(([specifier, path]) => [specifier, toVitePath(path)]),
 ])
 const DSH_PRIMITIVES_SHIMMED_IMPORTS = new Set([
   'clsx',
@@ -110,6 +112,7 @@ const EAGER_IMPORTERS = new Set([
   'ds-bot/src/client/cells.js',
   'ds-bot/src/client/composer.js',
   'ds-bot/src/client/header.js',
+  'ds-bot/src/client/group-settings.js',
   'ds-bot/src/client/sidebar.js',
   'ds-bot/src/client/turn-error.js',
   'ds-bot/src/client/error-boundary.js',
@@ -145,6 +148,7 @@ const SCOPED_LAZY_ALIASES = new Map([
   ['questions.js', lazyTarget('questions-lazy.js')],
   ['learning-card.js', lazyTarget('learning-card-lazy.js')],
   ['goal.js', lazyTarget('goal-lazy.js')],
+  ['plane-session.js', lazyTarget('plane-session-lazy.js')],
   ['member-status.js', lazyTarget('member-status-lazy.js')],
   ['model-menu.js', lazyTarget('model-menu-lazy.js')],
   ['paste-card.js', lazyTarget('paste-card-lazy.js')],
@@ -368,6 +372,7 @@ export function createOwnPrimitivesPlugin(paths = {}) {
       }
       if (isEagerImporter(imp)) {
         for (const [suffix, target] of scopedLazy) {
+          if (suffix === 'plane-session.js' && !/\/ds-bot\/src\/client\/(?:header|group-settings)\.js$/.test(imp)) continue
           if ((norm === `./${suffix}` && fromClient) || norm.endsWith(`/ds-bot/src/client/${suffix}`)) {
             return target
           }
