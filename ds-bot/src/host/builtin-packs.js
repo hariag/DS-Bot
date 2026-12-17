@@ -2,7 +2,7 @@ import { carryPrefixReusableCompaction } from './cache-prefix.js'
 
 export const BUILTIN_PACKS = {
   'team-admin': {
-    tools: ['create_bot', 'stop_bot', 'create_group', 'delete_group'],
+    tools: ['create_bot', 'stop_bot', 'create_group', 'delete_group', 'git_governance_snapshot', 'git_governance_action'],
     defaults: { main: 'always', bot: 'off' },
   },
 }

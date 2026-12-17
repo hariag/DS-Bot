@@ -154,6 +154,72 @@ test('6 Bots hitting a 2-slot relay that times out under concurrency adaptively 
   assert.equal(rt.providerGateSnapshot()['custom-relay'].queued, 0)
 })
 
+function recoveryGate(providerGateRecoveryMs) {
+  let stream
+  const rt = {
+    ctx: { on(name, fn) { if (name === 'llm/stream') stream = fn } },
+    config: { providerGateRecoveryMs },
+  }
+  installProviderGate(rt)
+  const run = (code, hold) => Array.fromAsync(stream({ provider: 'relay' }, async function* () {
+    if (hold) await hold
+    const reason = code ? { kind: 'error', failure: { code } } : { kind: 'stop' }
+    yield { type: 'finish', reason }
+  }))
+  return { run, snapshot: () => rt.providerGateSnapshot().relay }
+}
+
+test('provider recovery excludes late successes from the wave that timed out', async () => {
+  const { run, snapshot } = recoveryGate()
+  const late = Promise.withResolvers()
+  const failed = run('TIMEOUT')
+  const previous = [run(undefined, late.promise), run(undefined, late.promise)]
+  await failed
+  assert.equal(snapshot().limit, 1)
+
+  const hold = Promise.withResolvers()
+  const waiting = [run(undefined, hold.promise), run(undefined, hold.promise)]
+  late.resolve()
+  await Promise.all(previous)
+  const afterWave = snapshot()
+  hold.resolve()
+  await Promise.all(waiting)
+  assert.equal(afterWave.cleanStreak, 0)
+  assert.equal(afterWave.inFlight, 1, 'only one retry should dispatch at the reduced limit')
+  assert.equal(afterWave.queued, 1)
+  assert.equal(snapshot().limit, 2, 'two fresh successes still permit additive recovery')
+})
+
+test('provider recovery requires consecutive successes even when a single stream fails', async () => {
+  const { run, snapshot } = recoveryGate()
+  await run('TIMEOUT')
+  assert.equal(snapshot().limit, Infinity, 'a solo timeout cannot establish concurrent congestion')
+  await Promise.all([run('TIMEOUT'), run('TIMEOUT')])
+  await run()
+  await run('RATE_LIMIT')
+  await run()
+  assert.equal(snapshot().limit, 1)
+  assert.equal(snapshot().cleanStreak, 1)
+  await run()
+  assert.equal(snapshot().limit, 2)
+})
+
+test('provider recovery measures idle time from the last stream release, excluding long requests', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1000 })
+  const { run, snapshot } = recoveryGate(100)
+  await Promise.all([run('TIMEOUT'), run('TIMEOUT')])
+  const hold = Promise.withResolvers()
+  const active = run(undefined, hold.promise)
+  assert.equal(snapshot().inFlight, 1)
+  t.mock.timers.tick(300)
+  hold.resolve()
+  await active
+  t.mock.timers.tick(99)
+  assert.equal(snapshot().limit, 1)
+  t.mock.timers.tick(1)
+  assert.equal(snapshot().limit, Infinity)
+})
+
 test('interactive DM cuts ahead of queued group turns when a shared provider is congested', async (t) => {
   const dmId = SessionId('dm-main')
   const groupIds = Array.from({ length: 4 }, (_, i) => SessionId(`group-q-${i + 1}`))

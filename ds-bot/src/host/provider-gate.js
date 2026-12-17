@@ -140,7 +140,7 @@ export function install(rt) {
         inFlight: 0,
         resumeInFlight: 0,
         cleanStreak: 0,
-        lastCongestedAt: 0,
+        idleSince: undefined,
         congestedEpoch: 0,
         active: new Set(),
         queue: [],
@@ -151,14 +151,14 @@ export function install(rt) {
   }
 
   const maybeRecoverIdle = (state) => {
-    if (Number.isFinite(state.limit)
-      && state.inFlight === 0
-      && state.queue.length === 0
-      && state.lastCongestedAt > 0
-      && Date.now() - state.lastCongestedAt >= recoveryWindowMs()) {
+    if (!Number.isFinite(state.limit) || state.inFlight !== 0 || state.queue.length !== 0) return
+    // A long-running retry is not an idle window, even if it outlasts the cooldown.
+    const now = Date.now()
+    state.idleSince ??= now
+    if (now - state.idleSince >= recoveryWindowMs()) {
       state.limit = Infinity
       state.cleanStreak = 0
-      state.lastCongestedAt = 0
+      state.idleSince = undefined
     }
   }
 
@@ -169,6 +169,7 @@ export function install(rt) {
   }
 
   const admitEntry = (state, isResume) => {
+    state.idleSince = undefined
     state.inFlight += 1
     if (isResume) state.resumeInFlight += 1
     const entry = {
@@ -241,8 +242,9 @@ export function install(rt) {
     })
   }
 
-  const recordSuccess = (state) => {
-    if (!Number.isFinite(state.limit)) return
+  const recordSuccess = (state, entry) => {
+    // Other streams from the failed wave cannot prove the reduced window is healthy.
+    if (!Number.isFinite(state.limit) || entry.epoch !== state.congestedEpoch) return
     state.cleanStreak += 1
     if (state.cleanStreak >= Math.max(2, state.limit)) {
       state.limit += 1
@@ -252,9 +254,10 @@ export function install(rt) {
 
   const recordFailure = (state, entry, failure) => {
     const kind = congestionKind(failure)
-    if (kind === undefined || entry.peakConcurrency < 2) return
-    state.lastCongestedAt = Date.now()
+    if (kind === undefined) return
+    // A solo failure breaks recovery without imposing a new concurrency limit.
     state.cleanStreak = 0
+    if (entry.peakConcurrency < 2) return
     if (entry.epoch < state.congestedEpoch && (kind !== 'timeout' || state.limit <= 1)) return
     const previous = state.limit
     const base = Number.isFinite(state.limit) ? Math.min(state.limit, entry.peakConcurrency) : entry.peakConcurrency
@@ -332,7 +335,7 @@ export function install(rt) {
             completed = true
             if (!recorded) {
               recorded = true
-              recordSuccess(state)
+              recordSuccess(state, entry)
             }
             return
           }
@@ -342,7 +345,7 @@ export function install(rt) {
             if (kind === 'error') {
               recordFailure(state, entry, value.reason?.failure)
             } else if (kind === 'stop' || kind === 'tool-calls' || kind === 'max-tokens') {
-              recordSuccess(state)
+              recordSuccess(state, entry)
             }
           }
           yield value
