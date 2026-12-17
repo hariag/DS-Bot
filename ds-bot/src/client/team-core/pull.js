@@ -72,13 +72,19 @@ export function createTeamPull({
   call,
   store,
   foldWrites = null,
-  avatarRefs = createAvatarRefCache(call),
+  avatarRefs,
   storage = globalThis.localStorage,
   onLiveValue = null,
   onHydrated = null,
   onChatsRemoved = null,
 } = {}) {
   const { roster, activity, work, computer } = store
+  const makeCache = () => createAvatarRefCache(call, () => {
+    const current = roster.getSnapshot()
+    const updated = photos.withPhotos(current)
+    if (updated !== current) roster.set(indexRoster(updated, current))
+  })
+  let photos = avatarRefs ?? makeCache()
   let pulls = 0
   let applied = 0
   let avatarIncomplete = false
@@ -91,6 +97,8 @@ export function createTeamPull({
     const since = avatarIncomplete ? -1 : known.revision
     const value = await call('state', {
       since,
+      rosterKey: known.rosterKey ?? '',
+      instructionsKey: known.instructionsKey ?? '',
       models: known.modelsKey ?? '',
       live: appliedRosterLiveKey,
       locale: language(),
@@ -121,15 +129,31 @@ export function createTeamPull({
     const liveChanged = value.liveKey !== undefined && value.liveKey !== prevLiveKey
     const rosterLiveSame = appliedRosterLiveKey !== undefined && value.liveKey !== undefined && value.liveKey === appliedRosterLiveKey
     if (value.unchanged || (!avatarIncomplete && value.revision === current.revision && value.modelsKey === current.modelsKey)) {
-      if (!rosterLiveSame) {
-        const changed = diffLiveRosterFields(value, current)
+      if (!rosterLiveSame || value.unchanged) {
+        const changed = rosterLiveSame ? {} : diffLiveRosterFields(value, current)
+        if (value.unchanged) {
+          for (const key of ['revision', 'modelsKey', 'rosterKey', 'instructionsKey']) {
+            if (value[key] !== undefined && value[key] !== current[key]) changed[key] = value[key]
+          }
+        }
         if (Object.keys(changed).length > 0 && current.ready) roster.set({ ...current, ...changed })
         if (value.liveKey !== undefined && current.ready) appliedRosterLiveKey = value.liveKey
       }
       return liveChanged
     }
 
-    const { state: hydrated, incomplete } = await avatarRefs.hydrate(value)
+    // Only the snapshot used for this request can supply omitted instructions.
+    let snapshot = value
+    if (value.instructionsKey !== undefined && value.instructionsKey === known.instructionsKey) {
+      const bots = (value.bots ?? []).map(bot => {
+        const prior = known.byId?.[bot.id]
+        return bot.instructions === undefined && prior?.instructions !== undefined ? { ...bot, instructions: prior.instructions } : bot
+      })
+      snapshot = { ...value, bots }
+    }
+    const { state: hydrated, incomplete } = photos.track
+      ? { state: photos.track(snapshot), incomplete: false }
+      : await photos.hydrate(snapshot)
     if (order < applied) return false
     avatarIncomplete = incomplete
 
@@ -167,11 +191,13 @@ export function createTeamPull({
   }
 
   const reset = () => {
-    avatarRefs.clear()
+    applied = ++pulls
+    photos.clear()
+    if (!avatarRefs) photos = makeCache()
     avatarIncomplete = false
     liveKey = undefined
     appliedRosterLiveKey = undefined
   }
 
-  return { pull, reset, avatarRefs }
+  return { pull, reset, get avatarRefs() { return photos } }
 }
