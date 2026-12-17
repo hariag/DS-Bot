@@ -14,7 +14,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-          fetch-depth: 3
+          fetch-depth: 4
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '24.24.0'
@@ -26,7 +26,7 @@ jobs:
           NPM_CONFIG_FETCH_TIMEOUT: '45000'
         run: |
           set -Eeuo pipefail
-          test "$(git rev-parse HEAD~2)" = ba8d6169c77da2231372c8f620935080866e7d03
+          test "$(git rev-parse HEAD~3)" = ba8d6169c77da2231372c8f620935080866e7d03
           mkdir -p rc4-lock-output
           dirs=(ds-bot ds-bot/dev/harness app)
           python3 - <<'PY'
@@ -48,7 +48,16 @@ jobs:
           from pathlib import Path
           p=Path(sys.argv[1]); data=json.loads(p.read_text())
           entries=data['packages']
-          prefixes=[k for k,v in entries.items() if 'node_modules/@deepseek-ai/dsh' in k and v.get('version')=='0.3.0-rc.3']
+          def stale(k,v):
+              if 'node_modules/@deepseek-ai/dsh' in k and v.get('version')=='0.3.0-rc.3':
+                  return True
+              if k not in ('node_modules/ds-bot','node_modules/dsbot-engine'):
+                  return False
+              return any(dep.startswith('@deepseek-ai/dsh') and '0.3.0-rc.3' in pin
+                         for f in ('dependencies','peerDependencies','optionalDependencies')
+                         for dep,pin in v.get(f,{}).items())
+          prefixes=[k for k,v in entries.items() if stale(k,v)]
+          print('Pruning only the changed peer graph and its copied local nodes:',len(prefixes))
           require=lambda k: any(k==node or k.startswith(node+'/') for node in prefixes)
           assert prefixes, p
           data['packages']={k:v for k,v in entries.items() if not require(k)}
