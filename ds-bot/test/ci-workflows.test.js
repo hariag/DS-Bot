@@ -284,10 +284,17 @@ describe('CI workflow separation and path classification', () => {
     assert.equal(testWf.jobs.scan.needs, 'changes')
     for (const [name, wf] of [['test.yml', testWf], ['package.yml', pkgWf]]) {
       const changesCheckout = wf.jobs.changes.steps.find((s) => String(s.uses || '').startsWith('actions/checkout@'))
-      assert.match(
-        String(changesCheckout?.with?.ref || ''),
-        /github\.event_name == 'schedule' && 'dev'/,
-        `${name} changes job must check out dev on schedule runs`
+      // Upstream nightlies still use dev. A fork may not have that branch;
+      // use the immutable event SHA instead, while preserving manual ref selection.
+      assert.equal(
+        String(changesCheckout?.with?.ref || '').replace(/\s+/gu, ' ').trim(),
+        "${{ github.event_name == 'schedule' && (github.repository == 'Fei-Craft/DS-Bot' && 'dev' || github.sha) || (github.event_name == 'workflow_dispatch' && github.event.inputs.ref || '') }}",
+        `${name} changes job must select upstream dev only on official schedules and pin the fork event SHA`
+      )
+      assert.equal(
+        wf.jobs.changes.outputs.checkout_ref,
+        '${{ steps.filter.outputs.checkout_ref }}',
+        `${name} must publish the selected checkout from the classifier`
       )
       for (const [jobId, job] of Object.entries(wf.jobs)) {
         if (jobId === 'changes') continue

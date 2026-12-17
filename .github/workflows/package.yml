@@ -56,7 +56,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event_name == 'schedule' && 'dev' || (github.event_name == 'workflow_dispatch' && github.event.inputs.ref || '') }}
+          # The upstream nightly has a dev branch. Fork nightlies pin the
+          # event SHA on the fork's default branch, never a branch that may not exist.
+          ref: ${{ github.event_name == 'schedule' && (github.repository == 'Fei-Craft/DS-Bot' && 'dev' || github.sha) || (github.event_name == 'workflow_dispatch' && github.event.inputs.ref || '') }}
           fetch-depth: 0
       - name: Classify changed paths
         id: filter
