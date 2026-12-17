@@ -5,7 +5,7 @@ import { closeSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, rena
 import { mkdir, open, rename } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { summarizeHostLine } from './host-output.mjs'
+import { splitHostOutput, summarizeHostLine } from './host-output.mjs'
 
 export const LOG_LIMIT = 2 * 1024 * 1024
 export const LOG_FILES = 3
@@ -13,8 +13,6 @@ export const LOG_BUFFER_LIMIT = 2 * 1024 * 1024
 const FLUSH_INTERVAL_MS = 30
 const FLUSH_HIGH_WATER = 64 * 1024
 const ASYNC_WRITE_CHUNK = 64 * 1024
-// A line without its end (a progress line redrawn with \r) is written once it gets this long.
-const PARTIAL_MAX = 8 * 1024
 const TAIL_BLOCK = 16 * 1024
 const QUIT_FLUSH_WAIT_MS = 2_000
 const CLOSED_DRAIN_RETRIES = 5
@@ -51,17 +49,12 @@ export function redactor({ home = homedir(), platform = process.platform } = {})
 
 /**
  * Splits a chunk of output into whole lines; the rest waits for the next chunk.
- * @returns {{ lines: string[], rest: string }}
+ * @returns {{ lines: string[], rest: string | object }}
  */
-export function splitLines(rest, chunk) {
-  const pieces = (rest + chunk).split(/\r?\n/u)
-  let tail = pieces.pop() ?? ''
-  const lines = pieces.map(line => line.replace(/\r/gu, ''))
-  if (tail.length > PARTIAL_MAX) {
-    lines.push(tail.replace(/\r/gu, ''))
-    tail = ''
-  }
-  return { lines, rest: tail }
+export function splitLines(rest, chunk, flush = false) {
+  const next = splitHostOutput(rest, chunk, flush)
+  const lines = next.output.flatMap(part => part.replace(/\r/gu, '').replace(/\n$/u, '').split('\n'))
+  return { lines, rest: next.rest }
 }
 
 /** Whether a write of `add` bytes goes into a fresh file. */
@@ -459,7 +452,7 @@ export class LogFile {
 
   close() {
     if (this.#closed) return
-    this.#flushPartials()
+    this.#flushPartials('end')
     this.#closed = true
     this.flushSync()
     this.#clearTimer()
@@ -512,12 +505,14 @@ export class LogFile {
     return this.#syncEpoch !== epoch || this.#broken || this.#skipExitSyncFlush
   }
 
-  #flushPartials() {
+  #flushPartials(mode = 'partial') {
     if (this.#rests.size === 0) return
     for (const [source, rest] of this.#rests) {
-      if (rest !== '') this.#lines(source, [rest], false, false)
+      const next = splitLines(rest, '', mode)
+      this.#lines(source, next.lines, false, false)
+      if (next.rest === '') this.#rests.delete(source)
+      else this.#rests.set(source, next.rest)
     }
-    this.#rests.clear()
   }
 
   #lines(source, lines, redacted = false, schedule = true) {

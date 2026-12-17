@@ -43,6 +43,49 @@ test('Host output strips structured MCP details even across chunks and long reco
   ])
 })
 
+test('Host output keeps MCP call diagnostics but removes prefixed multiline responses and server errors', async () => {
+  const stream = new PassThrough({ encoding: 'utf8' })
+  const output = []
+  forwardHostOutput(stream, chunk => output.push(chunk))
+  const logger = 'fastmcp.middleware.structured_logging'
+  const server = 'fastmcp.server.server'
+  const call = {
+    logger, event: 'request_error', method: 'tools/call', tool: 'plane', resource: 'work_item_comment',
+    action: 'create', duration_ms: 13.5, status_code: 503, error: 'SSLError: private details',
+    response: { content: ['private } " { message'] }, workspace_slug: 'private-workspace',
+  }
+  const error = { logger: server, level: 'ERROR', error_type: 'ReadTimeout', message: 'private', error: 'private' }
+  const text = '[connector] ' + JSON.stringify(call, null, 2) + '\r\nnormal diagnostic\n' + JSON.stringify(error)
+  for (let i = 0; i < text.length; i += 7) stream.write(text.slice(i, i + 7))
+  const done = new Promise(resolve => stream.once('end', resolve))
+  stream.end()
+  await done
+  const lines = output.join('').split('\n')
+  assert.deepEqual(JSON.parse(lines[0]), {
+    logger, event: 'request_error', method: 'tools/call', tool: 'plane', resource: 'work_item_comment',
+    action: 'create', duration_ms: 13.5, status_code: 503, error_type: 'SSLError', details: 'omitted',
+  })
+  assert.equal(lines[1], 'normal diagnostic')
+  assert.deepEqual(JSON.parse(lines[2]), { logger: server, level: 'ERROR', error_type: 'ReadTimeout', details: 'omitted' })
+})
+
+test('Host output drains oversized JSON even when the logger comes after the payload', async () => {
+  const stream = new PassThrough({ encoding: 'utf8' })
+  const output = []
+  forwardHostOutput(stream, chunk => output.push(chunk))
+  const record = JSON.stringify({
+    payload: { body: 'private } text'.repeat(9000) },
+    logger: 'fastmcp.middleware.structured_logging', response: 'private response',
+  }, null, 2)
+  for (let i = 0; i < record.length; i += 4096) stream.write(record.slice(i, i + 4096))
+  const done = new Promise(resolve => stream.once('end', resolve))
+  const ordinary = 'progress '.repeat(1200)
+  stream.end('\n' + ordinary + '\nready\n')
+  await done
+  assert.doesNotMatch(output.join(''), /private/)
+  assert.ok(output.join('').endsWith('\n' + ordinary + '\nready\n'))
+})
+
 test('Linux uses the bundled plain Node, not Electron in Node mode', () => {
   const resources = join('application', 'resources')
   assert.equal(host.hostExecutable(resources, 'linux'), join(resources, 'primary-runtime', 'dependencies', 'node', 'bin', 'node'))
@@ -512,6 +555,26 @@ const createFakeChild = ({ pid = 42424 } = {}) => {
   }
   return child
 }
+
+test('HostProcess removes MCP bodies before desktop forwarding and before building the crash tail', async () => {
+  const child = createFakeChild()
+  const output = []
+  const proc = new host.HostProcess({
+    entry: 'unused', cwd: tmpdir(), env: {}, pnpm: '', onFailure: () => {},
+    output: (stream, text) => output.push(text), redactOutput: false, spawnImpl: () => child,
+  }, 'win32')
+  const started = proc.start()
+  child.stderr.write('stderr: ' + toolLog({ body: 'private comment' }) + '\n')
+  child.stdout.write('service online\n')
+  child.emit('close', 1, null)
+  await assert.rejects(started, error => {
+    assert.doesNotMatch(error.message, /private/)
+    assert.match(error.message, /request_start/)
+    return true
+  })
+  assert.doesNotMatch(output.join(''), /private/)
+  assert.match(output.join(''), /service online/)
+})
 
 test('HostProcess stop resolves promptly without signaling an exited child when a detached grandchild keeps stdio open', { skip: process.platform === 'win32' }, async (t) => {
   const work = mkdtempSync(join(tmpdir(), 'ds-bot-host-grandchild-'))

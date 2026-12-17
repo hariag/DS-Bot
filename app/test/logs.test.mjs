@@ -76,6 +76,32 @@ test('the log tail omits MCP payloads already written by an older desktop', (t) 
   assert.equal(readFileSync(path, 'utf8'), entry + legacy + '\n')
 })
 
+test('direct desktop log writes and old server error tails omit MCP details', (t) => {
+  const dir = folder(t)
+  const path = join(dir, 'main.log')
+  const entry = '2026-10-28T08:00:00.000Z [engine] '
+  const legacy = JSON.stringify({ logger: 'fastmcp.server.server', error_type: 'SSLError', message: 'old message', error: 'old details' })
+  writeFileSync(path, entry + 'stderr: ' + legacy + '\n')
+  const log = new LogFile({ dir, now: at, redact: windows })
+  const record = JSON.stringify({
+    response: 'private response', logger: 'fastmcp.middleware.structured_logging',
+    event: 'request_success', status: 'success', duration_ms: 12, workspace_slug: 'private workspace',
+  }, null, 2)
+  log.write('engine', 'MCP: ' + record.slice(0, 40))
+  assert.doesNotMatch(log.tail(3).join('\n'), /private/)
+  log.write('main', 'ordinary line\n')
+  log.write('engine', record.slice(40) + '\n')
+  const tail = log.tail(3)
+  log.close()
+  assert.doesNotMatch(readFileSync(path, 'utf8'), /private/)
+  assert.doesNotMatch(tail.join('\n'), /private|old message|old details/)
+  assert.match(tail[0], /SSLError/)
+  assert.match(tail[1], /ordinary line/)
+  assert.match(tail[2], /request_success/)
+  assert.match(tail[2], /"duration_ms":12/)
+  assert.match(tail[2], /"status":"success"/)
+})
+
 test('output splits into whole lines; the rest waits', () => {
   assert.deepEqual(splitLines('', 'one\r\ntwo\nthr'), { lines: ['one', 'two'], rest: 'thr' })
   assert.deepEqual(splitLines('thr', 'ee\n'), { lines: ['three'], rest: '' })
