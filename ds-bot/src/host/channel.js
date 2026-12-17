@@ -19,6 +19,7 @@ import { errorCode } from './errors.js'
 import { windowError } from './session-follow.js'
 import { createStagedUploads } from './staged-uploads.js'
 import { createChannelRegistry } from './channel-registry.js'
+import { boardRoutes, legacyReviewRoutes } from './board-routes.js'
 import { cloudAuthRoutes } from './cloud-auth.js'
 import { diagnosticsRoutes } from './diagnostics.js'
 import { phoneRoutes } from './phone.js'
@@ -993,6 +994,17 @@ export function install(rt) {
   registerChannelRoutes('parts', partsRoutes(rt))
   registerChannelRoutes('script-schedules', scheduleScriptRoutes(rt))
   registerChannelRoutes('inbox', inboxRoutes(rt))
+  registerChannelRoutes('board', boardRoutes(rt))
+  registerChannelRoutes('legacy-review', legacyReviewRoutes(rt))
+  registerChannelRoutes('linear', {
+    'linear-project-watch-status': { handler: () => rt.linearProjectWatchStatus?.() ?? { enabled: false } },
+  })
+  registerChannelRoutes('queue', {
+    'queue-inspect': { handler: ({ body, signal }) => inspectQueue(body, signal) },
+  })
+  registerChannelRoutes('version', {
+    version: { handler: () => versionInfo(state, rt.home) },
+  })
 
   const modelRequests = { approvalModel: 0, defaultBotModel: 0, memoryReviewModel: 0 }
 
@@ -1302,53 +1314,6 @@ export function install(rt) {
         return ok(await registered.handler({ body, signal, remote, meta, readOnly }))
       }
       switch (endpoint) {
-        case 'linear-project-watch-status':
-          return ok(rt.linearProjectWatchStatus?.() ?? { enabled: false })
-        case 'queue-inspect':
-          return ok(await inspectQueue(body, signal))
-        // This handler is reached only through the authenticated instance-owner
-        // route; these endpoints record review notes and never dispatch work.
-        case 'legacy-review-list':
-        case 'legacy-review-get':
-        case 'legacy-review-prepare':
-        case 'legacy-review-operation':
-        case 'legacy-review-create':
-        case 'legacy-review-finding':
-        case 'legacy-review-decision':
-          return ok(await rt.legacyReviewCall(endpoint, body))
-        case 'board-project':
-        case 'board-project-bind':
-        case 'board-project-decide':
-        case 'board-list':
-        case 'board-release-list':
-        case 'board-release-create':
-        case 'board-release-plan':
-        case 'board-release-configure-team':
-        case 'board-release-update':
-        case 'board-release-assign':
-        case 'board-release-remove':
-        case 'board-release-queue':
-        case 'board-release-start':
-        case 'board-release-cancel':
-        case 'board-release-gate':
-        case 'board-release-check':
-        case 'board-release-report':
-        case 'board-proposal-list':
-        case 'board-proposal-decide':
-        case 'board-history':
-        case 'board-redo-preview':
-        case 'board-redo-confirm':
-        case 'board-operation':
-        case 'board-command':
-        case 'board-held-decision':
-        case 'board-queued-delivery-decision':
-        case 'board-operation-cancel':
-        case 'board-image':
-          return ok(await rt.boardCall(endpoint, body))
-        case 'board-upload':
-          return fail('Use the streaming image upload route.', 'bot/invalid')
-        case 'version':
-          return ok(versionInfo(state, rt.home))
         case 'state': {
           if (typeof body.locale === 'string' && /^[a-z]{2,3}(-[\w-]+)?$/i.test(body.locale)) uiLocale = body.locale
           const existingWebRoster = remote === false && typeof body.rosterKey === 'string'
