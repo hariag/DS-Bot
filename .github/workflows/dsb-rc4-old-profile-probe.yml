@@ -1,0 +1,93 @@
+name: DS-Bot RC.4 isolated old-profile acceptance
+on:
+  push:
+    branches: ["ci/dsb-rc4-legacy-profile-20261218"]
+    paths: [".github/workflows/dsb-rc4-old-profile-probe.yml"]
+permissions:
+  contents: read
+concurrency:
+  group: dsbot-rc4-old-profile-windows
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: github.repository == 'hariag/DS-Bot' && github.ref == 'refs/heads/ci/dsb-rc4-legacy-profile-20261218'
+    runs-on: windows-latest
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          path: probe
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ba8d6169c77da2231372c8f620935080866e7d03
+          path: old
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: 377adba0dc28de8e9b913c00ca8a469b39c2a83a
+          path: new
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Verify exact sources and build both isolated installers
+        shell: bash
+        env:
+          ELECTRON_BUILDER_COMPRESSION_LEVEL: "1"
+        run: |
+          set -euo pipefail
+          test "$(git -C old rev-parse HEAD)" = "ba8d6169c77da2231372c8f620935080866e7d03"
+          test "$(git -C new rev-parse HEAD)" = "377adba0dc28de8e9b913c00ca8a469b39c2a83a"
+          test "$(git -C new rev-parse HEAD:app/scripts/check-packed.mjs)" = "225b91a77fd4a2f84351c3a733f489dec772ac95"
+          for tree in old new; do
+            (cd "$tree/app"
+            ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm ci --no-fund --no-audit
+            npm run build
+            node scripts/seed-electron-checksums.mjs
+            npm run dist)
+          done
+      - name: Seed actual RC.3 GUI, replace installer in place, and read back in RC.4
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $base = Join-Path $env:GITHUB_WORKSPACE 'old'
+          $candidate = Join-Path $env:GITHUB_WORKSPACE 'new'
+          $filter = 'DS-Bot-*-win-x64.exe'
+          $old = @(Get-ChildItem (Join-Path $base 'app/dist-pack') -Filter $filter -File)
+          $new = @(Get-ChildItem (Join-Path $candidate 'app/dist-pack') -Filter $filter -File)
+          if ($old.Count -ne 1 -or $new.Count -ne 1) { throw 'Expected exactly one x64 installer for each immutable source' }
+          $oldHash = (Get-FileHash -LiteralPath $old[0].FullName -Algorithm SHA256).Hash
+          $newHash = (Get-FileHash -LiteralPath $new[0].FullName -Algorithm SHA256).Hash
+          if ($oldHash -eq $newHash) { throw 'Both installer digests are identical' }
+          $dir = Join-Path $env:LOCALAPPDATA 'Programs/DS Bot'
+          $exe = Join-Path $dir 'DS Bot.exe'
+          $asar = Join-Path $dir 'resources/app.asar'
+          if (Test-Path -LiteralPath $exe) { throw 'Runner already has DS Bot installed' }
+          $work = Join-Path $env:RUNNER_TEMP "dsbot-rc4-upgrade-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          if (Test-Path -LiteralPath $work) { throw 'Profile probe directory was not fresh' }
+          New-Item -ItemType Directory -Path $work | Out-Null
+          $env:DS_BOT_UPGRADE_PROBE_DIR = $work
+          $generator = Join-Path $env:GITHUB_WORKSPACE 'probe/.github/experiments/dsb-rc4-old-profile/generate.mjs'
+          $source = Join-Path $candidate 'app/scripts/check-packed.mjs'
+          $harness = Join-Path $candidate 'app/scripts/check-old-profile-probe.mjs'
+          node $generator $source $harness
+          if ($LASTEXITCODE -ne 0) { throw 'Harness generation failed' }
+          function Install-Isolated($installer) {
+            $install = Start-Process -FilePath $installer -ArgumentList '/S' -PassThru -Wait -WindowStyle Hidden
+            if ($install.ExitCode -ne 0 -or !(Test-Path -LiteralPath $exe) -or !(Test-Path -LiteralPath $asar)) { throw "Installer failed: $($install.ExitCode)" }
+          }
+          Install-Isolated ($old[0].FullName)
+          $oldAsar = (Get-FileHash -LiteralPath $asar -Algorithm SHA256).Hash
+          $env:DS_BOT_UPGRADE_PROBE_PHASE = 'seed'
+          node $harness $exe
+          if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath (Join-Path $work 'seeded.json'))) { throw 'Old app did not seed and shut down cleanly' }
+          if (Get-Process -Name 'DS Bot' -ErrorAction SilentlyContinue) { throw 'Old app process did not exit' }
+          Install-Isolated ($new[0].FullName)
+          $newAsar = (Get-FileHash -LiteralPath $asar -Algorithm SHA256).Hash
+          if ($newAsar -eq $oldAsar) { throw 'Installer did not replace the original packaged app' }
+          $env:DS_BOT_UPGRADE_PROBE_PHASE = 'readback'
+          node $harness $exe
+          if ($LASTEXITCODE -ne 0) { throw 'Installed RC.4 did not read the original RC.3 conversation profile' }
+          "DSBOT_RC4_INSTALLER_INPLACE_GUI_OK oldInstaller=$oldHash newInstaller=$newHash oldAsar=$oldAsar newAsar=$newAsar" | Tee-Object -FilePath (Join-Path $work 'result.txt')
+          Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value 'Two immutable Windows installers tested with the same disposable profile and actual desktop GUI. No user profile or live Plane included.'
