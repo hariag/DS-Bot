@@ -1,0 +1,57 @@
+name: DS-Bot RC.4 packaged interaction acceptance
+on:
+  push:
+    branches: ["ci/dsb-rc4-packaged-interactions-20261218"]
+    paths: [".github/workflows/dsb-rc4-packaged-interaction-probe.yml"]
+permissions:
+  contents: read
+concurrency:
+  group: dsbot-rc4-packaged-interaction-probe
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: github.repository == 'hariag/DS-Bot' && github.ref == 'refs/heads/ci/dsb-rc4-packaged-interactions-20261218'
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          path: probe
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: 377adba0dc28de8e9b913c00ca8a469b39c2a83a
+          path: candidate
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Build exact candidate without publishing
+        shell: bash
+        env:
+          ELECTRON_BUILDER_COMPRESSION_LEVEL: "1"
+        run: |
+          set -euo pipefail
+          test "$(git -C candidate rev-parse HEAD)" = "377adba0dc28de8e9b913c00ca8a469b39c2a83a"
+          test "$(git -C candidate rev-parse HEAD:app/scripts/check-packed.mjs)" = "225b91a77fd4a2f84351c3a733f489dec772ac95"
+          cd candidate/app
+          ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm ci --no-fund --no-audit
+          npm run build
+          node scripts/seed-electron-checksums.mjs
+          npm run dist
+      - name: Launch packed Windows GUI and verify real turns and queue
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $app = Join-Path $env:GITHUB_WORKSPACE 'candidate/app'
+          $gen = Join-Path $env:GITHUB_WORKSPACE 'probe/.github/experiments/dsb-rc4-packaged-interactions/generate.mjs'
+          $probe = Join-Path $app 'scripts/check-packaged-interactions.mjs'
+          $launcher = Join-Path $app 'dist-pack/win-unpacked/DS Bot.exe'
+          if (!(Test-Path -LiteralPath $launcher)) { throw 'Packed candidate executable missing' }
+          node $gen (Join-Path $app 'scripts/check-packed.mjs') $probe
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot build ephemeral probe' }
+          node --check $probe
+          if ($LASTEXITCODE -ne 0) { throw 'Probe syntax invalid' }
+          node $probe $launcher
+          if ($LASTEXITCODE -ne 0) { throw 'Packaged interaction probe did not pass' }
+          'Packaged RC.4 desktop, temporary isolated profile, loopback mock provider; no customer history or live Plane.' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
