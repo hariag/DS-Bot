@@ -231,7 +231,7 @@ test('team-admin filtering preserves other tools and sessions, including empty a
   t.after(host.stop)
   await host.call('state', {})
   const names = BUILTIN_PACKS['team-admin'].tools
-  assert.deepEqual(names, ['create_bot', 'stop_bot', 'create_group', 'delete_group', 'git_governance_snapshot'])
+  assert.deepEqual(names, ['create_bot', 'stop_bot', 'create_group', 'delete_group', 'git_governance_snapshot', 'git_governance_action'])
   const filter = host.ctx.listeners.get('llm/stream').find(fn => fn.name === 'filterBuiltinTools')
   assert.ok(filter)
   host.ctx.llm.stream = options => filter(options, () => options)

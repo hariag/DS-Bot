@@ -77,6 +77,8 @@ test('git governance schedule binds to active Main Bot, tracks part moves, prese
   assert.equal(row.everySeconds, GIT_GOVERNANCE_POLL_SECONDS)
   assert.equal(row.target.sessionId, 'chat-chief-1')
   assert.match(row.prompt, /git_governance_snapshot/)
+  assert.match(row.prompt, /git_governance_action/)
+  assert.match(row.prompt, /confirm_issue.*merge_pull.*prune_branch/s)
   assert.match(row.prompt, /Issues.*Pull\/Merge Requests.*分支/s)
 
   currentChat = 'chat-chief-2'
@@ -88,6 +90,11 @@ test('git governance schedule binds to active Main Bot, tracks part moves, prese
   await mgr.reconcile()
   assert.equal(row.status, 'paused')
   assert.equal(rt.state.gitGovernanceSchedule.paused, true)
+  rt.config.gitGovernance = { pollSeconds: 900 }
+  await mgr.reconcile()
+  assert.equal(row.everySeconds, 900)
+  assert.equal(row.status, 'paused')
+  assert.match(row.prompt, /每 15 分钟/)
   assert.ok(row.prompt.endsWith('\n附加关注 hariag/DS-Bot'))
 
   rt.config.gitGovernance = false
