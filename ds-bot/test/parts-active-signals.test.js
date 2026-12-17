@@ -383,9 +383,9 @@ test('writeCheckpoint shrinks an oversized model summary during normal steward c
   let turnNum = 0
   class VerboseCheckpointAdapter extends LlmAdapter {
     providerInfo() { return { id: 'mock', name: 'mock' } }
-    async listModels() { return [{ id: 'm', name: 'm', inputModalities: ['text'] }] }
+    async listModels(provider) { return [{ provider, id: 'm', name: 'm', inputModalities: ['text'] }] }
     async resolveModel(provider, id) {
-      return { provider, id, name: id, inputModalities: ['text'], context: { contextWindow: 20_000 }, defaultMaxTokens: 2_000 }
+      return { provider, id, name: id, inputModalities: ['text'], context: { contextWindow: 35_000 }, defaultMaxTokens: 2_000 }
     }
     async *stream(req) {
       if (['compaction', 'handoff', 'steward'].includes(req.purpose)) {
@@ -407,9 +407,9 @@ test('writeCheckpoint shrinks an oversized model summary during normal steward c
       yield { type: 'block-start', index: 0, blockType: 'text' }
       yield { type: 'text-delta', index: 0, text: reply }
       yield { type: 'block-end', index: 0, block: { type: 'text', text: reply } }
-      // Turn 1 stays below check (9k); Turn 2 crosses check while the shadowed region (~3k tokens)
-      // is much smaller than the verbose ~10k-token summary emitted by the model.
-      yield { type: 'usage', usage: { inputTokens: turnNum === 1 ? 2_000 : 10_000, outputTokens: 1_500 } }
+      // Including system and tools, turn 1 stays below check (22.44k). Turn 2
+      // crosses it below hard, with only ~4k to replace using the ~10k summary.
+      yield { type: 'usage', usage: { inputTokens: turnNum === 1 ? 19_000 : 21_200, outputTokens: 1_500 } }
       yield { type: 'finish', reason: { kind: 'stop' } }
     }
   }
@@ -442,7 +442,7 @@ test('writeCheckpoint shrinks an oversized model summary during normal steward c
     rooms: {}, exchanges: [], exchangeTurns: {}, questions: {},
   }))
 
-  const rt = createRuntime(root, { home, checkRatio: 0.5, scheduleAttachWaitMs: 0 })
+  const rt = createRuntime(root, { home, checkRatio: 0.68, scheduleAttachWaitMs: 0 })
   const origWarn = rt.warn
   rt.warn = (...args) => { warnings.push(args.map(String).join(' ')); return origWarn?.(...args) }
   await rt.load()
@@ -466,14 +466,21 @@ test('writeCheckpoint shrinks an oversized model summary during normal steward c
     await done
   }
 
-  await runTurn(`Question 1 ${'q'.repeat(6_000)}`)
+  await runTurn(`Question 1 ${'q'.repeat(8_000)}`)
+  assert.equal(checkpointCalls, 0, 'the first turn must fit without a checkpoint')
   await runTurn(`Question 2 ${'q'.repeat(2_000)}`)
+  assert.equal(turnNum, 2, 'both turns must finish before normal compaction')
   assert.equal(await waitFor(() => checkpointCalls >= 1), true, 'steward triggered normal checkpoint compaction')
   assert.equal(
     await waitFor(() => agent.session.snapshotEvents().some(ev => ev.type === 'compaction/summary')),
     true,
     'normal steward compaction must commit the shrunk checkpoint in-place',
   )
+  assert.ok(await waitFor(() => !rt.isCheckingContext('m1') && !rt.isSwitchingPart('m1')))
+  const checkpoint = agent.session.snapshotEvents().find(ev => ev.type === 'compaction/summary')
+  const summary = checkpoint.data.summary.map(block => block.text).join('')
+  assert.match(summary, /VERBOSE_SUMMARY_ITEM_/)
+  assert.ok(summary.length < 40_000, 'the oversized model output must actually shrink')
 
   // Must commit checkpoint cleanly without DSH rejecting `"summary is not smaller than the shadowed content"`.
   assert.equal(
