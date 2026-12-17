@@ -373,7 +373,8 @@ export function install(rt, { createClient = createPlaneBoardClient } = {}) {
         if (add.length > 0) await writeTask(api.addWorkItemRelations, item.id, 'blocked_by', add)
         if (!create && fieldsChanged) await writeTask(api.updateWorkItem, item.id, fields)
       } catch (error) {
-        if (!acknowledged) throw error
+        // A lost response can hide a successful first write, even before any acknowledgement.
+        if (!acknowledged && error?.uncertain !== true) throw error
         // These are separate provider writes. A compensating write could undo someone else's change.
         throw new PlaneBoardError('partial-write', 'Some work item changes may already be saved. Review the updated board, then reopen the item before saving again.', {
           status: error?.status, uncertain: true,

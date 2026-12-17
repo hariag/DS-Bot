@@ -23,6 +23,7 @@ async function startPlane(t, { legacy = false, cyclesEnabled = false, timezone =
   let next = 0
   let limitedCollection
   let loseCycleCreateResponse = false
+  let loseTaskCreateResponse = false
   let failAfterNextTaskPatch = false
   let failNextTaskDetail = false
   let beforeTaskPatch
@@ -54,6 +55,10 @@ async function startPlane(t, { legacy = false, cyclesEnabled = false, timezone =
         if (id === undefined && method === 'POST') {
           const item = { id: `item-${next + 1}`, state: 'unstarted', ...body, updated_at: version(), sequence_id: next }
           items.set(item.id, item)
+          if (loseTaskCreateResponse) {
+            loseTaskCreateResponse = false
+            return response.destroy()
+          }
           return send(item, 201)
         }
         const item = items.get(id)
@@ -191,6 +196,7 @@ async function startPlane(t, { legacy = false, cyclesEnabled = false, timezone =
     onTaskPatch: handler => { beforeTaskPatch = handler },
     rejectNextTaskPatch: () => { rejectTaskPatch = true },
     loseNextCycleCreateResponse: () => { loseCycleCreateResponse = true },
+    loseNextTaskCreateResponse: () => { loseTaskCreateResponse = true },
     failReadbackAfterNextTaskPatch: () => { failAfterNextTaskPatch = true },
     limitReads: collection => { limitedCollection = collection }, states: Object.fromEntries(states.map(state => [state.group, state.id])),
   }
@@ -259,6 +265,24 @@ test('task mutation returns the canonical detail revision even when Plane acknow
   const next = await app.command('task-update', { taskId: task.id, expectedRevision: edit.revision, priority: 'low' })
   assert.equal(next.priority, 'low')
   assert.equal(target.requests.filter(({ method, id }) => method === 'PATCH' && id === task.id).length, 2)
+})
+
+test('a lost first write response requires review before another task save', async t => {
+  const target = await startPlane(t)
+  const app = startBoard(prepareHome(t, target), target)
+  t.after(app.stop)
+  await app.call('plane-session-context', { sessionId: scope.id, projectId })
+  const create = {
+    type: 'task-create', expectedProjectId: projectId,
+    operationId: 'lost-create-reply', title: 'One task',
+  }
+  target.loseNextTaskCreateResponse()
+  const save = await app.raw('plane-board-command', create)
+  assert.equal(save.error.details.planeCode, 'partial-write')
+  assert.match(save.error.message, /Review the updated board/)
+  const recovered = await app.call('plane-board-command', create)
+  assert.equal(recovered.title, create.title)
+  assert.equal(target.requests.filter(({ method, kind }) => method === 'POST' && kind === 'work-items').length, 1)
 })
 
 test('a failed canonical readback does not replay a successful Plane task update', async t => {
