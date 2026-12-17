@@ -214,6 +214,7 @@ export function compactRecordsToShards({
   insertRows,
   updateMeta,
   pool,
+  stageOnly = false,
 }) {
   if (!Array.isArray(prefixRecords) || prefixRecords.length === 0) {
     return readManifest(shardsDir)
@@ -249,7 +250,8 @@ export function compactRecordsToShards({
     try {
       db.exec('BEGIN IMMEDIATE')
       try {
-        if (!isNew) {
+        // A staged, unpublished new shard can survive a crash and be reused on retry.
+        if (!isNew || stageOnly) {
           db.prepare(`DELETE FROM ${tableName} WHERE idx > ?`).run(target.committedIdx ?? 0)
         }
         insertRows(db, batch)
@@ -275,6 +277,8 @@ export function compactRecordsToShards({
   }
 
   manifest.pendingTrim = { prefixLines: prefixRawLines, oldInode: String(oldInode) }
+  // A lease-aware caller can publish the manifest and trim the hot file under its own durability barriers.
+  if (stageOnly) return manifest
   writeManifestAtomic(shardsDir, manifest)
 
   const tempHot = `${hotPath}.${process.pid}.compact.tmp`
