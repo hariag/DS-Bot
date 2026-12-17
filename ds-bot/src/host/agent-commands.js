@@ -43,9 +43,6 @@ export function install(rt) {
     const goal = name === 'goal' && isGroup(sessionId) ? ' Use the group Goal in the group details panel instead.' : ''
     return `The DSH /${name} command does not run in ${where}.${goal}`
   }
-  const rowCopy = sessionId => isGroup(sessionId)
-    ? 'Not available in a group chat — use the group’s own controls'
-    : 'Not available in a Bot chat — use the Bot’s own controls'
   // DSH's `commands.list(agent)` returns only descriptor fields (no scope), so an
   // existing command in the exact agent scope surfaces only as this scoped-layer
   // collision error from `CommandLayer` in `@deepseek-ai/dsh-commands`.
