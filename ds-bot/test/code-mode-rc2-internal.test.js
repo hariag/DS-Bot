@@ -74,6 +74,26 @@ async function rig(t, { approval = false, approveFixture } = {}) {
 }
 const code='text(await tools.read_own_chat({}));'
 
+test('script mode keeps delegation and repository patrol calls scoped to their owner', async t => {
+  const { a, b, prepare, call } = await rig(t)
+  const names = ['delegate_work', 'git_governance_snapshot', 'git_governance_action']
+  for (const name of names) {
+    a.scoped.tools.register({
+      name, description: 'Local test dispatch', parameters: { type: 'object', properties: {} },
+      output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
+      execute: async () => 'accepted',
+    })
+  }
+  const { step, sdk } = await prepare(a.agent)
+  const other = await prepare(b.agent)
+  for (const name of names) {
+    assert.ok(step.declarations.some(tool => tool.name === name), name)
+    assert.ok(!other.step.declarations.some(tool => tool.name === name), name)
+    assert.ok(!sdk.includes(name), name)
+    assert.equal((await call(a.agent, step, name, {}, 'call-' + name)).isError, false)
+  }
+})
+
 test('released RC.2 runs the actual DS-Bot worker, dispatcher, output and manager under the owning model step', async t => {
   const {a,b,events,arrivals,prepare,call}=await rig(t)
   const {step,sdk}=await prepare(a.agent)
