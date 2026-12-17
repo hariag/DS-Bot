@@ -8,10 +8,12 @@ test('the pinned typert-protocol package actually supplies RemoteError', async (
 })
 
 test('a prerelease Harness admits only the tested peer pin', () => {
-  const pin = '0.3.0-rc.2'
-  assert.equal(requiredPeerFloor(pin, pin), pin)
-  for (const range of ['*', '>=0.3.0-rc.2', '^0.3.0-rc.2', '0.3.0-rc.1', '0.3.0-rc.3', '0.3.0']) {
-    assert.equal(requiredPeerFloor(range, pin), null, `unexpected prerelease peer range: ${range}`)
+  for (const pin of ['0.3.0-rc.2', '0.3.0-rc.4']) {
+    assert.equal(requiredPeerFloor(pin, pin), pin)
+    const wrongPin = pin === '0.3.0-rc.4' ? '0.3.0-rc.3' : '0.3.0-rc.4'
+    for (const range of ['*', `>=${pin}`, `^${pin}`, '0.3.0-rc.1', wrongPin, '0.3.0']) {
+      assert.equal(requiredPeerFloor(range, pin), null, `unexpected prerelease peer range for ${pin}: ${range}`)
+    }
   }
 })
 
