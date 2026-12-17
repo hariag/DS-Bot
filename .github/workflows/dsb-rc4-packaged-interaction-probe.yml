@@ -56,3 +56,4 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Packaged interaction probe did not pass' }
           'Packaged RC.4 desktop, temporary isolated profile, loopback mock provider; no customer history or live Plane.' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
 # Diagnostic run: preserve the full navigation assertion and distinguish pagination from a lost session.
+# Verify both true post-reload history reachability and direct rail availability separately.
