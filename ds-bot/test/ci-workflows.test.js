@@ -199,6 +199,17 @@ describe('CI workflow separation and path classification', () => {
     assert.equal(args.DSH_VERSION, '${DSH_VERSION:-' + version + '}')
   })
 
+  it('includes the locked local mafs archive before npm ci in the dev image', () => {
+    const lock = JSON.parse(readFileSync(join(PLUGIN_ROOT, 'package-lock.json'), 'utf8'))
+    const archive = lock.packages['node_modules/mafs'].resolved.replace(/^file:\.\.\//, '')
+    const ignore = readFileSync(join(REPO_ROOT, '.dockerignore'), 'utf8').split(/\r?\n/)
+    const dev = readFileSync(join(REPO_ROOT, 'docker', 'Dockerfile.dev'), 'utf8').split(/\r?\n/)
+    const copy = dev.indexOf(`COPY ${archive} /opt/vendor/mafs/`)
+    assert.ok(existsSync(join(REPO_ROOT, archive)), archive)
+    assert.ok(ignore.indexOf(`!${archive}`) > ignore.lastIndexOf('*.tgz'), archive)
+    assert.ok(copy >= 0 && copy < dev.findIndex(line => line.startsWith('RUN npm ci')), archive)
+  })
+
   it('parses all workflow files and enforces cache isolation, sharding, macOS Intel gate, isolated PR merge guard, and release workflows', () => {
     const testWf = loadWorkflow('test.yml')
     const pkgWf = loadWorkflow('package.yml')

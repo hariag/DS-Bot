@@ -6,6 +6,7 @@ ds-bot/dev/harness
 shots
 docs/images
 *.tgz
+!vendor/mafs/mafs-0.21.0-dsb.1.tgz
 docker/data
 docker/workspace
 docker/.env
