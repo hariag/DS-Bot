@@ -187,7 +187,7 @@ installs. `/tmp/ds-bot.tgz` links to it for profiles created by older images.
 A manual dependency install can therefore pick up the plugin bundled in the
 current image; restarting alone does not update the persisted profile.
 The production image, development image and Compose file default to dsh
-`0.3.0-rc.3`, matching the plugin's peer dependencies. Keep the `DSH_VERSION`
+`0.3.0-rc.4`, matching the plugin's peer dependencies. Keep the `DSH_VERSION`
 build argument aligned with the plugin when overriding it. The entrypoint
 translates the default wildcard setting to the concrete container address
 this release requires.
