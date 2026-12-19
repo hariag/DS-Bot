@@ -2294,7 +2294,7 @@ export function ToolCell({ node, sessionId, openFile, useRoster, useUi, useWork,
     : calls.filter(call => DRAWN.has(toolName(call)) || isComputerCall(toolName(call))
       || (!isSettledCall(call) && matchCallApprovals(inlineApprovals, { sessionId, botId: bot?.id, callId: call.callId, turn }).length > 0))
   if (visibleCalls.length === 0) return h(CellEmpty)
-  const env = { sessionId, roster, actions, useRoster, useUi, useWork, findBot, heldCards, openFile, hooks: { useBrowserHolds, useBrowserTabs, useBrowserPages, useComputer } }
+  const env = { sessionId, turn, roster, actions, useRoster, useUi, useWork, findBot, heldCards, openFile, hooks: { useBrowserHolds, useBrowserTabs, useBrowserPages, useComputer } }
   // Group only contiguous computer calls so interleaved visible Bot events keep exact
   // chronological order, and keep a failed `cua_run_code` parent so script errors stay visible.
   const isDroppedWrapper = call => toolName(call) === 'cua_run_code'
