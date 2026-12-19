@@ -266,10 +266,14 @@ test('parseSocketTarget normalizes like the ws constructor', () => {
   assert.equal(parseSocketTarget(null), undefined)
 })
 
-// The end-to-end shape every wire test shares: the target ws server listens
-// on loopback but the client URL names a .test host it can never resolve, so
-// a connection can only exist through the proxy's CONNECT tunnel — the
-// proxy's own recording is the proof of the route.
+// A machine's resolver may map even .test names to an address. Keep this
+// lookup local to the client socket. Only the loopback proxy can resolve the
+// gateway, and a tunneled request must not ask the client to resolve it.
+const unresolvedGateway = (hostname, _options, callback) => {
+  const error = Object.assign(new Error(`getaddrinfo ENOTFOUND ${hostname}`), { code: 'ENOTFOUND', hostname })
+  queueMicrotask(() => callback(error))
+}
+
 const proxyWireFixture = async (t, { env = {}, wssOptions } = {}) => {
   const proxy = await connectProxy(typeof env.proxy === 'object' ? env.proxy : {})
   t.after(() => proxy.close())
@@ -293,12 +297,14 @@ const proxyWireFixture = async (t, { env = {}, wssOptions } = {}) => {
 test('a ws: socket reaches the gateway only through the CONNECT tunnel when the proxy environment applies', async (t) => {
   const { proxy, wss, targetPort, Ws } = await proxyWireFixture(t)
   const target = `ws://gw-proxied.test:${targetPort}/socket`
-  const ws = new Ws(target)
+  const lookup = t.mock.fn(unresolvedGateway)
+  const ws = new Ws(target, { lookup })
   t.after(() => ws.close())
   const events = watchSocket(ws)
   assert.equal(await firstOf([events.open]), true, 'the upgrade completes through the tunnel')
   ws.send('hello')
   assert.equal(await firstOf([events.message]), 'echo:hello', 'frames flow both ways over the tunnel')
+  assert.equal(lookup.mock.callCount(), 0, 'the client does not resolve the tunneled gateway')
   assert.equal(proxy.connects.length, 1)
   assert.equal(proxy.connects[0].authority, `gw-proxied.test:${targetPort}`)
   assert.equal(proxy.connects[0].line, `CONNECT gw-proxied.test:${targetPort} HTTP/1.1`)
@@ -309,11 +315,13 @@ test('a ws: socket reaches the gateway only through the CONNECT tunnel when the 
   proxy.connects.length = 0
   delete process.env.http_proxy
   delete process.env.https_proxy
-  const direct = new Ws(target)
+  const direct = new Ws(target, { lookup })
   t.after(() => direct.close())
   const directEvents = watchSocket(direct)
   const error = await firstOf([directEvents.error])
-  assert.match(error.message, /ENOTFOUND|getaddrinfo/, 'without the proxy the same URL cannot connect at all')
+  assert.equal(lookup.mock.callCount(), 1)
+  assert.equal(error.code, 'ENOTFOUND', 'without the proxy the same URL cannot connect at all')
+  assert.equal(error.hostname, 'gw-proxied.test')
   assert.equal(proxy.connects.length, 0)
   assert.equal(wss.sockets.length, 1, 'no extra connection reached the server')
 })
@@ -391,21 +399,25 @@ test('no_proxy bypasses the proxy exactly where it matches and nowhere else', as
   const targetPort = Number(new URL(wss.url).port)
   withProxyEnv(t, { http_proxy: proxy.url, https_proxy: proxy.url, no_proxy: 'gw-bypassed.test' })
   const Ws = await loadWs()
+  const lookup = t.mock.fn(unresolvedGateway)
   // The bypassed host dials direct — and fails fast, because the client
   // cannot resolve the .test name without the proxy.
-  const bypassed = new Ws(`ws://gw-bypassed.test:${targetPort}/socket`)
+  const bypassed = new Ws(`ws://gw-bypassed.test:${targetPort}/socket`, { lookup })
   t.after(() => bypassed.close())
   const bypassedEvents = watchSocket(bypassed)
   const error = await firstOf([bypassedEvents.error])
-  assert.match(error.message, /ENOTFOUND|getaddrinfo/, 'the bypassed host dialed direct')
+  assert.equal(lookup.mock.callCount(), 1)
+  assert.equal(error.code, 'ENOTFOUND', 'the bypassed host dialed direct')
+  assert.equal(error.hostname, 'gw-bypassed.test')
   assert.equal(proxy.connects.length, 0, 'no CONNECT was attempted for the bypassed host')
   // A host the entry does NOT cover still tunnels: notexample-style suffix
   // confusion must not bypass.
   process.env.no_proxy = 'notproxied.test'
-  const tunneled = new Ws(`ws://gw-proxied.test:${targetPort}/socket`)
+  const tunneled = new Ws(`ws://gw-proxied.test:${targetPort}/socket`, { lookup })
   t.after(() => tunneled.close())
   const tunneledEvents = watchSocket(tunneled)
   assert.equal(await firstOf([tunneledEvents.open]), true)
+  assert.equal(lookup.mock.callCount(), 1, 'the non-matching host added no direct lookup')
   assert.equal(await until(() => proxy.connects.length >= 1, 40), true, 'the non-matching host went through the proxy')
   assert.equal(proxy.connects[0].host, 'gw-proxied.test')
 })
