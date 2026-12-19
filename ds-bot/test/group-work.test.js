@@ -10447,9 +10447,13 @@ test('agent/inbox/discarded for an unclaimed in-round room delivery resolves its
 
 test('agent/inbox/discarded for a waiterless queued room_call settles the running work so the room-report can close', async (t) => {
   const host = await start(t)
-  await host.tool('post_to_group', { group: 'Ops', message: '@Writer check docs', report_back: true }, 'a')
+  // Scope the report to Tester too, then finish its original slot before
+  // recovering the separate room_call without a live waiter.
+  await host.tool('post_to_group', { group: 'Ops', message: '@Writer @Tester check docs', report_back: true }, 'a')
   const round1 = host.round('discard-unclaimed-call', host.takePost())
-  await settle(() => host.agentOf('gb').calls.length === 1)
+  await settle(() => host.agentOf('gb').calls.length === 1 && host.agentOf('gc').calls.length === 1)
+  host.begin('gc')
+  host.finish('gc', '[PASS]')
 
   const room = rt.roomOf('r1')
   const call = rt.openRoomCall(room, 'a', [rt.botOf('c')]).children[0].work
