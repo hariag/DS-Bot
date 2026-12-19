@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -3403,22 +3404,51 @@ test('#4057 review: a user selection during the recovery wait suppresses the ste
   const failure = { code: 'INVALID_REQUEST', status: 400, message: 'claude-opus-5-5 requires adaptive thinking; omit thinking or use thinking.type=adaptive and output_config.effort' }
   const route = { provider: 'mock', model: 'm' }
 
+  const startRecovery = async () => {
+    const { root, rt, agent } = await bootEffortSession(t, {
+      config: { memory: false },
+      effortsList: [{ id: 'off', name: 'Off' }, { id: 'low', name: 'Low' }, { id: 'high', name: 'High' }],
+      onTurn: async (_step, req) => (req.reasoningEffort === 'off' ? { error: failure } : { text: 'recovered' }),
+    })
+    const entered = Promise.withResolvers()
+    const gate = Promise.withResolvers()
+    t.after(() => gate.resolve())
+    rt.enableAdaptiveCompat = async () => {
+      entered.resolve()
+      await gate.promise
+      return true
+    }
+    agent.model.select({ ...route, reasoningEffort: 'off' })
+    agent.followup(createUserMessage({ content: [{ type: 'text', text: 'input' }], source: { kind: 'user' } }))
+    await Promise.all([agent.whenIdle(), entered.promise])
+    assert.equal(agent.model.current()?.reasoningEffort, undefined, 'the refusal is cleared first')
+
+    // The recovery flushes the session after checking the write generation,
+    // including when it skipped the step-up. Idle alone precedes this check.
+    const finishRecovery = async () => {
+      const flushed = Promise.withResolvers()
+      const originalFlush = root.sessions.flush
+      root.sessions.flush = async function (session, ...args) {
+        const result = await originalFlush.call(this, session, ...args)
+        if (session === agent.session) flushed.resolve()
+        return result
+      }
+      try {
+        gate.resolve()
+        await flushed.promise
+      } finally {
+        root.sessions.flush = originalFlush
+      }
+    }
+    return { root, rt, agent, finishRecovery }
+  }
+
   // 1. User re-picks the byte-identical default `{ ...route }` (`reasoningEffort: undefined`)
   //    through `selectSessionModel` while recovery awaits compatWrite. Without generation
   //    tracking, `sameSelection(live, route)` is true and the recovery would overwrite it
   //    with 'low'; with generation tracking, it stays `{ ...route }` (#4057 review P2).
   {
-    const { root, rt, agent } = await bootEffortSession(t, {
-      effortsList: [{ id: 'off', name: 'Off' }, { id: 'low', name: 'Low' }, { id: 'high', name: 'High' }],
-      onTurn: async (_step, req) => (req.reasoningEffort === 'off' ? { error: failure } : { text: 'recovered' }),
-    })
-    let release
-    const gate = new Promise(resolve => { release = resolve })
-    rt.enableAdaptiveCompat = async () => { await gate; return true }
-    agent.model.select({ ...route, reasoningEffort: 'off' })
-    agent.followup(createUserMessage({ content: [{ type: 'text', text: 'input' }], source: { kind: 'user' } }))
-    await agent.whenIdle()
-    assert.equal(await waitFor(() => agent.model.current()?.reasoningEffort === undefined), true, 'the refusal is cleared first')
+    const { root, rt, agent, finishRecovery } = await startRecovery()
     const originalListModels = root.llm.listModels
     root.llm.listModels = async provider => (provider === 'mock' ? [{ provider: 'mock', id: 'm', name: 'm', inputModalities: ['text'] }] : originalListModels(provider))
     try {
@@ -3426,8 +3456,7 @@ test('#4057 review: a user selection during the recovery wait suppresses the ste
     } finally {
       root.llm.listModels = originalListModels
     }
-    release()
-    await new Promise(resolve => setTimeout(resolve, 400))
+    await finishRecovery()
     assert.deepEqual(agent.model.current(), { ...route }, 'byte-identical default re-pick owns the Session; the recovery must not step over it')
     await root.fiber.dispose()
   }
@@ -3436,21 +3465,10 @@ test('#4057 review: a user selection during the recovery wait suppresses the ste
   //    `model/selection` without going through `rt.selectSessionModel`) and lands back
   //    on the byte-identical default `{ ...route }`: generation still advances.
   {
-    const { root, rt, agent } = await bootEffortSession(t, {
-      effortsList: [{ id: 'off', name: 'Off' }, { id: 'low', name: 'Low' }, { id: 'high', name: 'High' }],
-      onTurn: async (_step, req) => (req.reasoningEffort === 'off' ? { error: failure } : { text: 'recovered' }),
-    })
-    let release
-    const gate = new Promise(resolve => { release = resolve })
-    rt.enableAdaptiveCompat = async () => { await gate; return true }
-    agent.model.select({ ...route, reasoningEffort: 'off' })
-    agent.followup(createUserMessage({ content: [{ type: 'text', text: 'input' }], source: { kind: 'user' } }))
-    await agent.whenIdle()
-    assert.equal(await waitFor(() => agent.model.current()?.reasoningEffort === undefined), true)
+    const { root, agent, finishRecovery } = await startRecovery()
     agent.model.select({ ...route, reasoningEffort: 'high' })
     agent.model.select({ ...route })
-    release()
-    await new Promise(resolve => setTimeout(resolve, 400))
+    await finishRecovery()
     assert.deepEqual(agent.model.current(), { ...route }, 'direct DSH model/selection landing on byte-identical default suppresses step-up')
     await root.fiber.dispose()
   }
@@ -3458,66 +3476,49 @@ test('#4057 review: a user selection during the recovery wait suppresses the ste
   // 3. `selectOnAgent` in-flight awaiting `sessions.flush()` when `compatWrite` resolves:
   //    generation must already have advanced before `selectOnAgent` / `sessions.flush()`.
   {
-    const { root, rt, agent } = await bootEffortSession(t, {
-      effortsList: [{ id: 'off', name: 'Off' }, { id: 'low', name: 'Low' }, { id: 'high', name: 'High' }],
-      onTurn: async (_step, req) => (req.reasoningEffort === 'off' ? { error: failure } : { text: 'recovered' }),
-    })
-    let releaseCompat
-    const compatGate = new Promise(resolve => { releaseCompat = resolve })
-    rt.enableAdaptiveCompat = async () => { await compatGate; return true }
-    agent.model.select({ ...route, reasoningEffort: 'off' })
-    agent.followup(createUserMessage({ content: [{ type: 'text', text: 'input' }], source: { kind: 'user' } }))
-    await agent.whenIdle()
-    assert.equal(await waitFor(() => agent.model.current()?.reasoningEffort === undefined), true)
+    const { root, rt, agent, finishRecovery } = await startRecovery()
 
-    let flushEntered
-    const flushEnteredPromise = new Promise(resolve => { flushEntered = resolve })
-    let releaseFlush
-    const flushGate = new Promise(resolve => { releaseFlush = resolve })
-    const originalFlush = root.sessions.flush.bind(root.sessions)
-    let holdNextFlush = true
-    root.sessions.flush = async (session) => {
-      if (holdNextFlush) {
-        holdNextFlush = false
-        flushEntered()
-        await flushGate
+    // Only park the explicit selection. Other session writes may finish
+    // after agent.whenIdle() and must not release the compat gate.
+    const userSelection = new AsyncLocalStorage()
+    const flushEntered = Promise.withResolvers()
+    const flushGate = Promise.withResolvers()
+    const originalFlush = root.sessions.flush
+    root.sessions.flush = async function (session, ...args) {
+      if (session === agent.session && userSelection.getStore()) {
+        flushEntered.resolve()
+        await flushGate.promise
       }
-      return originalFlush(session)
+      return originalFlush.call(this, session, ...args)
     }
     const originalListModels = root.llm.listModels
     root.llm.listModels = async provider => (provider === 'mock' ? [{ provider: 'mock', id: 'm', name: 'm', inputModalities: ['text'] }] : originalListModels(provider))
     try {
-      const pendingSelect = rt.selectSessionModel('m1', { ...route })
-      await flushEnteredPromise
+      const pendingSelect = userSelection.run(true, () => rt.selectSessionModel('m1', { ...route }, { force: true }))
+      await Promise.race([
+        flushEntered.promise,
+        pendingSelect.then(() => assert.fail('selection must reach the session flush')),
+      ])
       // Compat write resolves WHILE `selectOnAgent` is still parked inside `sessions.flush()`.
-      releaseCompat()
-      await new Promise(resolve => setTimeout(resolve, 250))
-      releaseFlush()
+      await finishRecovery()
+      flushGate.resolve()
       await pendingSelect
     } finally {
+      flushGate.resolve()
+      userSelection.disable()
       root.llm.listModels = originalListModels
       root.sessions.flush = originalFlush
     }
-    await new Promise(resolve => setTimeout(resolve, 250))
     assert.deepEqual(agent.model.current(), { ...route }, 'in-flight selectOnAgent awaiting sessions.flush() must not be overwritten by recovery step-up')
     await root.fiber.dispose()
   }
 
   // 4. Undisturbed, the same recovery does step up.
   {
-    const { rt: rt2, agent: agent2 } = await bootEffortSession(t, {
-      effortsList: [{ id: 'off', name: 'Off' }, { id: 'low', name: 'Low' }, { id: 'high', name: 'High' }],
-      onTurn: async (_step, req) => (req.reasoningEffort === 'off' ? { error: failure } : { text: 'recovered' }),
-    })
-    let release2
-    rt2.enableAdaptiveCompat = async () => { await new Promise(resolve => { release2 = resolve }); return true }
-    agent2.model.select({ ...route, reasoningEffort: 'off' })
-    agent2.followup(createUserMessage({ content: [{ type: 'text', text: 'input' }], source: { kind: 'user' } }))
-    await agent2.whenIdle()
-    assert.equal(await waitFor(() => agent2.model.current()?.reasoningEffort === undefined), true)
-    release2()
-    assert.equal(await waitFor(() => agent2.model.current()?.reasoningEffort === 'low'), true, 'undisturbed, the recovery steps up to the first positive level')
-    await rt2.ctx.fiber.dispose()
+    const { root, agent, finishRecovery } = await startRecovery()
+    await finishRecovery()
+    assert.equal(agent.model.current()?.reasoningEffort, 'low', 'undisturbed, the recovery steps up to the first positive level')
+    await root.fiber.dispose()
   }
 })
 
