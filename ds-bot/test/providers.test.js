@@ -6,6 +6,8 @@ import { BasicCompactionEngine } from '@deepseek-ai/dsh-compaction-basic'
 import { LlmRuntime, createUserMessage } from '@deepseek-ai/dsh-llm'
 import * as PiAiPlugin from '@deepseek-ai/dsh-llm-pi-ai'
 import { Config as PiAiConfig } from '@deepseek-ai/dsh-llm-pi-ai'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import { TokenMeter } from '@deepseek-ai/dsh-token-meter'
 import { install as installModels } from '../src/host/models.js'
 import { builtinPresets } from '../src/host/provider-presets.js'
@@ -297,7 +299,9 @@ test('local OpenAI-compatible routes keep images inline in PNG/JPEG instead of W
   const validated = PiAiConfig(section.value).providers.get()
   assert.equal(validated['mini-local'].requestImageMaxBytes, 4 * 1024 * 1024)
   assert.equal(validated['lan-box'].requestImageMaxBytes, 2 * 1024 * 1024)
-  assert.equal(validated['relay'].requestImageMaxBytes, 1024 * 1024)
+  // RC.4 leaves the inline default implicit on remote routes.
+  assert.equal(section.user.providers.relay.requestImageMaxBytes, undefined)
+  assert.equal(validated['relay'].requestImageMaxBytes, undefined)
 })
 
 test('a local custom route saved without a protocol still keeps images inline (#3964)', async () => {
@@ -571,17 +575,18 @@ test('a local endpoint inherited only from base still gets the image budget back
 })
 
 test('schema-expanded inherited defaults never masquerade as explicit image budgets (#3964)', async () => {
-  // Real DSH SettingsForms.describe() validates `base` through PiAiConfig, which injects
-  // requestImageMaxBytes: 1 MiB even when the raw inherited config never set it. Both the
-  // startup scan and saveProvider must read configEditor's raw inherited config for explicit
-  // provenance; otherwise the schema default is mistaken for a user choice and 4 MiB is skipped.
+  // Older SettingsForms.describe() views expanded an omitted budget to 1 MiB.
+  // Simulate that view separately from configEditor's unexpanded inherited layer.
   const rawInheritedProviders = {
     'mini-local': {
       baseURL: 'http://127.0.0.1:8686/v1',
       models: [{ id: 'qwen-vl' }],
     },
   }
-  const expandedBase = PiAiConfig({ providers: structuredClone(rawInheritedProviders) }).providers.get()
+  const legacyView = structuredClone(rawInheritedProviders)
+  legacyView['mini-local'].requestImageMaxBytes = 1024 * 1024
+  const expandedBase = PiAiConfig({ providers: legacyView }).providers.get()
+  assert.equal(rawInheritedProviders['mini-local'].requestImageMaxBytes, undefined)
   assert.equal(expandedBase['mini-local'].requestImageMaxBytes, 1024 * 1024)
   const build = () => {
     const stack = dsh({
@@ -2020,6 +2025,8 @@ test('every built-in preset model satisfies real dsh-compaction-basic budget on 
   root.provide('sessions', { flush: async () => {} })
   await root.plugin(LlmRuntime)
   await root.plugin(PiAiPlugin, { providers: builtProfiles })
+  await root.plugin(PersistedSessionDataService)
+  await root.plugin(SessionProjectionRegistry)
   await root.plugin(BasicCompactionEngine)
   await new Promise(resolve => root.inject(['llm', 'compaction'], resolve))
   t.after(() => root.fiber.dispose())
@@ -2038,7 +2045,11 @@ test('every built-in preset model satisfies real dsh-compaction-basic budget on 
   for (const [provider, profile] of Object.entries(builtProfiles)) {
     for (const model of profile.models) {
       try {
-        await root.waterfall('agent/request', { agent, signal }, () => ({ provider, model: model.id }))
+        const messages = [createUserMessage({ content: [{ type: 'text', text: 'Continue' }], source: { kind: 'user' } })]
+        const decision = await root.waterfall('agent/pre-step', {
+          agent, signal, step: 1, messages, modelSelection: { provider, model: model.id },
+        }, () => ({ kind: 'proceed', messages }))
+        assert.equal(decision.kind, 'proceed')
       } catch (error) {
         failures.push(`${provider}/${model.id} (W=${model.contextWindow}, maxTokens=${model.maxTokens}): ${error?.code ?? ''} ${error?.message ?? error}`)
       }
