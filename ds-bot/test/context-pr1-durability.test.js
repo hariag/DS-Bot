@@ -3191,6 +3191,16 @@ test('#4057: a wire-level 400 rejection of the explicit off thinking level is re
   const route = { provider: 'mock', model: 'm' }
   const beforePick = agent.session.snapshotEvents().length
   agent.model.select({ ...route, reasoningEffort: 'off' })
+  // The recovered selection becomes visible in memory before its flush
+  // finishes. A flush already in flight may still cover only the clear.
+  const recoveredFlush = Promise.withResolvers()
+  const originalFlush = root.sessions.flush
+  root.sessions.flush = async function (session, ...args) {
+    const recovered = session === agent.session && agent.model.current()?.reasoningEffort === 'high'
+    const result = await originalFlush.call(this, session, ...args)
+    if (recovered) recoveredFlush.resolve()
+    return result
+  }
   const message = createUserMessage({ content: [{ type: 'text', text: 'original input' }], source: { kind: 'user' } })
   agent.followup(message)
   await agent.whenIdle()
@@ -3212,6 +3222,8 @@ test('#4057: a wire-level 400 rejection of the explicit off thinking level is re
   assert.deepEqual(agent.model.current(), { ...route, reasoningEffort: 'high' })
   // The session no longer holds the dead level durably, so the next turn it runs on
   // answers at a positive level instead of repeating the same 400.
+  await recoveredFlush.promise
+  root.sessions.flush = originalFlush
   await root.sessions.flush(agent.session)
   const disk = await root.sessionPersistence.open(agent.id, 'read')
   try {
