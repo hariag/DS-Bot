@@ -10,12 +10,15 @@ import PermissionPresetService from '@deepseek-ai/dsh-permission-presets'
 import SandboxPolicy from '@deepseek-ai/dsh-sandbox-policy'
 import { setSandboxMode } from '@deepseek-ai/dsh-sandbox-policy'
 import { createScope } from '@deepseek-ai/dsh-scope'
-import { SessionId } from '@deepseek-ai/dsh-session'
+import { buildSessionHeader, SessionId } from '@deepseek-ai/dsh-session'
+import { buildForkCreation } from '@deepseek-ai/dsh-session-data'
 import { defineTool } from '@deepseek-ai/dsh-tools'
+import { ToolStep } from '@deepseek-ai/dsh-tools/pipeline'
+import { executeModelToolFixture } from '@deepseek-ai/dsh-tool-testkit'
 import ApprovalService, { setApprovalPolicy } from '@deepseek-ai/dsh-user-approval'
 import { createRuntime } from '../index.js'
 import { gateScope } from '../src/host/browser/gate.js'
-import { CodeModeExecutor } from '../src/host/code-mode.js'
+import { ScopedCodeModeRuntime } from '../src/host/code-mode-rc2.mjs'
 import { ScriptRunManager } from '../src/host/code-mode/manager.js'
 import { adapters } from '../src/host/im/platforms/index.js'
 import { fakeAttachments, fakeContext } from './fake-ctx.js'
@@ -41,6 +44,17 @@ const cmTiming = {
   settleMs: 140 * CM_TIMING_SCALE,
   overlapFirstMs: 50 * CM_TIMING_SCALE,
   overlapSecondMs: 230 * CM_TIMING_SCALE,
+}
+
+async function createTestSession(ctx, id, meta, parent) {
+  const { header, options } = parent
+    ? buildForkCreation(parent, SessionId(id), { at: parent.snapshotEvents().at(-1).seq })
+    : { header: buildSessionHeader(SessionId(id), meta) }
+  const data = await ctx.sessionData.create(header, options)
+  const session = await ctx.sessions.prepare(data, { mode: 'create' })
+  ctx.sessions.enter(session)
+  ctx.sessions.announce(session)
+  return session
 }
 
 async function createRealPermissionStack(t, { defaultPreset = 'workspace-write', approvalPolicy = 'ask' } = {}) {
@@ -76,12 +90,20 @@ async function createRealPermissionStack(t, { defaultPreset = 'workspace-write',
       }
     },
     async makeSession(id, preset, meta, { openTurn = true } = {}) {
-      const session = await ctx.sessions.create(SessionId(id), meta ? { meta } : undefined)
+      const session = await createTestSession(ctx, id, meta)
       if (preset !== undefined) ctx.permissionPresets.set(session, preset)
       if (openTurn) session.append('turn/start', { turn: 1 })
       return session
     },
   }
+}
+
+async function runCodeFixture(ctx, agent, code, callId, signal = new AbortController().signal) {
+  const toolStep = ToolStep.capture(ctx.tools, agent)
+  await ctx.systemPrompt.assemble({ scope: agent, toolStep })
+  return executeModelToolFixture(ctx, {
+    agent, toolStep, name: 'run_code', arguments: { code }, callId, signal,
+  })
 }
 
 async function createRealPtcRuntime(t) {
@@ -502,7 +524,7 @@ test('isFullAccessSession fails closed on broken presets and handles no-preset d
   // Mid-turn fork inheriting an unclosed parent turn/start must NOT be treated
   // as having an open turn of its own.
   const openParent = await stack.makeSession('s-open-parent', 'danger-full-access')
-  const forkedIdle = await stack.dsh.sessions.fork(openParent.id, undefined, SessionId('s-fork-idle'))
+  const forkedIdle = await createTestSession(stack.dsh, 's-fork-idle', undefined, openParent)
   assert.equal(idleEnv.rt.isFullAccessSession({ id: 's-fork-idle', session: forkedIdle }), false, 'Fork inheriting parent turn/start without own turn/start must fail closed')
 
   // Defense-in-depth: even if turnBoundaryOf ever reported an open seq inside the
@@ -2175,7 +2197,7 @@ test('Code Mode foreground timer pauses while waiting on a directLocal approval 
   if (!ctx.get('workspaceRegistry')) ctx.provide('workspaceRegistry', { get: () => undefined, list: () => [] })
   if (!ctx.get('sessionController')) ctx.provide('sessionController', { resolveAgent: async () => ({ agent: undefined }) })
 
-  const session = await ctx.sessions.create(SessionId('b-full'))
+  const session = await createTestSession(ctx, 'b-full', { cwd: dir })
   ctx.permissionPresets.set(session, 'danger-full-access')
   session.append('turn/start', { turn: 1 })
   session.append('step/start', { turn: 1, step: 1 })
@@ -2212,8 +2234,7 @@ test('Code Mode foreground timer pauses while waiting on a directLocal approval 
     },
   }))
 
-  // Minimal in-process workerPool driving CodeModeExecutor's real `onToolCall` + `ScriptRunManager`
-  // + `NestedToolDispatcher` + `ToolExecutionPipeline` without spawning a QuickJS subprocess.
+  // Drive the scoped runtime and nested dispatch with an in-process worker.
   const workerPool = {
     run({ code, onToolCall, signal }) {
       const result = (async () => {
@@ -2234,7 +2255,8 @@ test('Code Mode foreground timer pauses while waiting on a directLocal approval 
     apply(child) {
       agentScope = createScope(child, agent)
       agent.ctx = agentScope.ctx
-      executor = new CodeModeExecutor(agentScope.ctx, { mode: 'code-only', dryRunPreflight: false }, {
+      executor = new ScopedCodeModeRuntime(agentScope.ctx, { mode: 'code-only', dryRunPreflight: false }, {
+        owner: agent,
         logDir,
         workerPool,
         manager,
@@ -2255,13 +2277,8 @@ test('Code Mode foreground timer pauses while waiting on a directLocal approval 
     rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   })
 
-  const runCode = (code, id) => executor.execute({
-    calls: [{ type: 'tool-call', id, name: 'run_code', arguments: JSON.stringify({ code }) }],
-    agent,
-    log: { turn: 1, step: 1 },
-    signal: new AbortController().signal,
-  })
-  const textOf = res => res.results[0].result.content.filter(b => b.type === 'text').map(b => b.text).join('\n')
+  const runCode = (code, id) => runCodeFixture(ctx, agent, code, id)
+  const textOf = res => res.content.filter(b => b.type === 'text').map(b => b.text).join('\n')
 
   // 1. Control: without any approval pause, a slow call exceeds foregroundWaitMs and backgrounds.
   const controlText = textOf(await runCode('return await tools.slow_no_approval({})', 'cm-control-1'))
@@ -2288,6 +2305,28 @@ test('Code Mode foreground timer pauses while waiting on a directLocal approval 
   assert.doesNotMatch(directText, /\[Script running/, 'directLocal wait must pause foreground timer instead of backgrounding')
   assert.match(directText, /plugin-outcome:allowed-once/, 'script must complete inline after directLocal approval')
   assert.equal(executor.activeLocalApprovalWaits.size, 0, 'local approval wait tracking must clean up after settle')
+
+  // Cancelling a script while its card is pending must close the card and
+  // release its pause even when the ordinary approval waterfall never ran.
+  const controller = new AbortController()
+  let paused = false
+  const cancelled = await withLocalApproval(rt,
+    () => runCodeFixture(ctx, agent, 'return await tools.direct_local_gate({ action: "install" })', 'cm-cancel', controller.signal),
+    entry => {
+      paused = executor.activeLocalApprovalWaits.has(entry.id)
+      controller.abort()
+    },
+  )
+  assert.ok(cancelled.card)
+  assert.equal(paused, true)
+  assert.equal(cancelled.result.isError, true)
+  assert.doesNotMatch(textOf(cancelled.result), /allowed-once|\[Script running/)
+  assert.equal(rt.approvalsView().length, 0)
+  assert.equal(executor.activeLocalApprovalWaits.size, 0)
+  assert.equal(executor.liveApprovalHooks.size, 0)
+  assert.equal(executor.activeCallApprovalHooks.size, 0)
+  assert.equal(executor.activeSignalApprovalHooks.size, 0)
+  assert.equal(dshWaterfallHits, 0)
 })
 
 test('schedule_script under Auto review mode skips model review, stays localHumanOnly, and blocks IM/API', async (t) => {
@@ -2539,13 +2578,13 @@ test('Code Mode narrows directLocal approval pause to the initiating run and sub
   if (!ctx.get('workspaceRegistry')) ctx.provide('workspaceRegistry', { get: () => undefined, list: () => [] })
   if (!ctx.get('sessionController')) ctx.provide('sessionController', { resolveAgent: async () => ({ agent: undefined }) })
 
-  const session = await ctx.sessions.create(SessionId('b-full'))
+  const session = await createTestSession(ctx, 'b-full', { cwd: dir })
   ctx.permissionPresets.set(session, 'danger-full-access')
   session.append('turn/start', { turn: 1 })
   session.append('step/start', { turn: 1, step: 1 })
 
-  const subSession = await ctx.sessions.create(SessionId('sub-cm'), {
-    meta: { origin: 'subagent', parentSession: SessionId('b-full') },
+  const subSession = await createTestSession(ctx, 'sub-cm', {
+    cwd: dir, origin: 'subagent', parentSession: SessionId('b-full'),
   })
   ctx.permissionPresets.set(subSession, 'danger-full-access')
   subSession.append('turn/start', { turn: 1 })
@@ -2649,7 +2688,8 @@ test('Code Mode narrows directLocal approval pause to the initiating run and sub
     apply(child) {
       agentScope = createScope(child, agent)
       agent.ctx = agentScope.ctx
-      executor = new CodeModeExecutor(agentScope.ctx, { mode: 'code-only', dryRunPreflight: false }, {
+      executor = new ScopedCodeModeRuntime(agentScope.ctx, { mode: 'code-only', dryRunPreflight: false }, {
+        owner: agent,
         logDir,
         workerPool,
         manager,
@@ -2672,13 +2712,8 @@ test('Code Mode narrows directLocal approval pause to the initiating run and sub
     rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   })
 
-  const runCode = (code, id) => executor.execute({
-    calls: [{ type: 'tool-call', id, name: 'run_code', arguments: JSON.stringify({ code }) }],
-    agent,
-    log: { turn: 1, step: 1 },
-    signal: new AbortController().signal,
-  })
-  const textOf = res => res.results[0].result.content.filter(b => b.type === 'text').map(b => b.text).join('\n')
+  const runCode = (code, id) => runCodeFixture(ctx, agent, code, id)
+  const textOf = res => res.content.filter(b => b.type === 'text').map(b => b.text).join('\n')
 
   // 1. Concurrent scripts in the SAME session: `cm-direct` waits 200ms on directLocal approval
   //    while sibling `cm-sibling` runs `slow_no_approval` (180ms).
@@ -2773,7 +2808,7 @@ test('Code Mode narrows directLocal approval pause to the initiating run and sub
   })
   const crashRes = await runCode('return await tools.throw_while_waiting({})', 'cm-crash-cleanup')
   off5()
-  assert.equal(crashRes.results[0].result.isError, true)
+  assert.equal(crashRes.isError, true)
   assert.equal(executor.activeLocalApprovalWaits.size, 0, 'run teardown must release dangling local approval waits')
   assert.equal(executor.liveApprovalHooks.size, 0)
   assert.equal(executor.activeCallApprovalHooks.size, 0)
