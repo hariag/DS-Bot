@@ -7,7 +7,7 @@ import { createUserMessage, LlmError } from '@deepseek-ai/dsh-llm'
 import { createRuntime } from '../index.js'
 import { AUTO_SWITCH_RESUME_LIMIT, CONSECUTIVE_TOOL_ERROR_PAUSE, REPLY_KIND, SOURCE_KIND } from '../src/host/constants.js'
 import { inspectDeliveryStatusFromEvents } from '../src/host/dsh-adapter.js'
-import { fakeContext } from './fake-ctx.js'
+import { fakeContext, partsPreStep } from './fake-ctx.js'
 
 const settle = (ms = 20) => new Promise(resolve => setTimeout(resolve, ms))
 
@@ -4345,7 +4345,7 @@ test('Devin P1-1 (#3770): deferred card continuation rebinds to live successor B
       content: [{ type: 'text', text: 'Trigger overflow rollover on part A' }],
       source: { kind: SOURCE_KIND, form: 'relay', role: 'room', roomId: 'r1', exchangeId: 'ex-devin-p1-1-roll', userOriginated: true },
     })
-    const preStepListener = host.ctx.listeners.get('agent/pre-step').at(-1)
+    const preStepListener = partsPreStep(host.ctx)
     const rolloverPromise = preStepListener(
       { agent: host.agentOf('g-b1-1'), messages: [triggerMsg], step: 1, signal: AbortSignal.timeout(5_000) },
       async () => ({ kind: 'enter', messages: [triggerMsg] }),
@@ -4527,7 +4527,7 @@ test('Devin P1-2 (#3770): recoverGroupNewPart (/new-part) succeeds on stalled id
 
     // Trigger pre-step overflow rollover on g-b1-1 -> fails createSession on attempt 5 -> stalls
     // and parks `parkedMsg` back into idle g-b1-1's inbox.
-    const preStepListener = host.ctx.listeners.get('agent/pre-step').at(-1)
+    const preStepListener = partsPreStep(host.ctx)
     await preStepListener(
       { agent: host.agentOf('g-b1-1'), messages: [parkedMsg], step: 1, signal: AbortSignal.timeout(5_000) },
       async () => ({ kind: 'enter', messages: [parkedMsg] }),
