@@ -386,17 +386,22 @@ export function apply(ctx, config) {
     return cachedUiSnapshot
   }
 
-  const authorizeUiPlugins = (request) => {
-    const admission = typeof ctx.connection.admit === 'function'
-      ? ctx.connection.admit(request)
-      : { rejection: 401 }
-    if ('rejection' in admission) {
-      return new Response(admission.rejection === 403 ? 'forbidden' : 'unauthorized', {
-        status: admission.rejection,
-        headers: SECURITY_HEADERS,
-      })
+  const authorizeUiPlugins = (request, peer) => {
+    // RC.4 WebServer authenticates resources before dispatch. Only a legacy
+    // request without a resolved peer still needs connection admission.
+    if (peer === undefined) {
+      const admission = typeof ctx.connection.admit === 'function'
+        ? ctx.connection.admit(request)
+        : { rejection: 401 }
+      if ('rejection' in admission) {
+        return new Response(admission.rejection === 403 ? 'forbidden' : 'unauthorized', {
+          status: admission.rejection,
+          headers: SECURITY_HEADERS,
+        })
+      }
+      peer = admission.peer
     }
-    if (admission.peer?.principal?.kind !== 'owner') {
+    if (peer?.principal?.kind !== 'owner') {
       return new Response('forbidden', { status: 403, headers: SECURITY_HEADERS })
     }
     return undefined
@@ -427,11 +432,11 @@ export function apply(ctx, config) {
     scope.effect(() => ctx.webServer.register({
       kind: 'exact',
       path: `${UI_PLUGINS_API_PREFIX}/workspaces`,
-      resource: (request) => {
+      resource: (request, peer) => {
         if (new URL(request.url).searchParams.has('token')) {
           return new Response('unauthorized', { status: 401, headers: SECURITY_HEADERS })
         }
-        const denied = authorizeUiPlugins(request)
+        const denied = authorizeUiPlugins(request, peer)
         if (denied) return denied
         if (request.method !== 'GET') return new Response(null, { status: 405, headers: { ...SECURITY_HEADERS, allow: 'GET' } })
         const registry = scope.workspaceRegistry
