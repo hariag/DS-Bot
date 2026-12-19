@@ -1,4 +1,5 @@
 import { NativeToolRegistry } from '@deepseek-ai/dsh-tool-registry-native'
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import z from '@deepseek-ai/schemastery'
@@ -128,6 +129,10 @@ function capResultContent(result, maxChars) {
   }
 }
 
+// A child tool can ask for approval with its own Session, call ID and signal.
+// Carry the initiating runs through its async work, including subagent calls.
+const approvalLineage = new AsyncLocalStorage()
+
 export class ScopedCodeModeRuntime {
   constructor(ctx, config = {}, options = {}) {
     if (!options.owner) throw new TypeError('CodeMode requires an owning agent')
@@ -151,7 +156,10 @@ export class ScopedCodeModeRuntime {
       onNotify: options.onNotify,
     })
     this.ownsManager = options.manager === undefined
-    this.activeApprovalHooks = new Map()
+    this.liveApprovalHooks = new Set()
+    this.activeCallApprovalHooks = new Map()
+    this.activeSignalApprovalHooks = new Map()
+    this.activeLocalApprovalWaits = new Map()
 
     this.runCodeTool = this.#createRunCodeTool()
     this.waitForScriptTool = this.#createWaitForScriptTool()
@@ -187,12 +195,11 @@ export class ScopedCodeModeRuntime {
       throw error
     }
 
-    // Pause active script foreground wait timers while a nested call waits on user approval.
+    // The local card path bypasses DSH's approval waterfall. Never pause an
+    // unrelated script just because the two calls share a Session.
     if (typeof ctx.on === 'function') {
       this._disposeApproval = ctx.on('approval/request', async (request, next) => {
-        const sessionId = request?.agent?.session?.id ?? request?.agent?.id
-        const hooks = sessionId === undefined ? undefined : this.activeApprovalHooks.get(sessionId)
-        if (!hooks || hooks.size === 0) return next()
+        const hooks = this.#approvalHooks(request)
         for (const hook of hooks) hook.pause()
         try {
           return await next()
@@ -200,8 +207,40 @@ export class ScopedCodeModeRuntime {
           for (const hook of hooks) hook.resume()
         }
       }, { prepend: true })
+      this._disposeLocalApproval = ctx.on('ds-bot/local-approval-wait', event => {
+        const id = event?.id
+        if (typeof id !== 'string' || !id) return
+        if (event.action === 'pause' && !this.activeLocalApprovalWaits.has(id)) {
+          const hooks = this.#approvalHooks(event)
+          if (!hooks.size) return
+          this.activeLocalApprovalWaits.set(id, hooks)
+          for (const hook of hooks) hook.pause()
+        } else if (event.action === 'resume') {
+          const hooks = this.activeLocalApprovalWaits.get(id)
+          this.activeLocalApprovalWaits.delete(id)
+          for (const hook of hooks ?? []) hook.resume()
+        }
+      })
     }
+  }
 
+  #approvalHooks(request) {
+    const hooks = new Set()
+    const lineage = approvalLineage.getStore()
+      ?? this.activeCallApprovalHooks.get(request?.callId)
+      ?? this.activeSignalApprovalHooks.get(request?.signal)
+    for (const hook of lineage ?? []) {
+      if (this.liveApprovalHooks.has(hook)) hooks.add(hook)
+    }
+    return hooks
+  }
+
+  #releaseApprovalHook(hook) {
+    this.liveApprovalHooks.delete(hook)
+    for (const [id, hooks] of this.activeLocalApprovalWaits) {
+      if (hooks.delete(hook)) hook.resume()
+      if (!hooks.size) this.activeLocalApprovalWaits.delete(id)
+    }
   }
 
   #createRunCodeTool() {
@@ -290,6 +329,8 @@ export class ScopedCodeModeRuntime {
         let subCallCounter = 0
         const logWork = new Set()
         const rootCallId = exec.rootCallId ?? exec.callId
+        const ancestors = approvalLineage.getStore() ?? []
+        let lineage
 
         const runNestedTool = async ({ toolName, args: toolArgs, signal }) => {
           const subCallId = `${exec.callId}:ptc:${++subCallCounter}`
@@ -303,9 +344,15 @@ export class ScopedCodeModeRuntime {
               arguments: toolArgs,
             })
           }
-          const result = await self.invokeNested(exec, {
-            name: toolName, callId: subCallId, arguments: toolArgs,
-          }, signal)
+          self.activeCallApprovalHooks.set(subCallId, lineage)
+          let result
+          try {
+            result = await approvalLineage.run(lineage, () => self.invokeNested(exec, {
+              name: toolName, callId: subCallId, arguments: toolArgs,
+            }, signal))
+          } finally {
+            self.activeCallApprovalHooks.delete(subCallId)
+          }
 
           if (agent?.session?.append) {
             const task = (async () => {
@@ -351,9 +398,9 @@ export class ScopedCodeModeRuntime {
           getProgressStats: () => dispatcher.stats(),
           executeFn: async ({ runSignal, pauseTimer, resumeTimer, notify }) => {
             const hook = { pause: pauseTimer, resume: resumeTimer }
-            let set = self.activeApprovalHooks.get(sessionId)
-            if (set === undefined) self.activeApprovalHooks.set(sessionId, set = new Set())
-            set.add(hook)
+            lineage = [...ancestors, hook]
+            self.liveApprovalHooks.add(hook)
+            self.activeSignalApprovalHooks.set(runSignal, lineage)
             try {
               const run = self.workerPool.run({
                 code: parsed.code,
@@ -421,8 +468,8 @@ export class ScopedCodeModeRuntime {
               const stats = dispatcher.stats()
               return { status: 'failed', error: bounded, ...stats }
             } finally {
-              set.delete(hook)
-              if (set.size === 0) self.activeApprovalHooks.delete(sessionId)
+              self.activeSignalApprovalHooks.delete(runSignal)
+              self.#releaseApprovalHook(hook)
               if (logWork.size > 0) await Promise.allSettled(logWork)
               ledger.close()
             }
@@ -511,7 +558,10 @@ export class ScopedCodeModeRuntime {
     this._disposePrompt?.()
     this._disposeRoot?.()
     this._disposeApproval?.()
-    this.activeApprovalHooks.clear()
+    this._disposeLocalApproval?.()
+    for (const hook of this.liveApprovalHooks) this.#releaseApprovalHook(hook)
+    this.activeCallApprovalHooks.clear()
+    this.activeSignalApprovalHooks.clear()
     if (this.ownsManager) this.manager.disposeAll()
     if (this.ownsWorkerPool) this.workerPool.dispose()
   }
