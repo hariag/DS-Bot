@@ -1211,7 +1211,10 @@ test('parts.js and turns.js preserve active session state on cold-unload agent/d
   // Populate `tails` in parts.js for both active and archived sessions.
   rt.chatTail('a-live')
   rt.chatTail('a-old')
-  await new Promise(resolve => setTimeout(resolve, 20))
+  // Preview reads yield between sessions, so wait for both rather than a timer tick.
+  const deadline = Date.now() + 2000
+  while (tailPageCalls < 2 && Date.now() < deadline) await new Promise(resolve => setImmediate(resolve))
+  await new Promise(resolve => setImmediate(resolve))
   assert.equal(rt.chatTail('a-live')?.preview, 'tail-a-live')
   assert.equal(rt.chatTail('a-old')?.preview, 'tail-a-old')
   const pagesAfterFill = tailPageCalls

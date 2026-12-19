@@ -1,6 +1,6 @@
 {
   "name": "ds-bot",
-  "version": "0.4.13+aios.20261218.1",
+  "version": "0.4.14+aios.20261219.1",
   "description": "DS Bot: a team of long-lived Bots for DeepSeek Harness, with Main Bots, Bot-to-Bot messages and group chats",
   "keywords": [
     "dsh-plugin",
@@ -26,6 +26,7 @@
   "exports": {
     ".": "./plugin.js",
     "./socket-tos-guard": "./src/host/socket-tos-guard.js",
+    "./h2-idle-guard": "./src/host/h2-idle-guard.js",
     "./client": "./client.js",
     "./deep-view/core": "./src/deep-view/core.js",
     "./deep-view/fence-languages": "./src/deep-view/fence-languages.js",
@@ -148,9 +149,9 @@
     "ds-bot-mcp": "./bin/ds-bot-mcp.mjs"
   },
   "dsBot": {
-    "build": "aios-20261218.1",
+    "build": "aios-20261219.1",
     "fork": "hariag/DS-Bot",
-    "upstreamCommit": "9f5c1ee38f2e6da145afeed8e3559384089d22b6",
+    "upstreamCommit": "473d9381a4c32d4b1a3bec792da1d54aae2a21b5",
     "changes": [
       "upstream-v0.4.3",
       "upstream-v0.4.3-board-adaptation",
@@ -226,6 +227,7 @@
       "plane-unblock-owner-fallback-retry-and-blocker-escalation",
       "plane-yield-pending-review-and-nudge-guard",
       "upstream-v0.4.13",
+      "upstream-v0.4.14",
       "fork-regression-gates-and-board-host-boundary",
       "main-bot-git-governance-harness",
       "main-bot-git-governance-actions",
@@ -234,7 +236,7 @@
       "dsh-0.3.0-rc.3",
       "dsh-0.3.0-rc.4"
     ],
-    "forkCommit": "541a1bf9a2325a8b31246f2a84d6704ddd98f7a4"
+    "forkCommit": "7779b349dc8c47781541b8ac5ae556fa2b6e030e"
   },
   "overrides": {
     "@deepseek-ai/cordis-plugin-group": "1.2.1",
