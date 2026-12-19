@@ -471,7 +471,7 @@ test('P0-1: takeOverStep sets entry.switched=true on past/job takeovers so phant
 // P1-1: Checkpoint preserves KV prefix cache on attempt 1, steps down on max-tokens,
 //       and mid-turn size-error condense avoids wasted full-history writeNote retries
 // -----------------------------------------------------------------------------
-test('P1-1: checkpoint preserves route config on attempt 1 and steps down effort on max-tokens retry', async (t) => {
+async function checkCheckpointRetry(t, first) {
   let ckptAttempts = 0
   const big = 'Specification context block. '.repeat(1_500)
   const { calls, runTurn } = await bootRealDshBot(t, {
@@ -481,7 +481,7 @@ test('P1-1: checkpoint preserves route config on attempt 1 and steps down effort
     withPruner: false,
     onCheckpoint: async () => {
       ckptAttempts += 1
-      if (ckptAttempts === 1) return { text: 'cut off mid thought', finishKind: 'max-tokens' }
+      if (ckptAttempts === 1) return first
       return { text: '- Done: summarized cleanly after lowering effort' }
     },
     onTurn: (step) => {
@@ -499,7 +499,17 @@ test('P1-1: checkpoint preserves route config on attempt 1 and steps down effort
   assert.equal(ckpts[0].maxTokens, 4_000, 'attempt 1 must keep full route maxTokens')
   assert.ok(Array.isArray(ckpts[0].tools) && ckpts[0].tools.length > 0, 'attempt 1 must keep tools for KV cache hit')
   assert.equal(ckpts[1].reasoningEffort, 'off', 'max-tokens retry must step down reasoningEffort to off')
+  assert.equal(ckpts[1].tools, undefined)
   await new Promise(resolve => setTimeout(resolve, 30))
+  assert.equal(ckptAttempts, 2)
+}
+
+test('P1-1: checkpoint preserves route config on attempt 1 and steps down effort on max-tokens retry', async (t) => {
+  await checkCheckpointRetry(t, { text: 'cut off mid thought', finishKind: 'max-tokens' })
+})
+
+test('a checkpoint retries a gateway length error once without the tool prefix', async (t) => {
+  await checkCheckpointRetry(t, { error: { code: 'INCOMPLETE', message: 'Response incomplete: length' } })
 })
 
 test('P1-1: writeCheckpoint spreads extra route config fields (temperature, stop) on attempt 1 and drops them on lowered-effort retry', async (t) => {

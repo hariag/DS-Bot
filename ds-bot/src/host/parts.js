@@ -1378,6 +1378,8 @@ export function install(rt) {
       .filter(name => !new RegExp(`^#{1,4}\\s*${escapeRegExp(name)}\\s*:?\\s*$`, 'mi').test(text))
   }
 
+  const isLengthCutoff = error => /\bresponse incomplete\s*(?::\s*length\b|\(length\))/i.test(error?.message ?? error?.failure?.message ?? '')
+
   // What a note may spend on reasoning and on output. Thinking counts against the same
   // output budget, so ask for the least the model offers — 'off' when it has one, else
   // its lowest level; a model without reasoning levels gets none. The output room is the
@@ -1759,7 +1761,7 @@ export function install(rt) {
       } catch (error) {
         // Some gateways reject a truncated response instead of emitting a
         // max-tokens finish. Retry within the same note budget and route.
-        if (canCompact && !signal?.aborted && /\bresponse incomplete\s*(?::\s*length\b|\(length\))/i.test(error?.message ?? '')) {
+        if (canCompact && !signal?.aborted && isLengthCutoff(error)) {
           compactInput = true
           withoutTools = true
           lowerEffort = true
@@ -2152,13 +2154,20 @@ export function install(rt) {
       let assembler
       try {
         assembler = await (rt.assembleLlm ? rt.assembleLlm(callOptions) : assembleLlmStream(ctx, callOptions, { backoff: rt.config?.llmRetryBackoff }))
+        if (assembler.finish.kind === 'error' || assembler.finish.kind === 'aborted') {
+          throw finishFailureError(assembler.finish)
+        }
+      } catch (error) {
+        // Use the same one shorter checkpoint attempt as a max-tokens finish.
+        // An output cutoff is not evidence of a smaller input context window.
+        if (!shorter && !signal?.aborted && assembler?.finish?.kind !== 'aborted' && isLengthCutoff(error)) {
+          return { summary: '', rawOutput: [], finish: 'max-tokens', usage: assembler?.usage }
+        }
+        throw error
       } finally {
         if (keepPrefix) unmarkPrefixReusableCompaction(callOptions)
       }
       const finish = assembler.finish
-      if (finish.kind === 'error' || finish.kind === 'aborted') {
-        throw finishFailureError(finish)
-      }
       const rawOutput = assembler.blocks()
       const summary = rawOutput.filter(block => block.type === 'text').map(block => block.text).join('\n').trim()
       return { summary, rawOutput, finish: finish.kind, usage: assembler.usage }
