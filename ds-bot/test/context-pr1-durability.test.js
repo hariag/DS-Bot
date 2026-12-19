@@ -36,6 +36,7 @@ async function bootRealDshBot(t, {
   checkRatio = 0.4,
   withPruner = true,
   withPersistence = false,
+  savedEffort,
   withReasoning = true,
   effortsList,
   alwaysRetry = false,
@@ -195,7 +196,7 @@ async function bootRealDshBot(t, {
     workspaceId: 'ws-1',
     mainBotIds: ['m1'],
     revision: 1,
-    bots: { m1: { id: 'm1', sessionId: 'm1', name: 'Chief', role: 'Chief', instructions: '', createdAt: 1, model: 'mock/m' } },
+    bots: { m1: { id: 'm1', sessionId: 'm1', name: 'Chief', role: 'Chief', instructions: '', createdAt: 1, model: 'mock/m', effort: savedEffort } },
     rooms,
     exchanges: [],
     exchangeTurns: {},
@@ -3181,7 +3182,10 @@ test('#4057: a wire-level 400 rejection of the explicit off thinking level is re
   // admitted is never replayed, only unadmitted input is redriven (#4057).
   const failure = { code: 'INVALID_REQUEST', status: 400, message: 'claude-opus-5-5 requires adaptive thinking; omit thinking or use thinking.type=adaptive and output_config.effort' }
   const efforts = []
-  const { root, agent, calls } = await bootEffortSession(t, {
+  const { root, rt, agent, calls } = await bootEffortSession(t, {
+    // Adapter refreshes reapply the Bot's saved level. A Session-only pick
+    // would be reset to the unset Bot default, even after successful recovery.
+    savedEffort: 'off',
     withPersistence: true,
     onTurn: async (_step, req) => {
       efforts.push(req.reasoningEffort)
@@ -3232,6 +3236,8 @@ test('#4057: a wire-level 400 rejection of the explicit off thinking level is re
   } finally {
     await disk.close()
   }
+  await rt.applyModel(rt.state.bots.m1, { force: true })
+  assert.deepEqual(agent.model.current(), { ...route, reasoningEffort: 'high' }, 'reapplying the saved off preference respects the wire refusal')
 
   // A plain 400 on a positive effort is the user's own problem (endpoint shape, not the
   // level): it must NOT silently clear the effort the user picked.
