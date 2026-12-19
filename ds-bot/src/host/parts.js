@@ -7236,9 +7236,15 @@ export function install(rt) {
     if (!rt.isBotSession(id) || switches.has(id) || rt.live.get(id)?.lastSwitched || rt.isHandingOff?.(id)) return
     const nextTurn = agent.inbox?.nextTurn ?? []
     const nextStep = agent.inbox?.nextStep ?? []
+    // A failed pre-step may return the claimed input to its source's queue.
+    // Only fresh pending input should restart the driver automatically.
+    const failed = rt.live.get(id)?.failedUserInputs
+    const wakesFromStep = message => inboxTargetOf(message) === 'next-turn' || message.source?.kind === 'subagent-settled'
+    if (failed && nextTurn.every(message => failed.has(message))
+      && !nextStep.some(message => wakesFromStep(message) && !failed.has(message))) return
     const target = nextTurn.length > 0 ? 'next-turn' : 'next-step'
     const tail = target === 'next-turn' ? nextTurn.at(-1)
-      : nextStep.some(message => inboxTargetOf(message) === 'next-turn' || message.source?.kind === 'subagent-settled') ? nextStep.at(-1) : undefined
+      : nextStep.some(wakesFromStep) ? nextStep.at(-1) : undefined
     // DSH preserves pending input on error but stops its driver. Reinsert one message
     // at the same position with wake enabled rather than duplicating or reordering it.
     if (tail !== undefined && removeMessageForMove(agent, tail)) agent.send(tail, target, true)

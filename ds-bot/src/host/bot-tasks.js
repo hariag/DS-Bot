@@ -608,6 +608,7 @@ export function install(rt) {
     let everInserted = false
     let hasUserMessage = false
     let claimedInTurn = false
+    let claimedInboxId
     let completedRoomClaim = false
     let turnError
     for (const ev of events) {
@@ -659,8 +660,12 @@ export function install(rt) {
             for (const msg of inserted) {
               if (matches(msg)) {
                 everInserted = true
-                claimedInTurn = false
-                turnError = undefined
+                // RC.4 can restore the same claim before recording the turn
+                // error. A pending copy still prevents reissue below.
+                if (!claimedInTurn || claimedInboxId === undefined || msg.id !== claimedInboxId) {
+                  claimedInTurn = false
+                  turnError = undefined
+                }
               }
               if (msg?.source?.kind === 'user') {
                 dropFrom(recoverableAborted, msg?.id)
@@ -669,7 +674,10 @@ export function install(rt) {
             }
             if (inserted.length === 0 && ev.data.outcome !== 'canceled') {
               for (const msg of removed) {
-                if (matches(msg)) claimedInTurn = true
+                if (matches(msg)) {
+                  claimedInTurn = true
+                  claimedInboxId = msg.id
+                }
                 if (includeCompletedRoomClaims && msg?.source?.kind === 'user') {
                   const inboxId = msg?.id !== undefined ? msg.id : undefined
                   const rpcId = msg?.source?.rpcId !== undefined ? msg.source.rpcId : undefined
@@ -886,6 +894,7 @@ export function install(rt) {
       let settled = false
       let timer
       let sawInFlight = inFlight()
+      let sawFailedTurn = false
       const offs = []
       const finish = (ok) => {
         if (settled) return
@@ -914,9 +923,13 @@ export function install(rt) {
           }
           if (ev?.type === 'agent/inbox/spliced') {
             check()
+            // RC.4 may restore an unadmitted prompt, then its owner withdraws
+            // that exact copy after turn/end. No other turn event is due.
+            if (sawFailedTurn && ev.data?.outcome === 'canceled' && sawInFlight && !inFlight()) finish(false)
             return
           }
           if (ev?.type === 'turn/end') {
+            sawFailedTurn = ev.data?.reason?.kind === 'error'
             if (holds()) return finish(true)
             if (sawInFlight && !inFlight()) return finish(false)
           }
