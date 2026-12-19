@@ -2,7 +2,7 @@
 // login-shell PATH plus the usual install folders, and an environment that
 // keeps their own sign-in but leaks nothing of ours.
 import { spawn } from 'node:child_process'
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { readdir } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { delimiter, isAbsolute, join, posix, win32 } from 'node:path'
@@ -470,6 +470,36 @@ export async function windowsBundledClis({ env = process.env, query = outputOf, 
   return { codex, claude }
 }
 
+// A global npm install can leave a working .cmd launcher but omit its native
+// package. Only this exact failure may yield to the registered Microsoft Store app.
+export async function brokenCodexShim(bundled, {
+  env = process.env, arch = process.arch, find = findExecutable, launch = launchOf,
+  realPath = realpathSync.native, run = runProbeCommand,
+} = {}) {
+  if (!bundled || !['x64', 'arm64'].includes(arch)) return undefined
+  const appData = envValue(env, 'APPDATA', 'win32')
+  const programFiles = envValue(env, 'PROGRAMFILES', 'win32')
+  if (!win32.isAbsolute(appData) || !win32.isAbsolute(programFiles)) return undefined
+  const shim = find('codex')
+  if (shim?.toLowerCase() !== win32.join(appData, 'npm', 'codex.cmd').toLowerCase()) return undefined
+  const app = win32.relative(win32.join(programFiles, 'WindowsApps'), bundled)
+  if (!/^OpenAI\.Codex_\d+(?:\.\d+){3}_(?:x64|arm64)__2p2nqsd0c76g0\\app\\resources\\codex\.exe$/iu.test(app)) return undefined
+  try {
+    if (realPath(bundled).toLowerCase() !== bundled.toLowerCase()) return undefined
+    const { file, args } = launch(shim, ['--version'])
+    const bin = win32.join(win32.dirname(shim), 'node_modules', '@openai', 'codex', 'bin', 'codex.js')
+    if (win32.basename(file).toLowerCase() !== 'node.exe' || args[0]?.toLowerCase() !== bin.toLowerCase()) return undefined
+    const options = { timeoutMs: 3_000, env: probeEnv(), maxOutputBytes: 16_384 }
+    const result = await run(file, args, options)
+    if (result.code !== 1 || result.timedOut || result.aborted || result.overflowed) return undefined
+    const missing = new RegExp(`^Error: Missing optional dependency @openai/codex-win32-${arch}(?:\\.|\\s|$)`, 'mu')
+    if (!missing.test(result.stderr)) return undefined
+    const native = await run(bundled, ['--version'], options)
+    if (native.ok && /^codex-cli \d+\.\d+\.\d+\b/mu.test(native.stdout)) return shim
+  } catch { /* Keep the original PATH selection when either installation changes mid-scan. */ }
+  return undefined
+}
+
 // macOS/Linux apps launched from a dock icon inherit a sparse PATH; the login
 // shell knows where the user actually installed things, and so does npm's global
 // prefix. Both are looked up in the background and kept for a minute.
@@ -481,12 +511,12 @@ export function isBundledExecutable(command, path) {
   return typeof path === 'string' && Object.hasOwn(found.bundled, command) && found.bundled[command] === path
 }
 
-export function refreshSearchDirs({ force = false, platform = process.platform, scanBundled = windowsBundledClis } = {}) {
+export function refreshSearchDirs({ force = false, platform = process.platform, scanBundled = windowsBundledClis, checkCodex = brokenCodexShim } = {}) {
   const windows = platform === 'win32'
   if (!(windows && force) && Date.now() - found.at < 60_000) return Promise.resolve()
   if (looking) {
     // A normal scan may already have read the old package location before an update.
-    if (windows && force && !lookingForced) return looking.then(() => refreshSearchDirs({ force, platform, scanBundled }))
+    if (windows && force && !lookingForced) return looking.then(() => refreshSearchDirs({ force, platform, scanBundled, checkCodex }))
     return looking
   }
   lookingForced = windows && force
@@ -496,10 +526,11 @@ export function refreshSearchDirs({ force = false, platform = process.platform, 
     // no `.cmd` without a shell, and npm's Windows prefix is fixed, so it is not asked.
     windows ? undefined : outputOf('npm', ['prefix', '-g']),
     windows ? scanBundled() : {},
-  ]).then(([loginPath, prefix, bundled]) => {
+  ]).then(async ([loginPath, prefix, bundled]) => {
     const npmBin = windows ? (process.env.APPDATA ? join(process.env.APPDATA, 'npm') : undefined)
       : prefix?.trim() ? join(prefix.trim(), 'bin') : undefined
-    found = { at: Date.now(), dirs: [...(loginPath ?? '').split(delimiter).filter(Boolean), ...(npmBin ? [npmBin] : [])], bundled }
+    const brokenShim = windows && bundled.codex ? await checkCodex(bundled.codex) : undefined
+    found = { at: Date.now(), dirs: [...(loginPath ?? '').split(delimiter).filter(Boolean), ...(npmBin ? [npmBin] : [])], bundled, brokenShim }
   }).finally(() => { looking = undefined })
   return looking
 }
@@ -570,16 +601,18 @@ export function findExecutable(name, { platform = process.platform, env = proces
 export function findEngineExecutable(spec, find = findExecutable) {
   for (const command of spec.commands ?? [spec.command]) {
     const path = find(command)
+    if (spec.kind === 'codex' && spec.commands === undefined && command === 'codex'
+      && path !== undefined && path === found.brokenShim) return found.bundled.codex
     if (path !== undefined) return path
   }
   return undefined
 }
 
-// Keep a normal launch synchronous up to spawn; only a missing Windows bundle needs I/O.
-export function findEngineExecutableForLaunch(spec, find, { platform = process.platform, refresh = refreshSearchDirs } = {}) {
+// A Windows Store upgrade may remove the verified bundle between a scan and a launch.
+export function findEngineExecutableForLaunch(spec, find, { platform = process.platform, refresh = refreshSearchDirs, isFile: fileExists = isFile } = {}) {
   const path = findEngineExecutable(spec, find)
-  if (path !== undefined || platform !== 'win32' || !['codex', 'claude'].includes(spec.command)) return path
-  // A desktop update can remove the cached version directory between listing and launch.
+  if (platform !== 'win32' || !['codex', 'claude'].includes(spec.command)) return path
+  if (path !== undefined && !(found.brokenShim && path === found.bundled.codex && !fileExists(path))) return path
   return refresh({ force: true }).then(() => findEngineExecutable(spec, find))
 }
 
