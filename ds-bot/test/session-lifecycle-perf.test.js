@@ -609,7 +609,7 @@ test('bot-code-mode cold-session unarchiving on a Cordis child plugin without ag
       return () => {}
     }
     selectExecutor(key) {
-      if (!executors.has(key)) throw new Error('no executor')
+      if (!executors.has(key)) throw new ToolRegistryUnavailableError()
       return executors.get(key)
     }
   }
