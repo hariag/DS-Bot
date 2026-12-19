@@ -1757,6 +1757,16 @@ export function install(rt) {
       try {
         ;({ text, finish, usage } = await request(prompt, attempt, { withoutTools, lowerEffort, compactInput, skipOff }))
       } catch (error) {
+        // Some gateways reject a truncated response instead of emitting a
+        // max-tokens finish. Retry within the same note budget and route.
+        if (canCompact && !signal?.aborted && /\bresponse incomplete\s*(?::\s*length\b|\(length\))/i.test(error?.message ?? '')) {
+          compactInput = true
+          withoutTools = true
+          lowerEffort = true
+          problem = 'it was cut off at the output limit'
+          retry = NOTE_RETRY_SHORTER
+          continue
+        }
         const sizeFailure = isSizeError(error)
         if (sizeFailure && route?.provider && route?.model) {
           const currentLines = !compactInput
