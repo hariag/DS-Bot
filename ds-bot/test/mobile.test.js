@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { test } from 'node:test'
 import { createRuntime } from '../index.js'
@@ -1346,15 +1346,30 @@ test('displayItems extracts prompt text for scheduled task user messages (#1498)
   ])
 })
 
+// Windows can deny file symlinks without Developer Mode. In that case link
+// only the target's isolated fixture directory and request its image through it.
+function linkTestImage(target, folder, name) {
+  try {
+    symlinkSync(target, join(folder, name))
+    return name
+  } catch (error) {
+    if (process.platform !== 'win32' || error.code !== 'EPERM') throw error
+    const directory = `${name}.link`
+    symlinkSync(dirname(target), join(folder, directory), 'junction')
+    return `${directory}/${basename(target)}`
+  }
+}
+
 test('markdown-image serves workspace images and blocks traversal, unowned sessions, and non-images (#1498)', async (t) => {
   const { call, rt, stop } = start()
   t.after(stop)
   const { chief } = await team(call)
-  const workDir = mkdtempSync(join(tmpdir(), 'ds-bot-md-img-'))
-  t.after(() => rmSync(workDir, { recursive: true, force: true }))
-  const outsideFile = join(tmpdir(), `ds-bot-outside-${Date.now()}.png`)
+  const root = mkdtempSync(join(tmpdir(), 'ds-bot-md-img-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const workDir = join(root, 'workspace')
+  const outsideFile = join(root, 'outside', 'outside.png')
+  mkdirSync(dirname(outsideFile))
   writeFileSync(outsideFile, Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))
-  t.after(() => rmSync(outsideFile, { force: true }))
 
   mkdirSync(join(workDir, 'charts'), { recursive: true })
   const imgBytes = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0])
@@ -1372,13 +1387,13 @@ test('markdown-image serves workspace images and blocks traversal, unowned sessi
   assert.equal(fileUrl.ok, true)
   assert.equal(Buffer.from(fileUrl.value.bytes, 'base64').equals(imgBytes), true)
 
-  const escapeLink = join(workDir, 'charts', 'escape-link.png')
-  symlinkSync(outsideFile, escapeLink)
-  const symlinkEscape = await call('markdown-image', { sessionId, path: './charts/escape-link.png' })
+  const escapeLink = linkTestImage(outsideFile, join(workDir, 'charts'), 'escape-link.png')
+  const symlinkEscape = await call('markdown-image', { sessionId, path: `./charts/${escapeLink}` })
   assert.deepEqual([symlinkEscape.ok, symlinkEscape.error.code], [false, 'bot/forbidden'])
 
+  // Keep the dangling link at the leaf. A linked parent is a different denial.
   const brokenOutsideLink = join(workDir, 'charts', 'dangling-outside.png')
-  symlinkSync(join(tmpdir(), `missing-outside-${Date.now()}`, 'secret.png'), brokenOutsideLink)
+  symlinkSync(join(root, 'missing-outside', 'secret.png'), brokenOutsideLink, process.platform === 'win32' ? 'junction' : 'file')
   const brokenTraversal = await call('markdown-image', { sessionId, path: './charts/dangling-outside.png' })
   assert.deepEqual([brokenTraversal.ok, brokenTraversal.error.code], [false, 'bot/not-found'])
 
@@ -1410,7 +1425,7 @@ test('markdown-image rejects an intermediate symlink inside an authorized worksp
   const realDir = join(workDir, 'real')
   mkdirSync(realDir, { recursive: true })
   writeFileSync(join(realDir, 'plot.png'), Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))
-  symlinkSync(realDir, join(workDir, 'link'), 'dir')
+  symlinkSync(realDir, join(workDir, 'link'), process.platform === 'win32' ? 'junction' : 'dir')
   rt.state.bots[chief].workDir = workDir
   const sessionId = (await call('state', {})).value.bots.find(bot => bot.id === chief).sessionId
   const result = await call('markdown-image', { sessionId, path: './link/plot.png' })
@@ -1651,8 +1666,8 @@ test('markdown-image keeps configured extra-folder roots anchored after symlink 
   const read = path => call('markdown-image', { sessionId: rt.chatOf(chief), path })
   assert.equal((await read(join(extra, 'plot.png'))).ok, true)
 
-  symlinkSync(join(outside, 'plot.png'), join(extra, 'escape.png'))
-  const childLink = await read(join(extra, 'escape.png'))
+  const childPath = linkTestImage(join(outside, 'plot.png'), extra, 'escape.png')
+  const childLink = await read(join(extra, childPath))
   rmSync(extra, { recursive: true })
   symlinkSync(outside, extra, 'junction')
   const rootLink = await read(join(extra, 'plot.png'))
@@ -1872,7 +1887,9 @@ test('markdown-image expands home links but limits default artifacts to the Anti
     writeFileSync(join(home, path), bytes)
   }
   writeFileSync(join(home, 'unrelated.png'), bytes)
-  symlinkSync(join(home, 'unrelated.png'), join(home, cli, '..', 'escape.png'))
+  mkdirSync(join(home, 'outside'))
+  writeFileSync(join(home, 'outside', 'plot.png'), bytes)
+  const escapePath = linkTestImage(join(home, 'outside', 'plot.png'), dirname(join(home, cli)), 'escape.png')
   rt.state.bots[chief].model = 'local-antigravity/default'
   const chatId = rt.chatOf(chief)
   const groupId = rt.sessionOfRoom(rt.state.rooms[room.id])
@@ -1886,7 +1903,7 @@ test('markdown-image expands home links but limits default artifacts to the Anti
   await assert.rejects(read(groupId, join(home, cli), writer.id), { code: 'bot/forbidden' })
   await assert.rejects(read(rt.chatOf(writer.id), join(home, cli), chief), { code: 'bot/forbidden' })
   await assert.rejects(read(chatId, '~/unrelated.png'), { code: 'bot/forbidden' })
-  await assert.rejects(read(chatId, '~/.gemini/antigravity-cli/brain/turn/escape.png'), { code: 'bot/forbidden' })
+  await assert.rejects(read(chatId, `~/.gemini/antigravity-cli/brain/turn/${escapePath}`), { code: 'bot/forbidden' })
 
   const extra = join(home, 'extra')
   mkdirSync(extra)

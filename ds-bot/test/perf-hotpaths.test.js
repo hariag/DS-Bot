@@ -263,7 +263,15 @@ test('workspace-search.js fast gitignore rules match semantics and still block e
   writeFileSync(join(outside, 'secret-target.txt'), 'secret')
   writeFileSync(join(wsDir, 'normal-target.txt'), 'ok')
   writeFileSync(join(wsDir, 'other.txt'), 'ok')
-  symlinkSync(join(outside, 'secret-target.txt'), join(wsDir, 'escape-target.txt'))
+  const escape = join(wsDir, 'escape-target.txt')
+  try {
+    symlinkSync(join(outside, 'secret-target.txt'), escape, 'file')
+  } catch (error) {
+    if (process.platform !== 'win32' || error.code !== 'EPERM') throw error
+    // Windows without file symlink privileges can still link the containing
+    // directory. Both the junction and its child match the search term.
+    symlinkSync(outside, escape, 'junction')
+  }
 
   const realRoot = realpathSync.native(wsDir)
   const searcher = createWorkspaceSearcher({
