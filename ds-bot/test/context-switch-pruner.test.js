@@ -632,12 +632,15 @@ test('P1-1: mid-turn condense recovers via trimmed transcript on size error, and
 // P1-4: Model-free toolResultPruner reclaims oversized tool outputs past lines.check
 //       and lines.hard with ZERO LLM compaction/steward calls
 // -----------------------------------------------------------------------------
+// The pinned runtime counts the system prompt and tool schemas, too. Keep the
+// check line (22,400) between the pruned (~19k) and original (~43k) estimates,
+// and the hard line (53,200) above both so only the idle check can defer pruning.
+const idlePruneContext = { contextWindow: 60_000, defaultMaxTokens: 4_000, checkRatio: 0.4 }
+
 test('P1-4: an idle check defers tool-result pruning to the next turn instead of writing outside one', async (t) => {
   const hugeToolOutput = 'LOG_LINE_0123456789 '.repeat(5_000) // ~100,000 chars (~25k tokens)
   const { root, agent, calls, runTurn, rt } = await bootRealDshBot(t, {
-    contextWindow: 50_000,
-    defaultMaxTokens: 4_000,
-    checkRatio: 0.4, // usable=46,000, check=18,400
+    ...idlePruneContext,
     withPruner: true,
     toolExecute: async () => hugeToolOutput,
     onTurn: (step) => {
@@ -823,9 +826,7 @@ const captureInfo = root => {
 test('P1-4: a Session whose idle check ran still loads through the DSH v4 reader', async (t) => {
   const hugeToolOutput = 'LOG_LINE_0123456789 '.repeat(5_000)
   const { root, agent, runTurn } = await bootRealDshBot(t, {
-    contextWindow: 50_000,
-    defaultMaxTokens: 4_000,
-    checkRatio: 0.4,
+    ...idlePruneContext,
     withPruner: true,
     toolExecute: async () => hugeToolOutput,
     onTurn: (step) => {
@@ -847,9 +848,7 @@ test('P1-4: the prune deferred by an idle check lands inside the next turn and t
   const first = 'LOG_LINE_0123456789 '.repeat(5_000)
   const second = 'SECOND_CHUNK_9876543210 '.repeat(4_000)
   const { root, agent, runTurn } = await bootRealDshBot(t, {
-    contextWindow: 50_000,
-    defaultMaxTokens: 4_000,
-    checkRatio: 0.4, // hard=43,700, so the second tool output pushes the part past it
+    ...idlePruneContext,
     withPruner: true,
     toolExecute: async ({ path }) => (path === 'second.log' ? second : first),
     onTurn: (step) => {
@@ -1823,9 +1822,11 @@ test('real DSH runtime: pruneToolResults returns busy quietly without steward ca
   const maintenanceGate = new Promise(resolve => { releaseMaintenance = resolve })
 
   const { rt, agent, calls, runTurn } = await bootRealDshBot(t, {
-    contextWindow: 20_000,
+    // The maintenance listener needs two model steps on the same part. Keep the
+    // ~19k request below hard (26,600), and the final 12k usage above check (9,800).
+    contextWindow: 30_000,
     defaultMaxTokens: 2_000,
-    checkRatio: 0.5,
+    checkRatio: 0.35,
     withPruner: true,
     prunerConfig: { thresholdChars: 100, headChars: 20, tailChars: 20 },
     toolExecute: async () => 'DATA '.repeat(600),

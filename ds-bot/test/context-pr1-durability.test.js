@@ -3163,6 +3163,15 @@ test('held recovery migrates group relay schedules when an earlier room-only rel
   assert.equal(host.state().switching['relay-1'], undefined, 'switching record clears after group schedule migration succeeds')
 })
 
+// Finish applying the Bot's saved defaults before simulating a Session picker.
+// Otherwise the debounced adapter sync can look like a second user choice
+// during recovery, or reset an unrelated rejection's explicit effort.
+async function bootEffortSession(t, options) {
+  const host = await bootRealDshBot(t, { withReasoning: true, ...options })
+  await host.rt.syncModels()
+  return host
+}
+
 test('#4057: a wire-level 400 rejection of the explicit off thinking level is repaired the same way', { timeout: process.platform === 'win32' ? 30_000 : 8_000 }, async (t) => {
   // claude-opus-5-5-style endpoint: `off` passes the adapter's level validation (the
   // model declares it), but the server rejects the wire form as a plain 400
@@ -3171,8 +3180,7 @@ test('#4057: a wire-level 400 rejection of the explicit off thinking level is re
   // admitted is never replayed, only unadmitted input is redriven (#4057).
   const failure = { code: 'INVALID_REQUEST', status: 400, message: 'claude-opus-5-5 requires adaptive thinking; omit thinking or use thinking.type=adaptive and output_config.effort' }
   const efforts = []
-  const { root, agent, calls } = await bootRealDshBot(t, {
-    withReasoning: true,
+  const { root, agent, calls } = await bootEffortSession(t, {
     withPersistence: true,
     onTurn: async (_step, req) => {
       efforts.push(req.reasoningEffort)
@@ -3180,6 +3188,7 @@ test('#4057: a wire-level 400 rejection of the explicit off thinking level is re
     },
   })
   const route = { provider: 'mock', model: 'm' }
+  const beforePick = agent.session.snapshotEvents().length
   agent.model.select({ ...route, reasoningEffort: 'off' })
   const message = createUserMessage({ content: [{ type: 'text', text: 'original input' }], source: { kind: 'user' } })
   agent.followup(message)
@@ -3189,7 +3198,7 @@ test('#4057: a wire-level 400 rejection of the explicit off thinking level is re
   // The input was already admitted into the conversation when the wire refused it, so
   // it is never silently duplicated; what heals is the selection itself.
   assert.deepEqual(efforts, ['off'], 'the failing off effort is never asked twice')
-  const events = agent.session.snapshotEvents()
+  const events = agent.session.snapshotEvents().slice(beforePick)
   const ends = events.filter(event => event.type === 'turn/end').map(event => event.data.reason)
   assert.deepEqual(ends.map(reason => reason.kind), ['error'])
   assert.equal(ends[0].error.code, failure.code)
@@ -3214,8 +3223,7 @@ test('#4057: a wire-level 400 rejection of the explicit off thinking level is re
   // A plain 400 on a positive effort is the user's own problem (endpoint shape, not the
   // level): it must NOT silently clear the effort the user picked.
   const failures2 = []
-  const { root: root2, agent: agent2 } = await bootRealDshBot(t, {
-    withReasoning: true,
+  const { root: root2, agent: agent2 } = await bootEffortSession(t, {
     onTurn: async (_step, req) => {
       failures2.push(req.reasoningEffort)
       return req.reasoningEffort === 'high' ? { error: failure } : { text: 'would clear' }
@@ -3240,8 +3248,7 @@ test('#4057: a wire-level 400 rejection of the explicit off thinking level is re
     { code: 'INVALID_REQUEST', status: 400, message: 'max_tokens value is too large for this model' },
   ]) {
     const asked = []
-    const { root: root3, agent: agent3 } = await bootRealDshBot(t, {
-      withReasoning: true,
+    const { root: root3, agent: agent3 } = await bootEffortSession(t, {
       onTurn: async (_step, req) => {
         asked.push(req.reasoningEffort)
         return { error: unrelated }
@@ -3357,8 +3364,7 @@ test('#4057: a degraded checkpoint chain recovers when its first off ask is reje
 // -----------------------------------------------------------------------------
 test('#4057 review: a proven off refusal suppresses the level durably until the user picks again', { timeout: 8_000 }, async (t) => {
   const failure = { code: 'INVALID_REQUEST', status: 400, message: 'claude-opus-5-5 requires adaptive thinking; omit thinking or use thinking.type=adaptive and output_config.effort' }
-  const { rt, agent } = await bootRealDshBot(t, {
-    withReasoning: true,
+  const { rt, agent } = await bootEffortSession(t, {
     onTurn: async (_step, req) => (req.reasoningEffort === 'off' ? { error: failure } : { text: 'recovered' }),
   })
   const route = { provider: 'mock', model: 'm' }
@@ -3393,7 +3399,7 @@ test('#4057 review: a proven off refusal suppresses the level durably until the 
 // default, which no equality check can see. The per-session write generation is the
 // only witness.
 // -----------------------------------------------------------------------------
-test('#4057 review: a user selection during the recovery wait suppresses the step-up', { timeout: 12_000 }, async (t) => {
+test('#4057 review: a user selection during the recovery wait suppresses the step-up', { timeout: process.platform === 'win32' ? 30_000 : 12_000 }, async (t) => {
   const failure = { code: 'INVALID_REQUEST', status: 400, message: 'claude-opus-5-5 requires adaptive thinking; omit thinking or use thinking.type=adaptive and output_config.effort' }
   const route = { provider: 'mock', model: 'm' }
 
@@ -3402,8 +3408,7 @@ test('#4057 review: a user selection during the recovery wait suppresses the ste
   //    tracking, `sameSelection(live, route)` is true and the recovery would overwrite it
   //    with 'low'; with generation tracking, it stays `{ ...route }` (#4057 review P2).
   {
-    const { root, rt, agent } = await bootRealDshBot(t, {
-      withReasoning: true,
+    const { root, rt, agent } = await bootEffortSession(t, {
       effortsList: [{ id: 'off', name: 'Off' }, { id: 'low', name: 'Low' }, { id: 'high', name: 'High' }],
       onTurn: async (_step, req) => (req.reasoningEffort === 'off' ? { error: failure } : { text: 'recovered' }),
     })
@@ -3431,8 +3436,7 @@ test('#4057 review: a user selection during the recovery wait suppresses the ste
   //    `model/selection` without going through `rt.selectSessionModel`) and lands back
   //    on the byte-identical default `{ ...route }`: generation still advances.
   {
-    const { root, rt, agent } = await bootRealDshBot(t, {
-      withReasoning: true,
+    const { root, rt, agent } = await bootEffortSession(t, {
       effortsList: [{ id: 'off', name: 'Off' }, { id: 'low', name: 'Low' }, { id: 'high', name: 'High' }],
       onTurn: async (_step, req) => (req.reasoningEffort === 'off' ? { error: failure } : { text: 'recovered' }),
     })
@@ -3454,8 +3458,7 @@ test('#4057 review: a user selection during the recovery wait suppresses the ste
   // 3. `selectOnAgent` in-flight awaiting `sessions.flush()` when `compatWrite` resolves:
   //    generation must already have advanced before `selectOnAgent` / `sessions.flush()`.
   {
-    const { root, rt, agent } = await bootRealDshBot(t, {
-      withReasoning: true,
+    const { root, rt, agent } = await bootEffortSession(t, {
       effortsList: [{ id: 'off', name: 'Off' }, { id: 'low', name: 'Low' }, { id: 'high', name: 'High' }],
       onTurn: async (_step, req) => (req.reasoningEffort === 'off' ? { error: failure } : { text: 'recovered' }),
     })
@@ -3502,8 +3505,7 @@ test('#4057 review: a user selection during the recovery wait suppresses the ste
 
   // 4. Undisturbed, the same recovery does step up.
   {
-    const { rt: rt2, agent: agent2 } = await bootRealDshBot(t, {
-      withReasoning: true,
+    const { rt: rt2, agent: agent2 } = await bootEffortSession(t, {
       effortsList: [{ id: 'off', name: 'Off' }, { id: 'low', name: 'Low' }, { id: 'high', name: 'High' }],
       onTurn: async (_step, req) => (req.reasoningEffort === 'off' ? { error: failure } : { text: 'recovered' }),
     })
@@ -3524,8 +3526,7 @@ test('#4057 review P1-4: failed compatWrite never writes durable effortRefusals 
   const route = { provider: 'mock', model: 'm' }
 
   for (const mode of ['returns-false', 'throws']) {
-    const { root, rt, agent } = await bootRealDshBot(t, {
-      withReasoning: true,
+    const { root, rt, agent } = await bootEffortSession(t, {
       effortsList: [{ id: 'off', name: 'Off' }, { id: 'low', name: 'Low' }, { id: 'high', name: 'High' }],
       onTurn: async (_step, req) => (req.reasoningEffort === 'off' ? { error: failure } : { text: 'recovered' }),
     })
