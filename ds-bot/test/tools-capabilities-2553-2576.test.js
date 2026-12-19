@@ -978,6 +978,7 @@ test('#2553 P1-5 real DSH PtcExecutor root: local-agent bridge discovers and exe
       const events = []
       const agent = {
         id: 'ptc-bot',
+        options: { provider: 'local-acp-fake', model: 'default' },
         session: {
           id: 'ptc-bot',
           header: { cwd: process.cwd() },
