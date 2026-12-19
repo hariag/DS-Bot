@@ -75,7 +75,7 @@ async function startRealContract({ config = {}, services = {}, profileName = 'de
     return response.json()
   }
 
-  const toolNames = () => root.tools.schemas(agent).map(schema => schema.name)
+  const toolNames = () => root.tools.getAll(agent).map(tool => tool.name)
 
   const stop = async () => {
     scope.dispose()
