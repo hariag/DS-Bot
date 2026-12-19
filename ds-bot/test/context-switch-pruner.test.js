@@ -1814,6 +1814,42 @@ test('real DSH runtime: consecutive idle overflow switches without user input ar
   assert.equal(calls.filter(c => c.kind === 'note').length, 0, 'overflow switches must not invoke writeNote')
 })
 
+test('real DSH runtime: a bare handoff above the hard line does not loop and fresh input still runs', { timeout: 45_000 }, async (t) => {
+  // A small context can stay above hard from the fixed prompt alone, even
+  // when the new part only acknowledges its handoff and never calls a tool.
+  const { root, rt, agent, calls, runTurn } = await bootRealDshBot(t, {
+    contextWindow: 20_000,
+    defaultMaxTokens: 2_000,
+    checkRatio: 0.5,
+    prunerConfig: { thresholdChars: 100, headChars: 20, tailChars: 20 },
+    toolExecute: async () => 'DATA '.repeat(600),
+    onTurn: async (step) => {
+      if (step === 1) return { toolCall: { id: 'tc-small', name: 'inspect_file', args: { path: 'big.log' } }, usage: { inputTokens: 4_000, outputTokens: 50 } }
+      return { text: 'Inspected.', usage: { inputTokens: 12_000, outputTokens: 100 } }
+    },
+  })
+  let acknowledged
+  root.on('agent/status', ({ agent: current, status }) => {
+    if (status !== 'idle' || acknowledged !== undefined) return
+    const last = current.session.snapshotEvents().findLast(event => event.type === 'assistant/message')
+    if (last?.data?.message?.content?.some(block => block.text === HANDOFF_ACK)) acknowledged = current
+  })
+  await runTurn('Trigger a hard-line switch.', agent)
+  assert.equal(await waitFor(() => acknowledged !== undefined), true, 'the resumed turn should finish and open a quiet part')
+  assert.ok(rt.sessionTokens(acknowledged.session) >= 17_100, 'the handoff alone is past the hard line')
+  await new Promise(resolve => setTimeout(resolve, 250))
+  assert.equal(rt.chatOf('m1'), acknowledged.id, 'an acknowledgement must not trigger another switch')
+  assert.equal(rt.isSwitchingPart(acknowledged.id), false)
+
+  const freshInput = 'A fresh user request.'
+  await runTurn(freshInput, acknowledged)
+  const handled = calls.filter(c => c.kind === 'turn' && c.messages.some(m =>
+    m.role === 'user' && m.content?.some(block => block.text === freshInput)))
+  assert.equal(handled.length, 1, 'the model must receive the new user input exactly once')
+  const lastEnd = acknowledged.session.snapshotEvents().findLast(event => event.type === 'turn/end')
+  assert.equal(lastEnd?.data?.reason?.kind, 'completed')
+})
+
 test('real DSH runtime: pruneToolResults returns busy quietly without steward call when ReactLoopAgent is in maintenance', async (t) => {
   const warnings = []
   let holdMaintenance

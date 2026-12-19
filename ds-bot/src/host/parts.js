@@ -6536,6 +6536,9 @@ export function install(rt) {
     const midTurnSoft = capIsBinding ? Math.min(Math.floor(lines.check * 1.5), lines.hard) : lines?.hard
     if (lines !== undefined && tokens !== undefined && (tokens < lines.hard || payload.step === 1)) hardPreStepBackoff.delete(agent.id)
     if (lines === undefined || tokens === undefined || tokens < midTurnSoft || !grown(agent.id, tokens, lines) || readOnly()) return next()
+    // The first real input after a silent handoff is still in payload.messages.
+    // Repacking the acknowledgement would just move that input to another full part.
+    if (payload.step === 1 && onlyHandoffAck(agent.session, lastTurnEnd(agent))) return next()
     // When an explicit binding checkTokens cap lowers check well below hard, condense
     // in place past the mid-turn soft line without tearing down the active turn.
     if (tokens < lines.hard) {
@@ -7003,8 +7006,10 @@ export function install(rt) {
   // past it.
   async function checkContext(agent) {
     if (switches.has(agent.id) || freshParts.has(agent.id) || checking.has(agent.id) || readOnly()) return
-    if (lastTurnEnd(agent)?.data?.reason?.kind === 'error') return
+    const end = lastTurnEnd(agent)
+    if (end?.data?.reason?.kind === 'error') return
     if (localPart(agent.session)) return checkLocal(agent)
+    if (onlyHandoffAck(agent.session, end)) return
     // Twice in a row stopped by the route's window (nothing written, or a short answer
     // far below any real output limit): the request is over the window the route really
     // has, so the same size is not sent again. The part moves on the way an overflow
@@ -7160,6 +7165,31 @@ export function install(rt) {
     } finally {
       checking.delete(agent.id)
     }
+  }
+
+  // A fixed acknowledgement adds no work to condense. In small windows its
+  // prompt alone can exceed hard, and condensing it hides the handoff from
+  // canMakeRoom, so each fresh part would immediately start another one.
+  function onlyHandoffAck(session, end) {
+    if (end?.data?.turn !== 1 || end.data.reason?.kind !== 'completed') return false
+    let handoff = false
+    let acknowledged = false
+    for (let seq = end.seq - 1; seq >= Math.max(0, end.seq - 200); seq -= 1) {
+      const event = session.eventAt(seq)
+      if (event?.type === 'turn/start') return handoff && acknowledged
+      if (event?.type === 'turn/end' || event?.type === 'tool/result') return false
+      if (event?.type === 'assistant/message') {
+        const content = event.data?.message?.content
+        if (acknowledged || content?.length !== 1 || content[0]?.text !== HANDOFF_ACK) return false
+        acknowledged = true
+      }
+      if (event?.type === 'user/message' && !isContextOnlySource(event.data?.source)) {
+        const source = event.data?.source
+        if (source?.kind !== SOURCE_KIND || source.handoff !== true || source.resume === true) return false
+        handoff = true
+      }
+    }
+    return false
   }
 
   // The newest turn/end among the Session's last events in memory.
