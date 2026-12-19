@@ -236,7 +236,7 @@
       "dsh-0.3.0-rc.3",
       "dsh-0.3.0-rc.4"
     ],
-    "forkCommit": "7779b349dc8c47781541b8ac5ae556fa2b6e030e"
+    "forkCommit": "38f584ee7e3c2befc6066c4f841de12fb7e4c62d"
   },
   "overrides": {
     "@deepseek-ai/cordis-plugin-group": "1.2.1",
