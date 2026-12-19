@@ -116,7 +116,17 @@ export function install(rt) {
   // permissions or the team, so neither those folders nor one that holds them is allowed.
   // The workspace exception covers only a workspace lying inside the data root (the
   // plugin's default does): one that holds or is a data root does not open it up.
-  async function guarded(path) {
+  async function guarded(path, { movingTeam = false } = {}) {
+    if (movingTeam) {
+      // Recheck the destination without trusting a link at the old team path.
+      // Only the plugin's own default can lie inside its data.
+      const roots = await Promise.all(dataRoots().map(real))
+      if (roots.some(data => within(data, path))) return true
+      if (!roots.some(data => within(path, data))) return false
+      const fallback = resolve(defaultTeamFolder())
+      const own = join(await realBeyond(dirname(fallback)), basename(fallback))
+      return path !== own || await realBeyond(fallback) !== own
+    }
     const team = await realTeam()
     for (const root of dataRoots()) {
       const data = await real(root)
@@ -168,16 +178,7 @@ export function install(rt) {
     const text = unquote(input)
     const expanded = expandHome(text)
     if (text === '' || !isAbsolute(expanded)) throw new Error(`Give the full path of the folder, not ${text}`)
-    // The plugin's own default lies in DSH's data, and going back to it stays possible: that
-    // folder itself, not where a link put in its place leads.
-    const fallback = resolve(defaultTeamFolder())
-    const own = join(await realBeyond(dirname(fallback)), basename(fallback))
-    const holdsData = async (path) => {
-      const roots = await Promise.all(dataRoots().map(real))
-      if (roots.some(data => within(data, path))) return true
-      if (path === own && await realBeyond(fallback) === own) return false
-      return roots.some(data => within(path, data))
-    }
+    const holdsData = path => guarded(path, { movingTeam: true })
     // A folder to be made counts where it would be made: a link above it can lead into the data.
     if (await holdsData(await realBeyond(resolve(expanded)))) throw new Error(`${text} holds DeepSeek Harness data, so it cannot be the team workspace`)
     await mkdir(expanded, { recursive: true })

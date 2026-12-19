@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { cpSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { cpSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { registerHooks } from 'node:module'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
@@ -328,6 +328,46 @@ async function createRealDshHost(t, {
     holdStarted,
   }
 }
+
+test('a relocated team folder reuses the physical workspace before creating a new part', async t => {
+  const { root, rt, workspace, teamDir, baseDir } = await createRealDshHost(t, { workingDirectory: true })
+  await rt.load()
+  rt.defaultTeamFolder = () => teamDir
+  rt.state.workspaceId = workspace.id
+  const target = join(baseDir, 'relocated')
+  renameSync(teamDir, target)
+  symlinkSync(target, teamDir, process.platform === 'win32' ? 'junction' : 'dir')
+  const canonical = await root.workspaceRegistry.create(realpathSync(target), 'Moved team')
+  const before = [...workspace.sessionIds]
+  const id = await rt.ensureWorkspace()
+  assert.equal(id, canonical.id)
+  assert.equal(rt.state.workspaceId, id)
+  const created = await rt.createManagedSession({ workspaceId: id })
+  assert.ok(canonical.sessionIds.includes(created.sessionId))
+  assert.deepEqual(workspace.sessionIds, before)
+  assert.equal(await rt.ensureWorkspace(), id)
+})
+
+test('a moved team folder registers once and cannot follow a junction into protected data', async t => {
+  const { root, rt, workspace, teamDir, baseDir } = await createRealDshHost(t, { workingDirectory: true })
+  await rt.load()
+  rt.defaultTeamFolder = () => teamDir
+  rt.state.workspaceId = workspace.id
+  const target = join(baseDir, 'new-target')
+  renameSync(teamDir, target)
+  symlinkSync(target, teamDir, process.platform === 'win32' ? 'junction' : 'dir')
+  const ids = await Promise.all([rt.ensureWorkspace(), rt.ensureWorkspace()])
+  assert.equal(ids[0], ids[1])
+  assert.notEqual(ids[0], workspace.id)
+  assert.equal(root.workspaceRegistry.get(ids[0]).path, realpathSync(target))
+  const protectedDir = join(rt.home, 'protected')
+  mkdirSync(protectedDir, { recursive: true })
+  renameSync(target, join(baseDir, 'saved'))
+  symlinkSync(protectedDir, target, process.platform === 'win32' ? 'junction' : 'dir')
+  await assert.rejects(rt.ensureWorkspace(), /protected or private/)
+  assert.equal(rt.state.workspaceId, ids[0])
+  assert.equal(await root.workspaceRegistry.resolveByPath(protectedDir), undefined)
+})
 
 let nextReqId = 0
 const sendUser = (root, sessionId, text) => root.sessionController.prompt({
