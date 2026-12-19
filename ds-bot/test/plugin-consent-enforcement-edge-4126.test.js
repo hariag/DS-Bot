@@ -98,7 +98,13 @@ test('symlink escape still fails closed and disables the bundle in the profile w
   writeFileSync(join(outside, 'secret.txt'), 'secret')
   const dir = tempDir(t, 'ds-bot-edge-symlink-')
   writeFileSync(join(dir, 'index.js'), 'export const rev = 1\n')
-  symlinkSync(join(outside, 'secret.txt'), join(dir, 'escape.txt'))
+  const escape = join(dir, 'escape.txt')
+  try {
+    symlinkSync(join(outside, 'secret.txt'), escape)
+  } catch (error) {
+    if (process.platform !== 'win32' || error.code !== 'EPERM') throw error
+    symlinkSync(outside, escape, 'junction')
+  }
 
   const bundles = new Map([['symlink-pkg', profileBundle('symlink-pkg', dir)]])
   const calls = []
