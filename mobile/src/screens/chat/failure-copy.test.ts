@@ -83,12 +83,12 @@ test('the failure card reason unwraps host JSON payloads and localizes in Chines
   assert.equal(roundEventText('Beacon', 'failed', '429 Too Many Requests', 'RATE_LIMIT'), 'Beacon 无法回答：模型请求太频繁')
   assert.equal(roundEventText('Beacon', 'failed', undefined, 'NO_ADAPTER'), 'Beacon 无法回答：这个 Bot 使用的模型服务已不存在')
   assert.equal(roundEventText('Beacon', 'failed', '400 Bad Request', 'INVALID_REQUEST'), 'Beacon 无法回答：模型服务拒绝了请求')
-  assert.equal(roundEventText('Beacon', 'failed', 'Invalid api_key sk-secret', 'AUTH'), 'Beacon 无法回答：API 密钥无效')
-  assert.equal(roundEventText('Beacon', 'failed', 'Invalid api_key sk-secret', 'SERVER', 401), 'Beacon 无法回答：API 密钥无效')
+  assert.equal(roundEventText('Beacon', 'failed', 'Invalid api_key sk-secret', 'AUTH'), 'Beacon 无法回答：模型服务拒绝了这次请求')
+  assert.equal(roundEventText('Beacon', 'failed', 'Invalid api_key sk-secret', 'SERVER', 401), 'Beacon 无法回答：模型服务未接受当前凭据')
   assert.equal(roundEventText('Beacon', 'failed', undefined, undefined), 'Beacon 无法回答')
   setLang('en')
   assert.equal(roundEventText('Beacon', 'failed', '400 Bad Request', 'INVALID_REQUEST'), 'Beacon could not answer: The model service refused the request')
-  assert.equal(roundEventText('Beacon', 'failed', 'Invalid api_key sk-secret', 'AUTH'), 'Beacon could not answer: The API key was rejected')
+  assert.equal(roundEventText('Beacon', 'failed', 'Invalid api_key sk-secret', 'AUTH'), 'Beacon could not answer: The model service denied access to this request')
   assert.equal(roundEventText('Beacon', 'failed', undefined, undefined), 'Beacon could not answer')
   setLang('zh')
   assert.equal(failureReasonText(undefined, 'LOCAL_AGENT_EXIT'), '本地 Agent 意外退出')
@@ -232,4 +232,25 @@ test('blockedActions enables key, topUp, and newPart appropriately', () => {
   assert.equal(failureText('CONTEXT_WINDOW_EXCEEDED', '总助理', 'DeepSeek'), 'This conversation no longer fits in the context window. Start a new part to continue.')
   assert.equal(failureText('RATE_LIMIT', '总助理', 'OpenAI', 429), 'Too many requests (429). Wait a moment, then try again.')
   setLang('system')
+})
+
+test('round failure labels distinguish explicit unauthorized from denied access without rendering provider details', () => {
+  const external = 'synthetic credential detail'
+  try {
+    for (const [lang, unauthorized, accessDenied] of [
+      ['en', 'The model service did not accept the current credentials', 'The model service denied access to this request'],
+      ['zh', '模型服务未接受当前凭据', '模型服务拒绝了这次请求'],
+    ] as const) {
+      setLang(lang)
+      assert.equal(failureReasonText(external, 'HTTP_401'), unauthorized)
+      assert.equal(failureReasonText(external, 'SERVER', 401), unauthorized)
+      assert.equal(failureReasonText(external, 'AUTH'), accessDenied)
+      assert.equal(failureReasonText(external, 'HTTP_403'), accessDenied)
+      assert.equal(failureReasonText(external, 'SERVER', 403), accessDenied)
+      for (const [code, status] of [['HTTP_401', undefined], ['AUTH', undefined], ['SERVER', 401], ['SERVER', 403]] as const) {
+        assert.equal(cardFailureReasonText(external, code, status), '')
+      }
+      assert.notEqual(failureReasonText(undefined, 'CONTENT_REFUSED', 403), accessDenied)
+    }
+  } finally { setLang('system') }
 })
