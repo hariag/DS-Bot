@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -64,7 +64,9 @@ function start({ presets = ROSTER, team = TEAM, home: reuse } = {}) {
   const archived = []
   const agents = new Map()
   const sent = []
-  const teamPath = join(home, 'workspace')
+  const workspace = join(home, 'workspace')
+  mkdirSync(workspace, { recursive: true })
+  const teamPath = realpathSync.native(workspace)
   // Session ids keep growing across a restart on the same home, so a reused id is never
   // mistaken for a part the earlier host made.
   let sessions = reuse === undefined ? 0 : 100
