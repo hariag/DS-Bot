@@ -11,6 +11,7 @@ import { serviceOf } from '../services.js'
 import { splitRef } from '../text.js'
 import { output, toolSchemasByName, toolSchemasOf } from '../tools.js'
 import { LocalAgentAdapter } from './adapter.js'
+import { isMountedMcpTool } from './mcp-tool-scope.js'
 import { AcpEngine } from './acp.js'
 import { CodexEngine } from './codex.js'
 import { ClaudeEngine } from './claude.js'
@@ -575,9 +576,14 @@ export function install(rt, {
       // `notifications/tools/list_changed` immediately serves fresh tools/list
       // without waiting for the next adapter.stream() turn.
       const names = new Set([...rt.teamTools.map(def => def.name), 'approve_agent_action', ...BRIDGED_HARNESS_TOOLS])
+      const botId = sessionId !== undefined && rt.isBotSession(sessionId) ? rt.selfOf(sessionId) : undefined
+      const prefixes = botId ? (rt.capabilityMcpPrefixesFor?.(sessionId) ?? []) : []
+      const denied = name => rt.isPluginToolBlockedForBot?.(botId, name) === true
+        || (rt.connectorOffFor?.(botId) ?? []).some(prefix => prefix && name.startsWith(prefix))
+      const allowed = name => names.has(name) || isMountedMcpTool(name, prefixes, denied)
       const liveAgent = sessionId === undefined ? undefined : ctx.get?.('agents')?.get?.(sessionId)
       const live = liveAgent === undefined ? undefined : toolSchemasOf(ctx, liveAgent)
-      if (live !== undefined) return live.filter(tool => names.has(tool.name))
+      if (live !== undefined) return live.filter(tool => allowed(tool.name))
       // Under a PTC root whose bulk enumeration returns only `run_code` (or throws),
       // probe the registry per bridged tool name so Agent-scoped registrations and
       // restrictions remain authoritative (#2553).
@@ -585,7 +591,7 @@ export function install(rt, {
         const probed = toolSchemasByName(ctx, liveAgent, names)
         if (probed !== undefined && probed.length > 0) return probed
       }
-      const fromOptions = (options?.tools ?? []).filter(tool => names.has(tool.name))
+      const fromOptions = (options?.tools ?? []).filter(tool => allowed(tool.name))
       if (fromOptions.length > 0) return fromOptions
       // Last resort under a PTC-only stream (`options.tools === [run_code]`) when
       // the host cannot enumerate or look up bound tools by name: project the Bot's

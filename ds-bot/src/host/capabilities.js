@@ -2533,6 +2533,19 @@ export function install(rt) {
     ensureCapabilities,
     beginVisibleCapabilities,
     expandCapabilities: names => expandCapabilityNames(names, library()),
+    // Only expose namespaces mounted for this exact session. Catalog entries,
+    // pending connections and mounts belonging to other Agents are excluded.
+    capabilityMcpPrefixesFor: sessionId => {
+      const agent = agents.get(sessionId)?.deref()
+      if (!agent) return []
+      const bot = botOfSession(sessionId)
+      if (!bot) return []
+      const desired = desiredFor(agent, bot)
+      return [...(mounts.get(agent) ?? [])].flatMap(([name, mount]) => (
+        mount.active && mount.settled && desired.has(name) && own(library(), name)?.kind === 'mcp'
+          ? [`mcp__${name}__`] : []
+      ))
+    },
     changeCapabilityAttachment: changeAttachment,
     usePack,
     dropPack,

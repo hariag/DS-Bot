@@ -3842,6 +3842,8 @@ export function install(rt) {
     return Number.isFinite(configured) && configured > 0 ? configured : SESSION_SKILL_TIMEOUT_MS
   }
   const isLocalAgentBot = candidate => rt.isLocalAgentRef?.(candidate?.model ?? candidate?.appliedModel) === true
+  const localCapabilityUnavailable = (item, byName) => item.kind === 'skill'
+    || (item.kind === 'pack' && (item.items ?? []).some(name => byName.get(name)?.kind === 'skill'))
   const formatCapabilityStatus = (status, includeError = true) => (status
     ? ` (${status.state}${includeError && status.error ? `: ${status.error}` : ''})`
     : '')
@@ -3870,7 +3872,7 @@ export function install(rt) {
       const alwaysNames = candidate.capabilities ?? []
       const catalogNames = candidate.packs ?? []
       if (alwaysNames.includes(item.name)) {
-        const statusText = local
+        const statusText = local && localCapabilityUnavailable(item, byName)
           ? ' (unavailable on local-agent Bots)'
           : formatCapabilityStatus(allStatuses[candidate.id]?.[item.name], includeError)
         attached.push(`${label}${statusText}`)
@@ -3880,21 +3882,21 @@ export function install(rt) {
           return pack?.kind === 'pack' && (pack.items ?? []).includes(item.name)
         })
         if (viaAlways.length > 0) {
-          const viaSuffix = local
+          const viaSuffix = local && item.kind === 'skill'
             ? `via ${viaAlways.join(', ')}; unavailable on local-agent Bots`
             : `via ${viaAlways.join(', ')}`
           attached.push(`${label} (${viaSuffix})`)
         }
       }
       if (catalogNames.includes(item.name)) {
-        catalog.push(local ? `${label} (unavailable on local-agent Bots)` : label)
+        catalog.push(local && localCapabilityUnavailable(item, byName) ? `${label} (unavailable on local-agent Bots)` : label)
       } else if (item.kind !== 'pack') {
         const viaCatalog = [...new Set(catalogNames)].filter((packName) => {
           const pack = byName.get(packName)
           return pack?.kind === 'pack' && (pack.items ?? []).includes(item.name)
         })
         if (viaCatalog.length > 0) {
-          const viaSuffix = local
+          const viaSuffix = local && item.kind === 'skill'
             ? `via ${viaCatalog.join(', ')}; unavailable on local-agent Bots`
             : `via ${viaCatalog.join(', ')}`
           catalog.push(`${label} (${viaSuffix})`)
@@ -4476,7 +4478,7 @@ export function install(rt) {
         const header = `Capabilities for ${currentTarget.name}${currentTarget.id === self ? ' (you)' : ''}:`
         if (attachedItems.length === 0 && catalogItems.length === 0 && extraSkills.length === 0 && skillFailures.length === 0) {
           return localTarget
-            ? `${header}\nNone attached or in catalog. (Shared DS Bot capabilities and host session skills are unavailable on local-agent Bots.)`
+            ? `${header}\nNone attached or in catalog. Host session skills are unavailable on local-agent Bots.`
             : `${header}\nNone attached or in catalog.`
         }
         const sections = [header]
@@ -4489,7 +4491,7 @@ export function install(rt) {
           for (const item of attachedItems) {
             const extra = formatCapabilityExtra(item, freshByName)
             const builtin = item.builtin ? '; built in, catalog only' : ''
-            const st = localTarget
+            const st = localTarget && localCapabilityUnavailable(item, freshByName)
               ? '; unavailable on local-agent Bots'
               : formatCapabilityStatus(freshStatuses[item.name], includeError)
             sections.push(`- ${item.name} (${item.kind})${item.description ? ` — ${item.description}` : ''}${extra}${builtin}${st}`)
@@ -4501,7 +4503,7 @@ export function install(rt) {
             const extra = formatCapabilityExtra(item, freshByName)
             const builtin = item.builtin ? '; built in, catalog only' : ''
             let loadedSuffix = ''
-            if (localTarget) {
+            if (localTarget && localCapabilityUnavailable(item, freshByName)) {
               loadedSuffix = '; unavailable on local-agent Bots'
             } else {
               const parts = []
