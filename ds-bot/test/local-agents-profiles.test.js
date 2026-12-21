@@ -1003,6 +1003,7 @@ test('updating or removing a profile during an active reply fails the stream exp
     botOf: () => undefined,
     roomOf: () => undefined,
     selfOf: () => undefined,
+    isBotSession: () => false,
     groupOwners: new Map(),
     resolveAgent: async () => ({ session: { header: { cwd: root } } }),
     teamFolder: () => root,
