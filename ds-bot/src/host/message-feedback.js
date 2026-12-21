@@ -31,8 +31,16 @@ function requireMessageId(body) {
   return messageId
 }
 
+const FEEDBACK_REJECT_CODES = new Set([
+  'session/not-found',
+  'session/agent-busy',
+  'session/writer-held',
+  'gateway/internal',
+])
+
 function serializeFeedbackError(err) {
-  const code = typeof err?.code === 'string' && err.code !== '' ? err.code : 'INTERNAL'
+  const code = err?.code === 'session/not-found' ? 'session-not-found'
+    : typeof err?.code === 'string' && err.code !== '' ? err.code : 'INTERNAL'
   const out = { code }
   if (typeof err?.message === 'string' && err.message !== '') out.message = err.message
   if (err && Object.hasOwn(err, 'current')) out.current = err.current
@@ -43,12 +51,14 @@ function serializeFeedbackError(err) {
   return out
 }
 
-async function callFeedback(service, method, request) {
+// DSH 0.3.0 rejects resolution failures (not-found, agent-busy, writer-held, gateway/internal)
+// instead of returning `{ ok: false, error }` envelopes. Normalize all four uniformly.
+async function feedbackResult(fn) {
   try {
-    return await service[method](request)
+    return await fn()
   } catch (error) {
-    if (error?.isDSHRemoteError !== true || error.code !== 'session/not-found') throw error
-    return { ok: false, error: { code: 'session-not-found', sessionId: request.sessionId } }
+    if (!FEEDBACK_REJECT_CODES.has(error?.code)) throw error
+    return { ok: false, error }
   }
 }
 
@@ -90,13 +100,13 @@ export function install(rt) {
         if (typeof service?.list !== 'function') {
           return { available: false, items: [] }
         }
-        const res = await callFeedback(service, 'list', { sessionId })
+        const res = await feedbackResult(() => service.list({ sessionId }))
         if (!res?.ok) {
-          // A new Classic session can be named before the engine creates its log.
-          if (res?.error?.code === 'session-not-found') {
+          // A newly opened blank classic session has no persisted log yet, but the service is available.
+          if (res?.error?.code === 'session-not-found' || res?.error?.code === 'session/not-found') {
             return { available: true, items: [] }
           }
-          throw refused(res?.error?.message ?? 'Could not load message feedback')
+          throw refused(res?.error?.message ?? 'Could not load message feedback', typeof res?.error?.code === 'string' && res.error.code !== '' ? res.error.code : 'bot/refused')
         }
         return {
           available: true,
@@ -122,7 +132,7 @@ export function install(rt) {
           if (!VALID_CATEGORIES.has(body.category)) throw invalid('Unknown feedback category')
           req.category = body.category
         }
-        const res = await callFeedback(service, 'put', req)
+        const res = await feedbackResult(() => service.put(req))
         if (res?.ok) return { ok: true, item: res.value }
         return { ok: false, error: serializeFeedbackError(res?.error) }
       }
@@ -136,7 +146,7 @@ export function install(rt) {
         const messageId = requireMessageId(body)
         const ifVersion = typeof body.ifVersion === 'string' && body.ifVersion !== '' ? body.ifVersion : ''
         if (ifVersion === '') throw invalid('A feedback version is required')
-        const res = await callFeedback(service, 'delete', { sessionId, messageId, ifVersion })
+        const res = await feedbackResult(() => service.delete({ sessionId, messageId, ifVersion }))
         if (res?.ok) return { ok: true, absent: true }
         return { ok: false, error: serializeFeedbackError(res?.error) }
       }

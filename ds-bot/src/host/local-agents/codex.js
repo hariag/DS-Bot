@@ -594,10 +594,13 @@ export class CodexEngine {
     }
   }
 
-  async prompt(thread, blocks, { signal, effort, onDispatch } = {}) {
+  async prompt(thread, blocks, { signal, effort, onBeforeSend, onDispatch } = {}) {
     await this.waitForInterrupt(thread, signal)
     const peer = await this.ensure()
     signal?.throwIfAborted()
+    if (thread.dead === true || thread.forgotten === true) {
+      throw Object.assign(new Error(`${this.engine.name} session closed`), { code: 'LOCAL_AGENT_EXIT' })
+    }
     thread.awaitingFirstPrompt = false
     const params = {
       threadId: thread.threadId,
@@ -611,9 +614,17 @@ export class CodexEngine {
     // the wire so we still learn `turnId` and send `turn/interrupt` instead of
     // orphaning an active turn on Codex. All start/abort state is scoped to
     // `start` so a late reply can never clobber a newer turn.
+    const reqOpts = {
+      timeout: 0,
+      onBeforeSend,
+      onSent: onDispatch === undefined ? undefined : () => {
+        if (start.aborted || signal?.aborted || thread.dead === true || thread.forgotten === true) return
+        onDispatch()
+      },
+    }
     const startTurn = async () => {
       try {
-        return await peer.request('turn/start', params, { timeout: 0, onSent: onDispatch })
+        return await peer.request('turn/start', params, reqOpts)
       } catch (error) {
         if (effort === undefined || start.aborted || signal?.aborted === true || !unsupportedReasoningEffort(error)) throw error
         const supported = thread.model === undefined ? [] : await this.advertisedReasoningEfforts(thread.model)
@@ -624,7 +635,7 @@ export class CodexEngine {
         return await peer.request('turn/start', {
           ...params,
           ...(fallback === undefined ? { effort: undefined } : { effort: fallback }),
-        }, { timeout: 0, onSent: onDispatch })
+        }, reqOpts)
       }
     }
     const handled = startTurn().then((reply) => {
@@ -806,6 +817,15 @@ export class CodexEngine {
       return thread.pendingInterrupt?.promise
     }
     return this.cancelTurnId(thread, turnId)
+  }
+
+  hasPendingCancel(thread) {
+    return thread !== undefined && (
+      thread.pendingInterrupt !== undefined
+      || thread.interruptFailed === true
+      || thread.pendingStart?.aborted === true
+      || thread.compactionCancel !== undefined
+    )
   }
 
   // The adapter stopped reading this thread: a later open starts a new queue, or
