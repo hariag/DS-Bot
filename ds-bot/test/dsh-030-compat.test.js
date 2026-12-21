@@ -2,7 +2,7 @@
 // preserving full backward compatibility with DSH 0.2.2-rc.5.
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -1004,8 +1004,16 @@ test('office-skills resolves symlinked CLI argv1 and directory argv1 for DSH 0.3
   writeFileSync(join(officePkgDir, 'assets', 'office', 'SKILL.md'), '---\nname: office\ndescription: x\n---\nbody')
 
   mkdirSync(join(dir, 'bin'), { recursive: true })
-  const linkBin = join(dir, 'bin', 'dsh')
-  symlinkSync(realBin, linkBin)
+  let linkBin = join(dir, 'bin', 'dsh')
+  try {
+    symlinkSync(realBin, linkBin)
+  } catch (error) {
+    if (process.platform !== 'win32' || error.code !== 'EPERM') throw error
+    // A junction keeps argv1 outside the package tree without requiring file symlink privileges.
+    symlinkSync(realBinDir, linkBin, 'junction')
+    linkBin = join(linkBin, 'bin.js')
+  }
+  assert.equal(realpathSync(linkBin), realpathSync(realBin))
   assert.equal(hasSingleSkillDshOffice(undefined, { argv1: linkBin, env: {} }), true, 'follows symlinked CLI argv1')
   assert.equal(hasSingleSkillDshOffice(undefined, { argv1: join(dir, 'lib'), env: {} }), true, 'handles directory argv1')
 })
