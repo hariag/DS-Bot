@@ -25,7 +25,8 @@ import {
 const APP_BOOT_MODULE = '@deepseek-ai/dsh-app-boot'
 
 export const name = 'dsbot-engine'
-export const inject = ['webServer', 'connection']
+// The pinned Harness exposes credential verification as a separate Cordis service.
+export const inject = ['webServer', 'connection', 'connection.authentication']
 
 const HTML_MIME = 'text/html; charset=utf-8'
 const MIME = {
