@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { realpath } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -217,7 +218,9 @@ function createHarness(initialState, { onPrompt, onUpload } = {}) {
 test('REST avatar mutations return validation errors as 400 and retain internal failures as 500', async t => {
   const h = createHarness()
   t.after(h.stop)
-  const workspace = { id: 'avatar-workspace', path: join(h.home, 'work') }
+  const workDir = join(h.home, 'work')
+  mkdirSync(workDir, { recursive: true })
+  const workspace = { id: 'avatar-workspace', path: await realpath(workDir) }
   Object.assign(h.ctx.workspaceRegistry, {
     get: () => workspace,
     resolveByPath: async () => workspace,
