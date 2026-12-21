@@ -11,8 +11,8 @@ import { DSH_SHELL_CSS } from '../../src/client/styles-dsh.js'
 import { SHELL_CSS } from '../../src/client/styles.js'
 import { allThemes, themeCss } from '../../src/client/themes.js'
 
-// Real DSH CSS from the checkout's @deepseek-ai/* packages: web frontend (dockkit + CodeBlock)
-// plus the runtime-injected stylesheets from ui-layout, ui-sidebar-right, and ui-theme.
+// Real DSH CSS from the checkout's @deepseek-ai/* packages: the web frontend base
+// and its layout, right sidebar, dockkit, code block and design-system styles.
 const packageDir = name => dirname(fileURLToPath(import.meta.resolve(`@deepseek-ai/${name}/package.json`)))
 const assets = join(packageDir('dsh-web-frontend'), 'dist', 'assets')
 const frontendCss = readdirSync(assets)
@@ -20,31 +20,35 @@ const frontendCss = readdirSync(assets)
   .map(file => readFileSync(join(assets, file), 'utf8'))
   .join('\n')
 
-const extractPluginSheet = (pkg, tagSuffix) => {
+const extractPluginSheet = (pkg, sheetPath) => {
   const source = readFileSync(join(packageDir(pkg), 'lib', 'client.js'), 'utf8')
-  const marker = `=\`${tagSuffix}\``
-  const at = source.indexOf(marker)
-  assert.ok(at > 0, `${pkg} contains ${tagSuffix}`)
-  const before = source.slice(0, at)
-  const cssStart = before.lastIndexOf('const css')
-  const eq = before.indexOf('=', cssStart)
-  const literal = before.slice(eq + 1, before.lastIndexOf(';')).trim()
-  assert.ok(!literal.includes('${'), `${tagSuffix} is a plain string`)
+  // RC.4 embeds each CSS module as a template literal in the generated stylesheet metadata.
+  const entry = `${JSON.stringify(sheetPath)}:{text:context=>`
+  const at = source.indexOf(entry)
+  assert.ok(at >= 0, `${pkg} contains ${sheetPath}`)
+  assert.equal(source.indexOf(entry, at + entry.length), -1, `${sheetPath} has exactly one entry`)
+  const literal = source.slice(at + entry.length).match(/^`(?:[^`\\]|\\[\s\S])*`(?=})/)?.[0]
+  assert.ok(literal && !literal.includes('${'), `${sheetPath} is a plain template literal`)
   const css = runInNewContext(literal)
   assert.equal(typeof css, 'string')
   return css
 }
 
 const designPlatformCss = readFileSync(join(packageDir('dsh-client-ui-theme'), 'src', 'styles', 'design-platform.css'), 'utf8')
-const appFrameCss = extractPluginSheet('dsh-client-ui-layout', '@deepseek-ai/dsh-client-ui-layout/AppFrame.module.css')
-const sidebarRightCss = extractPluginSheet('dsh-client-ui-sidebar-right', '@deepseek-ai/dsh-client-ui-sidebar-right/SidebarRight.module.css')
+const appFrameCss = extractPluginSheet('dsh-client-ui-layout', 'src/client/AppFrame.module.css')
+const sidebarRightCss = extractPluginSheet('dsh-client-ui-sidebar-right', 'src/client/shell/SidebarRight.module.css')
 
-const dockMatch = frontendCss.match(/\.(_tabHost_\w+?_\d+):not\(\.(_float_\w+?_\d+)\),\s*\.(_emptyTabHost_\w+?_\d+)\{background:var\(--dsw-alias-bg-base\)\}/)
+const dockkitCss = extractPluginSheet('dsh-client-ui-dockkit', 'src/client/components/dockkit.module.css')
+const codeBlockCss = extractPluginSheet('dsh-client-ui-primitives', 'src/client/markdown/CodeBlock.module.css')
+const dockMatch = dockkitCss.match(/\.([\w-]+_tabHost):not\(\.([\w-]+_float)\),\s*\.([\w-]+_emptyTabHost)\{background:var\(--dsw-alias-bg-base\)\}/)
 assert.ok(dockMatch, 'DSH dockkit tabHost/float/emptyTabHost classes found')
 const [, tabHostClass, floatClass, emptyTabHostClass] = dockMatch
-const bannerMatch = frontendCss.match(/\.(_bannerWrap_\w+?_\d+)\{[^}]*background-color:var\(--dsw-alias-bg-base\)/)
+const bannerMatch = codeBlockCss.match(/\.([\w-]+_bannerWrap)\{[^}]*background-color:var\(--dsw-alias-bg-base\)/)
 assert.ok(bannerMatch, 'DSH CodeBlock bannerWrap class found')
 const bannerWrapClass = bannerMatch[1]
+const dockTabCellClass = dockkitCss.match(/\.([\w-]+_tabCell)\[data-dockkit-host=dock\]/)?.[1]
+assert.ok(dockTabCellClass, 'DSH dockkit tabCell class found')
+const renderedContentCss = [frontendCss, dockkitCss, codeBlockCss].join('\n')
 const frameClass = appFrameCss.match(/\.([A-Za-z0-9_-]+_frame)\{/)?.[1]
 const rightbarColClass = appFrameCss.match(/\.([A-Za-z0-9_-]+_rightbarCol)\{/)?.[1]
 const centerColClass = appFrameCss.match(/\.([A-Za-z0-9_-]+_centerCol)\{/)?.[1]
@@ -92,8 +96,8 @@ test('fullscreen DSH rightbar preview renders strictly opaque over custom backgr
 
   for (const [label, dshAfterDsBot] of [['DSH before DS Bot', false], ['DSH after DS Bot', true]]) {
     const styleTags = dshAfterDsBot
-      ? `<style>${designPlatformCss}</style><style>${dsBotCss}</style><style>${appFrameCss}</style><style>${sidebarRightCss}</style><style>${frontendCss}</style>`
-      : `<style>${designPlatformCss}</style><style>${appFrameCss}</style><style>${sidebarRightCss}</style><style>${frontendCss}</style><style>${dsBotCss}</style>`
+      ? `<style>${designPlatformCss}</style><style>${dsBotCss}</style><style>${appFrameCss}</style><style>${sidebarRightCss}</style><style>${renderedContentCss}</style>`
+      : `<style>${designPlatformCss}</style><style>${appFrameCss}</style><style>${sidebarRightCss}</style><style>${renderedContentCss}</style><style>${dsBotCss}</style>`
 
     await tab.setContent(`<!doctype html><html><head>${styleTags}</head>
       <body style="--dsw-alias-bg-base: transparent">
@@ -102,13 +106,13 @@ test('fullscreen DSH rightbar preview renders strictly opaque over custom backgr
           <div class="${rightbarColClass}" data-rightbar-col id="col">
             <div class="${panelClass}" data-sidebar-right-panel="push" data-sidebar-right-open="true" id="panel">
               <div data-dockkit-surface="true">
-                <div data-dockkit-host="dock" data-dockkit-column="0">
+                <div class="${dockTabCellClass}" data-dockkit-host="dock" data-dockkit-column="0">
                   <section class="${tabHostClass}" data-dockkit-pane="p1" id="pane">
                     <div class="${bannerWrapClass}" id="banner">js</div>
                   </section>
                 </div>
                 <div class="${emptyTabHostClass}" data-dockkit-empty id="empty"></div>
-                <div data-dockkit-host="float">
+                <div class="${dockTabCellClass}" data-dockkit-host="float">
                   <section class="${tabHostClass} ${floatClass}" data-dockkit-float="f1" id="float"></section>
                 </div>
               </div>
@@ -210,14 +214,14 @@ test('fullscreen DSH rightbar preview renders strictly opaque over custom backgr
     <style>${designPlatformCss}</style>
     <style>${appFrameCss}</style>
     <style>${sidebarRightCss}</style>
-    <style>${frontendCss}</style>
+    <style>${renderedContentCss}</style>
     <style>${[SHELL_CSS, DSH_SHELL_CSS, themeCss(paper), appearanceCss({ appearance: customAppearance, theme: paper })].join('\n')}</style>
   </head>
   <body style="--dsw-alias-bg-base: transparent">
     <div class="${frameClass}" data-rightbar-fullscreen="true" id="frame">
       <div class="${rightbarColClass}" data-rightbar-col id="col">
         <div class="${panelClass}" data-sidebar-right-panel="fullscreen" data-sidebar-right-open="true" id="panel">
-          <div data-dockkit-host="dock"><section class="${tabHostClass}" data-dockkit-pane="p1" id="pane"></section></div>
+          <div class="${dockTabCellClass}" data-dockkit-host="dock"><section class="${tabHostClass}" data-dockkit-pane="p1" id="pane"></section></div>
         </div>
       </div>
     </div>

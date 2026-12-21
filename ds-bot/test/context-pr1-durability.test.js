@@ -2449,6 +2449,8 @@ test('real DSH JSONL persistence flushes buffered handoff out of drainPaused on 
   await root.plugin(BasicCompactionEngine)
 
   class MinimalAdapter extends LlmAdapter {
+    regularTurns = 0
+
     providerInfo() { return { id: 'mock', name: 'mock' } }
     async listModels(provider) { return [{ provider, id: 'm', name: 'm', inputModalities: ['text'] }] }
     async resolveModel(provider, id) {
@@ -2462,7 +2464,8 @@ test('real DSH JSONL persistence flushes buffered handoff out of drainPaused on 
       }
     }
     async *stream(req) {
-      const text = ['compaction', 'handoff', 'steward'].includes(req.purpose)
+      const auxiliary = ['compaction', 'handoff', 'steward'].includes(req.purpose)
+      const text = auxiliary
         ? (req.system?.includes('context steward')
           ? JSON.stringify({ action: 'switch', reason: 'move on' })
           : validNote('jsonl-handoff-marker'))
@@ -2470,7 +2473,10 @@ test('real DSH JSONL persistence flushes buffered handoff out of drainPaused on 
       yield { type: 'block-start', index: 0, blockType: 'text' }
       yield { type: 'text-delta', index: 0, text }
       yield { type: 'block-end', index: 0, block: { type: 'text', text } }
-      yield { type: 'usage', usage: { inputTokens: 35_000, outputTokens: 100 } }
+      // Trigger a switch on the first regular turn, not the handoff turn on part-1.
+      const firstRegularTurn = !auxiliary && this.regularTurns++ === 0
+      const inputTokens = firstRegularTurn ? 35_000 : 1_000
+      yield { type: 'usage', usage: { inputTokens, outputTokens: 100 } }
       yield { type: 'finish', reason: { kind: 'stop' } }
     }
   }
@@ -2483,7 +2489,7 @@ test('real DSH JSONL persistence flushes buffered handoff out of drainPaused on 
   // handoff batch so JsonlSessionHandle enters genuine `drainPaused = true` and retains buffered events
   // without background 200ms auto-drain until explicit sessions.flush() succeeds.
   let handoffPersistAttempts = 0
-  let failHandoffPersists = 2
+  let allowHandoffPersist = false
   let part1Handle
   const origCreate = sessionPersistence.create.bind(sessionPersistence)
   sessionPersistence.create = async (header, options) => {
@@ -2498,10 +2504,7 @@ test('real DSH JSONL persistence flushes buffered handoff out of drainPaused on 
           && ev.data.inserted.some(m => m?.source?.handoff === true))
         if (hasHandoff) {
           handoffPersistAttempts += 1
-          if (failHandoffPersists > 0) {
-            failHandoffPersists -= 1
-            throw new Error('simulated JSONL disk write failure')
-          }
+          if (!allowHandoffPersist) throw new Error('simulated JSONL disk write failure')
         }
         return origPersist(batch)
       }
@@ -2575,7 +2578,8 @@ test('real DSH JSONL persistence flushes buffered handoff out of drainPaused on 
     questions: {},
   }))
 
-  const rt = createRuntime(root, { home, checkRatio: 0.4, scheduleAttachWaitMs: 0 })
+  // Keep the check line above the new part's real handoff prompt plus mock usage.
+  const rt = createRuntime(root, { home, checkRatio: 0.6, scheduleAttachWaitMs: 0 })
   await rt.load()
   const { agent: oldAgent } = await agents.create({
     sessionId: 'm1',
@@ -2592,27 +2596,29 @@ test('real DSH JSONL persistence flushes buffered handoff out of drainPaused on 
   oldAgent.followup(createUserMessage({ content: [{ type: 'text', text: 'Prepare release notes' }], source: { kind: 'user' } }))
   await turnDone
 
-  // Wait for pointer flip m1 -> part-1, real persistContiguous failure #1, runSwitch cleanup,
+  // Wait for pointer flip m1 -> part-1, failed persistContiguous write, runSwitch cleanup,
   // and part-1 finishing its quick idle turn (so user/message is logged in memory, unflushed).
-  assert.equal(await waitFor(() => rt.chatOf('m1') === 'part-1' && handoffPersistAttempts === 1 && !rt.isSwitchingPart('m1') && agents.get('part-1')?.status === 'idle', 5_000), true, 'switch must create part-1 and fail initial JSONL persist')
+  assert.equal(await waitFor(() => rt.chatOf('m1') === 'part-1' && handoffPersistAttempts >= 1 && !rt.isSwitchingPart('m1') && agents.get('part-1')?.status === 'idle', 5_000), true, 'switch must create part-1 and fail initial JSONL persist')
   assert.equal(part1Handle?.drainPaused, true, 'real JsonlSessionHandle must enter drainPaused=true after persistContiguous fails')
   assert.equal(rt.state.switching.m1?.handoffPending, true, 'handoffPending must remain set after initial JSONL flush failure')
   assert.deepEqual(archived, [], 'old part must not be archived after failed handoff flush')
-  assert.equal((await readDiskHandoffInserts()).length, 0, 'disk JSONL must have 0 handoff events while drainPaused after failure #1')
+  assert.equal((await readDiskHandoffInserts()).length, 0, 'disk JSONL must have 0 handoff events while drainPaused after the initial write failure')
 
-  // Retry #1 (persist attempt #2 also fails): ensureHandoffDelivered MUST invoke sessions.flush(part-1)
-  // rather than returning early because the handoff is already in part-1's memory.
+  // The real agent's idle event may also schedule a retry. Keep the disk fault
+  // active until this explicit retry observes a failed write and preserves the journal.
+  const beforeRetry = handoffPersistAttempts
   await rt.heldBack()
-  assert.equal(handoffPersistAttempts, 2, 'heldBack retry #1 must drive drainBuffered/persistContiguous on part-1')
-  assert.equal(part1Handle?.drainPaused, true, 'JsonlSessionHandle stays drainPaused=true after retry #1 fails')
+  assert.ok(handoffPersistAttempts > beforeRetry, 'heldBack retry must reach persistContiguous on part-1')
+  assert.equal(part1Handle?.drainPaused, true, 'JsonlSessionHandle stays drainPaused=true after the failed retry')
   assert.equal(rt.state.switching.m1?.handoffPending, true, 'handoffPending must remain set while retry flush fails')
   assert.deepEqual(archived, [], 'old part must remain unarchived while retry flush fails')
-  assert.equal((await readDiskHandoffInserts()).length, 0, 'disk JSONL must still have 0 handoff events after retry #1 fails')
+  assert.equal((await readDiskHandoffInserts()).length, 0, 'disk JSONL must still have 0 handoff events after the failed retry')
 
-  // Retry #2 (persist attempt #3 succeeds): drains buffered handoff out of drainPaused to disk,
-  // clears handoffPending, archives old part, and persists exactly one handoff in the JSONL file.
+  // Restore disk writes and retry: drain, clear, and archive only after a real write.
+  const beforeRecovery = handoffPersistAttempts
+  allowHandoffPersist = true
   await rt.heldBack()
-  assert.equal(handoffPersistAttempts, 3, 'heldBack retry #2 must flush buffered handoff to real JSONL storage')
+  assert.ok(handoffPersistAttempts > beforeRecovery, 'heldBack must flush buffered handoff to real JSONL storage')
   assert.equal(part1Handle?.drainPaused, false, 'JsonlSessionHandle leaves drainPaused after durable flush')
   assert.deepEqual(rt.state.switching, {}, 'switching marker cleared after durable JSONL flush')
   assert.deepEqual(archived, ['m1'], 'old part archived after durable JSONL flush')
@@ -2633,6 +2639,8 @@ test('real DSH agent-loop paused after inbox.claim() keeps handoffPending set un
   await root.plugin(BasicCompactionEngine)
 
   class MinimalAdapter extends LlmAdapter {
+    regularTurns = 0
+
     providerInfo() { return { id: 'mock', name: 'mock' } }
     async listModels(provider) { return [{ provider, id: 'm', name: 'm', inputModalities: ['text'] }] }
     async resolveModel(provider, id) {
@@ -2646,7 +2654,8 @@ test('real DSH agent-loop paused after inbox.claim() keeps handoffPending set un
       }
     }
     async *stream(req) {
-      const text = ['compaction', 'handoff', 'steward'].includes(req.purpose)
+      const auxiliary = ['compaction', 'handoff', 'steward'].includes(req.purpose)
+      const text = auxiliary
         ? (req.system?.includes('context steward')
           ? JSON.stringify({ action: 'switch', reason: 'move on' })
           : validNote('claim-window-marker'))
@@ -2654,7 +2663,10 @@ test('real DSH agent-loop paused after inbox.claim() keeps handoffPending set un
       yield { type: 'block-start', index: 0, blockType: 'text' }
       yield { type: 'text-delta', index: 0, text }
       yield { type: 'block-end', index: 0, block: { type: 'text', text } }
-      yield { type: 'usage', usage: { inputTokens: 35_000, outputTokens: 100 } }
+      // Trigger a switch on the first regular turn, not the handoff turn on part-1.
+      const firstRegularTurn = !auxiliary && this.regularTurns++ === 0
+      const inputTokens = firstRegularTurn ? 35_000 : 1_000
+      yield { type: 'usage', usage: { inputTokens, outputTokens: 100 } }
       yield { type: 'finish', reason: { kind: 'stop' } }
     }
   }
@@ -2755,7 +2767,8 @@ test('real DSH agent-loop paused after inbox.claim() keeps handoffPending set un
     questions: {},
   }))
 
-  const rt = createRuntime(root, { home, checkRatio: 0.4, scheduleAttachWaitMs: 0 })
+  // Keep the check line above the new part's real handoff prompt plus mock usage.
+  const rt = createRuntime(root, { home, checkRatio: 0.6, scheduleAttachWaitMs: 0 })
   await rt.load()
   const { agent: oldAgent } = await agents.create({
     sessionId: 'm1',
