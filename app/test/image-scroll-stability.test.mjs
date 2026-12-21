@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { after, test } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { build } from 'esbuild'
+import { desktopPlaneSources } from '../desktop-plane-sources.mjs'
 import { installMiniDom } from './mini-dom.mjs'
 
 installMiniDom()
@@ -86,6 +87,7 @@ const { outputFiles } = await build({
   logLevel: 'silent',
   loader: { '.css': 'empty' },
   nodePaths: [join(appDir, 'node_modules')],
+  alias: desktopPlaneSources,
   plugins: [{
     name: 'image-scroll-stubs',
     setup(bundler) {
