@@ -7927,6 +7927,22 @@ export function install(rt) {
   // preview. Persisted per Bot in `<home>/chat-tails/<botId>.json` (out of state.json
   // so it never bumps team revision) so startup avoids cold full-log replays (#1666).
   const PREVIEWABLE = new Set(['bot', 'user', 'answer', 'post', 'view'])
+  const TAIL_READ_TIMEOUT_MS = 2500
+  const COLD_TAIL_MAX_BYTES = 1024 * 1024
+  const deferredColdTails = new Set()
+  const queuedTails = new Map()
+  let tailWarmup = false
+  let activeTail
+  const cancelTailWarmup = sessionId => {
+    queuedTails.delete(sessionId)
+    deferredColdTails.delete(sessionId)
+    if (activeTail?.sessionId === sessionId) activeTail?.controller.abort()
+  }
+  const cancelAllTailWarmups = () => {
+    queuedTails.clear()
+    deferredColdTails.clear()
+    activeTail?.controller.abort()
+  }
   const INCOMPLETE_TAIL_RETRY_COOLDOWN_MS = 30_000
   const VERIFY_TAIL_RETRY_MS = [50, 250, 1_000, 5_000, 30_000]
   const TAIL_DIR_MODE = 0o700
@@ -8122,6 +8138,7 @@ export function install(rt) {
     pendingVerifyTails.clear()
   }
   const clearTailState = (sessionId) => {
+    cancelTailWarmup(sessionId)
     tails.delete(sessionId)
     fillingTails.delete(sessionId)
     staleLiveOverlays.delete(sessionId)
@@ -8183,15 +8200,17 @@ export function install(rt) {
     }
   }
   const isMissingStatError = error => error?.code === 'ENOENT' || isMissingSessionError(error)
-  const statSessionRevision = async (sessionId) => {
+  const statSessionRevision = async (sessionId, signal) => {
     const persistence = serviceOf(ctx, 'sessionPersistence')
     if (typeof persistence?.stat !== 'function') return { status: 'unavailable', revision: undefined }
     try {
-      const snap = await persistence.stat(sessionId)
+      const snap = await persistence.stat(sessionId, { signal })
       if (snap === undefined || snap === null) return { status: 'missing', revision: undefined }
+      const canWarm = snap.header?.id === sessionId && snap.formatStatus === 'current'
+        && Number.isSafeInteger(snap.sizeBytes) && snap.sizeBytes >= 0 && snap.sizeBytes <= COLD_TAIL_MAX_BYTES
       return typeof snap.revision === 'string' && snap.revision !== ''
-        ? { status: 'ok', revision: snap.revision }
-        : { status: 'unavailable', revision: undefined }
+        ? { status: 'ok', revision: snap.revision, canWarm }
+        : { status: 'unavailable', revision: undefined, canWarm }
     } catch (error) {
       if (isMissingStatError(error)) return { status: 'missing', revision: undefined }
       return { status: 'error', revision: undefined, error }
@@ -8295,7 +8314,7 @@ export function install(rt) {
         // the rebuild reads them from the log, and only keeps the pending turn/end flush.
         const laterFlush = entry.flushSession
         clearPendingVerify(sessionId)
-        void fillTail(sessionId, { replaceStale: true, flushSession: laterFlush })
+        queueTail(sessionId, { replaceStale: true, flushSession: laterFlush })
         return
       }
       // A turn/end arrived while this check ran: flush it and verify again before settling.
@@ -8588,6 +8607,7 @@ export function install(rt) {
     }
     const existing = tails.get(freshId)
     const merged = mergeTail(existing, carried)
+    cancelTailWarmup(freshId)
     tails.set(freshId, merged)
     clearPendingVerify(freshId)
     fillingTails.delete(freshId)
@@ -8658,6 +8678,7 @@ export function install(rt) {
   }
   rt.onBotDelete?.(dropBotTail)
   const offTailAdopted = rt.onAdopted?.(() => {
+    cancelAllTailWarmups()
     tails.clear()
     fillingTails.clear()
     staleLiveOverlays.clear()
@@ -8717,6 +8738,7 @@ export function install(rt) {
     // Stop accepting new tail writes and synchronously commit any queued snapshots
     // before store.js flips `stopped = true` during parallel Cordis disposal.
     tailsAcceptingWrites = false
+    cancelAllTailWarmups()
     offTailAdopted?.()
     clearAllPendingVerifies()
     flushPendingTailsSync()
@@ -8762,7 +8784,7 @@ export function install(rt) {
   }
   // A log that keeps moving while its pages are read is read again a few times, then retried later.
   const TAIL_READ_DRIFT_REREADS = 3
-  const fillTail = async (sessionId, { replaceStale = false, flushSession } = {}) => {
+  const fillTail = async (sessionId, { replaceStale = false, flushSession, warmSignal } = {}) => {
     // Walk newest pages back until a previewable row, the latest turn number and the latest Bot
     // reply are known; chats almost always find all three on page one, and a long tool turn that
     // splits across the 60-event boundary keeps walking until it recovers its turn number.
@@ -8806,15 +8828,25 @@ export function install(rt) {
             pendingTailFlushes.set(sessionId, { session: flushNow, runToken })
           }
         }
-        const signal = AbortSignal.timeout(HISTORY_TIMEOUT_MS)
-        statBeforeRead = await statSessionRevision(sessionId)
+        const signal = warmSignal ?? AbortSignal.timeout(HISTORY_TIMEOUT_MS)
+        signal.throwIfAborted()
+        statBeforeRead = await statSessionRevision(sessionId, signal)
+        signal.throwIfAborted()
         if (fillingTails.get(sessionId) !== runToken) return
+        // Page and projection reads decode the whole cold log. A caller opening
+        // history explicitly can still read a large or unverified Session.
+        if (warmSignal && !statBeforeRead.canWarm && !activeTailSession(sessionId)) {
+          if (replaceStale && tails.get(sessionId) === prevAtStart) tails.set(sessionId, null)
+          deferredColdTails.add(sessionId)
+          return
+        }
         let beforeSeq
         latest = undefined
         lastBotAt = undefined
         hasMoreRemaining = false
-        latestTurn = await projectionLatestTurn(sessionId)
+        latestTurn = await projectionLatestTurn(sessionId, signal)
         for (let pages = 0; pages < 10; pages += 1) {
+          signal.throwIfAborted()
           const page = await ctx.sessionController.page({
             address: { kind: 'session', sessionId },
             ...(beforeSeq !== undefined ? { beforeSeq } : {}),
@@ -8849,7 +8881,9 @@ export function install(rt) {
         // The pages describe `statBeforeRead` only while the log is still there. When it moved
         // during the read, discard unconfirmed live updates from the superseded revision (keeping
         // any pending flush) and read again from the new revision.
-        const statAfterRead = await statSessionRevision(sessionId)
+        signal.throwIfAborted()
+        const statAfterRead = await statSessionRevision(sessionId, signal)
+        signal.throwIfAborted()
         if (fillingTails.get(sessionId) !== runToken) return
         if (statAfterRead.status === statBeforeRead.status && statAfterRead.revision === statBeforeRead.revision) break
         pendingTailTurns.delete(sessionId)
@@ -8993,6 +9027,37 @@ export function install(rt) {
       if (staleLiveOverlays.get(sessionId)?.runToken === runToken) staleLiveOverlays.delete(sessionId)
     }
   }
+  function queueTail(sessionId, options = {}) {
+    if (disposed || tailsDisposed || rt.stopping || queuedTails.has(sessionId)) return
+    // A live event can arrive before this preview gets its place in the
+    // reader. Retain it without persisting a partial history.
+    if (options.replaceStale) {
+      staleRefreshPending.add(sessionId)
+      if (!staleLiveOverlays.has(sessionId)) staleLiveOverlays.set(sessionId, {})
+    } else incompleteTails.add(sessionId)
+    queuedTails.set(sessionId, options)
+    if (!tailWarmup) {
+      tailWarmup = true
+      setImmediate(() => { void warmTails() })
+    }
+  }
+  async function warmTails() {
+    while (queuedTails.size > 0 && !tailsDisposed && !disposed && !rt.stopping) {
+      const [sessionId, options] = queuedTails.entries().next().value
+      queuedTails.delete(sessionId)
+      if (!tails.has(sessionId) || fillingTails.has(sessionId)) continue
+      const controller = new AbortController()
+      activeTail = { sessionId, controller }
+      const warmSignal = AbortSignal.any([controller.signal, AbortSignal.timeout(TAIL_READ_TIMEOUT_MS)])
+      try {
+        await fillTail(sessionId, { ...options, warmSignal })
+      } finally {
+        activeTail = undefined
+        await new Promise(resolve => setImmediate(resolve))
+      }
+    }
+    tailWarmup = false
+  }
   rt.chatTail = sessionId => {
     const botId = ownChatBotOf(sessionId)
     if (botId !== undefined && deletingBots.has(botId)) return undefined
@@ -9000,12 +9065,17 @@ export function install(rt) {
       const saved = hydrateSavedTail(sessionId)
       if (saved !== undefined) return saved
       tails.set(sessionId, null)
-      void fillTail(sessionId)
+      queueTail(sessionId)
       return undefined
     }
-    if ((incompleteTails.has(sessionId) || staleRefreshPending.has(sessionId)) && !fillingTails.has(sessionId)) {
+    if (deferredColdTails.has(sessionId)) {
+      if (activeTailSession(sessionId)) {
+        deferredColdTails.delete(sessionId)
+        queueTail(sessionId, { replaceStale: staleRefreshPending.has(sessionId) })
+      }
+    } else if ((incompleteTails.has(sessionId) || staleRefreshPending.has(sessionId)) && !fillingTails.has(sessionId)) {
       const nextTry = incompleteRetryAt.get(sessionId) ?? 0
-      if (Date.now() >= nextTry) void fillTail(sessionId, { replaceStale: staleRefreshPending.has(sessionId) })
+      if (Date.now() >= nextTry) queueTail(sessionId, { replaceStale: staleRefreshPending.has(sessionId) })
     } else {
       const pendingVerify = pendingVerifyTails.get(sessionId)
       if (pendingVerify !== undefined && !pendingVerify.inFlight && !fillingTails.has(sessionId) && Date.now() >= pendingVerify.retryAt) {
