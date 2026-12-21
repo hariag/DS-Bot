@@ -136,13 +136,19 @@ function decide(body) {
   // Keep the command visible to the mock, just as with clock and memory context.
   const messages = (body.messages ?? []).filter(m => m.role !== 'system').map(message => {
     if (message.role !== 'user') return message
-    const isContext = value => value.startsWith('Current time: ')
-      || value.startsWith('Time sampled while preparing turn ')
-      || value.startsWith('[SCHEDULE CHANGE]\n')
-      || value.startsWith('## Group memory, shared by the members of this group chat')
-      || value.startsWith('## Your memory (MEMORY.md)')
-      || value.startsWith('## Memory update')
-      || value.startsWith('## Possibly relevant memory')
+    // A command can sit between padded memory and workspace reminders.
+    const isContext = raw => {
+      const value = raw.trimStart()
+      return value.startsWith('Current time: ')
+        || value.startsWith('Time sampled while preparing turn ')
+        || value.startsWith('[SCHEDULE CHANGE]\n')
+        || value.startsWith('<system-reminder>')
+        || value.startsWith('## Group memory, shared by the members of this group chat')
+        || value.startsWith('## Your memory (MEMORY.md)')
+        || value.startsWith('## Team memory, shared by every Bot (team/MEMORY.md)')
+        || value.startsWith('## Memory update')
+        || value.startsWith('## Possibly relevant memory')
+    }
     const content = typeof message.content === 'string' ? (isContext(message.content) ? '' : message.content)
       : message.content.filter(block => block.type !== 'text' || !isContext(block.text))
     return { ...message, content }

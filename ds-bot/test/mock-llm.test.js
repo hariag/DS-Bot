@@ -128,6 +128,18 @@ test('a non-waking group note on its own keeps the group reply', async t => {
   assert.deepEqual(out, { text: 'Bot：我负责自己那一摊，有需要直接点我。', tools: [] })
 })
 
+test('a group command after a padded memory snapshot takes precedence over the team heading', async t => {
+  const url = await startMock(t)
+  const memory = ['\n## Your memory (MEMORY.md)\n(nothing saved yet)', '## Team memory, shared by every Bot (team/MEMORY.md)\n(nothing saved yet)']
+  for (const blocks of [memory, [memory.join('\n\n')]]) {
+    const result = await call(url, [{
+      role: 'user',
+      content: [...blocks, '建群 研发群: Writer, Coder', '<system-reminder>Team project rules</system-reminder>'].map(text => ({ type: 'text', text })),
+    }], ['create_group', 'list_bots'])
+    assert.deepEqual(result.tools.map(tool => tool.name), ['create_group'])
+  }
+})
+
 test('mock-llm strips conversation-layer memory blocks and reads latest group Members line across turns', async (t) => {
   const url = await startMock(t)
 
