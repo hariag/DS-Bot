@@ -4,6 +4,7 @@
 import { join } from 'node:path'
 import { installSocketTosGuard } from './src/host/socket-tos-guard.js'
 import { installH2IdleGuard } from './src/host/h2-idle-guard.js'
+import { installUndiciTimeoutGuard } from './src/host/undici-timeouts.js'
 import * as diagnostics from './src/host/diagnostics.js'
 import * as branding from './src/host/branding.js'
 import * as telemetry from './src/host/telemetry.js'
@@ -120,6 +121,11 @@ const MODULES = [diagnostics, branding, store, boardService, planeDispatcher, pl
 export function apply(ctx, config = {}) {
   ctx.effect(() => installSocketTosGuard(), 'ds-bot: socket type of service')
   ctx.effect(() => installH2IdleGuard(), 'ds-bot: undici h2 idle timeout')
+  ctx.effect(() => installUndiciTimeoutGuard({
+    headersTimeoutMs: config.undiciHeadersTimeoutMs,
+    bodyTimeoutMs: config.undiciBodyTimeoutMs,
+    connectTimeoutMs: config.undiciConnectTimeoutMs,
+  }), 'ds-bot: undici request timeouts')
   return createRuntime(ctx, config)
 }
 
