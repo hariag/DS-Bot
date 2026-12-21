@@ -19,6 +19,7 @@ const LOCAL_AGENT_HOST_ZH = DESKTOP_LOCAL_AGENT_HOST_ERRORS as unknown as readon
 const MOBILE_SENSE = new Set(['New', 'Light', 'Back', 'Unknown', 'Verified', 'Ready'])
 
 const MOBILE_ZH: Record<string, string> = {
+  'The model service did not accept the current credentials': '模型服务未接受当前凭据',
   'queued': '排队中',
   'answer': '回答',
   'view': '卡片',
@@ -542,7 +543,14 @@ export function cardFailureReasonText(message: string | undefined, code: string 
 export function failureReasonText(text: string | undefined, code: string | undefined, status?: number): string {
   const detail = cardFailureReasonText(text, code, status)
   if (detail !== '') return detail
-  if (isAuthLikeFailure(code, status)) return knownFailure('AUTH') ?? ''
+  if (isAuthLikeFailure(code, status)) {
+    // An explicit 401 gives a credential-specific cue; 403 or an unqualified
+    // AUTH may be a permissions denial, not a malformed/invalid API key.
+    if (code === 'HTTP_401' || (code !== 'HTTP_403' && Number(status) === 401)) {
+      return t('The model service did not accept the current credentials')
+    }
+    return knownFailure('AUTH') ?? ''
+  }
   const short = knownFailure(code)
   if (short !== undefined) return short
   return typeof code === 'string' && code.trim() !== '' ? code : ''
