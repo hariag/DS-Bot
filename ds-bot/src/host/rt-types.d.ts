@@ -561,9 +561,9 @@ export interface HostRuntime {
   /** @owner src/host/handoffs.js */
   ensureForegroundWorkForBot: any
   /** @owner src/host/groups.js */
-  ensureGroupTaskSession: any
-  /** @owner src/host/groups.js */
   ensureGroupMemberSession: any
+  /** @owner src/host/groups.js */
+  ensureGroupTaskSession: any
   /** @owner src/host/local-agents/index.js */
   ensureLocalAgentForkCapability: any
   /** @owner src/host/groups.js */
@@ -802,10 +802,10 @@ export interface HostRuntime {
   hasPendingPartSwitch: any
   /** @owner src/host/resume.js */
   hasPendingRecovery: any
-  /** @owner src/host/room-schedule-delivery.js */
-  hasPendingRoomReview: any
   /** @owner src/host/groups.js */
   hasPendingRoomChildWork: any
+  /** @owner src/host/room-schedule-delivery.js */
+  hasPendingRoomReview: any
   /** @owner src/host/resume.js */
   hasPendingTaskReport: any
   /** @owner src/host/plane-session-context.js */
@@ -1226,10 +1226,10 @@ export interface HostRuntime {
   onBoardTaskCommit: any
   /** @owner src/host/roster.js */
   onBotDelete: any
-  /** @owner src/host/store.js */
-  onHomeDrain: any
   /** @owner src/host/roster.js */
   onBotUpdate: any
+  /** @owner src/host/store.js */
+  onHomeDrain: any
   /** @owner src/host/inbox.js */
   onInboxAdded: any
   /** @owner src/host/inbox.js */
