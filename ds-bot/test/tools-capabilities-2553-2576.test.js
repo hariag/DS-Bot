@@ -573,6 +573,8 @@ test('#2553 the local-agent bridge falls back to stream tools under a PTC run_co
   const ctx = fakeContext()
   const rt = {
     ctx,
+    isBotSession: id => id === 's1',
+    selfOf: id => id === 's1' ? 'chief' : undefined,
     state: { bots: {}, localAgents: { custom: [{ id: 'x', name: 'X', command: process.execPath, args: [] }], sessions: {} } },
     teamTools: [{ name: 'message_bot' }, { name: 'bot_remember' }],
     warn() {},
@@ -593,6 +595,13 @@ test('#2553 the local-agent bridge falls back to stream tools under a PTC run_co
   const bridged = adapter.deps.toolsFor({ tools: given, sessionId: 's1' }).map(tool => tool.name)
   assert.ok(bridged.includes('message_bot'), `team tools cross under PTC, got ${JSON.stringify(bridged)}`)
   assert.ok(!bridged.includes('bash'), 'host-native tools stay out')
+  rt.capabilityMcpPrefixesFor = id => id === 's1' ? ['mcp__board__'] : []
+  rt.isPluginToolBlockedForBot = (id, name) => id === 'chief' && name === 'mcp__board__blocked'
+  rt.connectorOffFor = id => id === 'chief' ? ['mcp__board__off_'] : []
+  const tools = ['mcp__board__show', 'mcp__board__blocked', 'mcp__board__off_edit', 'mcp__other__show'].map(name => ({ name }))
+  const visible = sessionId => adapter.deps.toolsFor({ tools, sessionId }).map(tool => tool.name)
+  assert.deepEqual(visible('s1'), ['mcp__board__show'])
+  assert.deepEqual(visible('foreign'), [])
 })
 
 // ---------------------------------------------------------------------------
@@ -1065,6 +1074,8 @@ test('#2553 P1-5 real DSH PtcExecutor root: local-agent bridge discovers and exe
       }
       const localRt = {
         ctx: localCtx,
+        // The standalone CLI uses the non-Bot approval tool source.
+        isBotSession: () => false,
         state: { bots: {}, localAgents: { custom: [{ id: 'fake', name: 'Fake ACP', command: process.execPath, args: [fakeAcp] }], sessions: {} } },
         teamTools: [messageBotDef],
         warn() {},
@@ -1321,6 +1332,7 @@ test('#2576 R2b real PtcExecutor partial sandbox output still allows Allow once 
   }
   const localRt = {
     ctx: localCtx,
+    isBotSession: () => false,
     state: { bots: {}, localAgents: { custom: [{ id: 'fake', name: 'Fake ACP', command: process.execPath, args: [fakeAcp] }], sessions: {} } },
     teamTools: [],
     warn() {},
@@ -1550,6 +1562,7 @@ test('#2553 P1a DSH 0.2.3-alpha.3 PTC output contract: discardCompletion discard
       }
       const localRt = {
         ctx: localCtx,
+        isBotSession: () => false,
         state: { bots: {}, localAgents: { custom: [{ id: 'fake', name: 'Fake ACP', command: process.execPath, args: [fakeAcp] }], sessions: {} } },
         teamTools: [messageBotDef],
         warn() {},
