@@ -1378,6 +1378,8 @@ export function install(rt) {
       .filter(name => !new RegExp(`^#{1,4}\\s*${escapeRegExp(name)}\\s*:?\\s*$`, 'mi').test(text))
   }
 
+  const isLengthCutoff = error => /\bresponse incomplete\s*(?::\s*length\b|\(length\))/i.test(error?.message ?? error?.failure?.message ?? '')
+
   // What a note may spend on reasoning and on output. Thinking counts against the same
   // output budget, so ask for the least the model offers — 'off' when it has one, else
   // its lowest level; a model without reasoning levels gets none. The output room is the
@@ -1757,6 +1759,16 @@ export function install(rt) {
       try {
         ;({ text, finish, usage } = await request(prompt, attempt, { withoutTools, lowerEffort, compactInput, skipOff }))
       } catch (error) {
+        // Some gateways reject a truncated response instead of emitting a
+        // max-tokens finish. Retry within the same note budget and route.
+        if (canCompact && !signal?.aborted && isLengthCutoff(error)) {
+          compactInput = true
+          withoutTools = true
+          lowerEffort = true
+          problem = 'it was cut off at the output limit'
+          retry = NOTE_RETRY_SHORTER
+          continue
+        }
         const sizeFailure = isSizeError(error)
         if (sizeFailure && route?.provider && route?.model) {
           const currentLines = !compactInput
@@ -2142,13 +2154,20 @@ export function install(rt) {
       let assembler
       try {
         assembler = await (rt.assembleLlm ? rt.assembleLlm(callOptions) : assembleLlmStream(ctx, callOptions, { backoff: rt.config?.llmRetryBackoff }))
+        if (assembler.finish.kind === 'error' || assembler.finish.kind === 'aborted') {
+          throw finishFailureError(assembler.finish)
+        }
+      } catch (error) {
+        // Use the same one shorter checkpoint attempt as a max-tokens finish.
+        // An output cutoff is not evidence of a smaller input context window.
+        if (!shorter && !signal?.aborted && assembler?.finish?.kind !== 'aborted' && isLengthCutoff(error)) {
+          return { summary: '', rawOutput: [], finish: 'max-tokens', usage: assembler?.usage }
+        }
+        throw error
       } finally {
         if (keepPrefix) unmarkPrefixReusableCompaction(callOptions)
       }
       const finish = assembler.finish
-      if (finish.kind === 'error' || finish.kind === 'aborted') {
-        throw finishFailureError(finish)
-      }
       const rawOutput = assembler.blocks()
       const summary = rawOutput.filter(block => block.type === 'text').map(block => block.text).join('\n').trim()
       return { summary, rawOutput, finish: finish.kind, usage: assembler.usage }
@@ -6526,6 +6545,9 @@ export function install(rt) {
     const midTurnSoft = capIsBinding ? Math.min(Math.floor(lines.check * 1.5), lines.hard) : lines?.hard
     if (lines !== undefined && tokens !== undefined && (tokens < lines.hard || payload.step === 1)) hardPreStepBackoff.delete(agent.id)
     if (lines === undefined || tokens === undefined || tokens < midTurnSoft || !grown(agent.id, tokens, lines) || readOnly()) return next()
+    // The first real input after a silent handoff is still in payload.messages.
+    // Repacking the acknowledgement would just move that input to another full part.
+    if (payload.step === 1 && onlyHandoffAck(agent.session, lastTurnEnd(agent))) return next()
     // When an explicit binding checkTokens cap lowers check well below hard, condense
     // in place past the mid-turn soft line without tearing down the active turn.
     if (tokens < lines.hard) {
@@ -6993,8 +7015,10 @@ export function install(rt) {
   // past it.
   async function checkContext(agent) {
     if (switches.has(agent.id) || freshParts.has(agent.id) || checking.has(agent.id) || readOnly()) return
-    if (lastTurnEnd(agent)?.data?.reason?.kind === 'error') return
+    const end = lastTurnEnd(agent)
+    if (end?.data?.reason?.kind === 'error') return
     if (localPart(agent.session)) return checkLocal(agent)
+    if (onlyHandoffAck(agent.session, end)) return
     // Twice in a row stopped by the route's window (nothing written, or a short answer
     // far below any real output limit): the request is over the window the route really
     // has, so the same size is not sent again. The part moves on the way an overflow
@@ -7152,6 +7176,31 @@ export function install(rt) {
     }
   }
 
+  // A fixed acknowledgement adds no work to condense. In small windows its
+  // prompt alone can exceed hard, and condensing it hides the handoff from
+  // canMakeRoom, so each fresh part would immediately start another one.
+  function onlyHandoffAck(session, end) {
+    if (end?.data?.turn !== 1 || end.data.reason?.kind !== 'completed') return false
+    let handoff = false
+    let acknowledged = false
+    for (let seq = end.seq - 1; seq >= Math.max(0, end.seq - 200); seq -= 1) {
+      const event = session.eventAt(seq)
+      if (event?.type === 'turn/start') return handoff && acknowledged
+      if (event?.type === 'turn/end' || event?.type === 'tool/result') return false
+      if (event?.type === 'assistant/message') {
+        const content = event.data?.message?.content
+        if (acknowledged || content?.length !== 1 || content[0]?.text !== HANDOFF_ACK) return false
+        acknowledged = true
+      }
+      if (event?.type === 'user/message' && !isContextOnlySource(event.data?.source)) {
+        const source = event.data?.source
+        if (source?.kind !== SOURCE_KIND || source.handoff !== true || source.resume === true) return false
+        handoff = true
+      }
+    }
+    return false
+  }
+
   // The newest turn/end among the Session's last events in memory.
   function lastTurnEnd(agent) {
     const latest = (agent.session?.seq ?? 0) - 1
@@ -7187,9 +7236,15 @@ export function install(rt) {
     if (!rt.isBotSession(id) || switches.has(id) || rt.live.get(id)?.lastSwitched || rt.isHandingOff?.(id)) return
     const nextTurn = agent.inbox?.nextTurn ?? []
     const nextStep = agent.inbox?.nextStep ?? []
+    // A failed pre-step may return the claimed input to its source's queue.
+    // Only fresh pending input should restart the driver automatically.
+    const failed = rt.live.get(id)?.failedUserInputs
+    const wakesFromStep = message => inboxTargetOf(message) === 'next-turn' || message.source?.kind === 'subagent-settled'
+    if (failed && nextTurn.every(message => failed.has(message))
+      && !nextStep.some(message => wakesFromStep(message) && !failed.has(message))) return
     const target = nextTurn.length > 0 ? 'next-turn' : 'next-step'
     const tail = target === 'next-turn' ? nextTurn.at(-1)
-      : nextStep.some(message => inboxTargetOf(message) === 'next-turn' || message.source?.kind === 'subagent-settled') ? nextStep.at(-1) : undefined
+      : nextStep.some(wakesFromStep) ? nextStep.at(-1) : undefined
     // DSH preserves pending input on error but stops its driver. Reinsert one message
     // at the same position with wake enabled rather than duplicating or reordering it.
     if (tail !== undefined && removeMessageForMove(agent, tail)) agent.send(tail, target, true)

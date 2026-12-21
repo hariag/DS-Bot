@@ -899,7 +899,9 @@ test('im:, api:, handoff, and principal user prompts do not enter lostUserPrompt
   for (const tc of cases) {
     failPreStep = true
     const streamsBefore = seenStreams.length
+    const inboxId = randomUUID()
     await Promise.resolve(agent.followup({
+      id: inboxId,
       role: 'user',
       content: [{ type: 'text', text: tc.text }],
       source: tc.source,
@@ -907,6 +909,11 @@ test('im:, api:, handoff, and principal user prompts do not enter lostUserPrompt
     await settle(() => host.rt.botOf(chief.id)?.failures?.[chief.sessionId] !== undefined, 5000, `${tc.label}: turn did not record failure`)
     await waitAgentIdle(host, chief.sessionId)
 
+    // RC.4 restores the original entry for its owning channel. Model that
+    // channel withdrawing it before checking the private chat's Retry action.
+    const restored = agent.inbox.nextTurn.find(m => m.id === inboxId)
+    assert.equal(restored?.source?.rpcId, tc.source.rpcId)
+    assert.equal(agent.inbox.remove(inboxId), true)
     failPreStep = false
     const resumed = await host.postBot('resume', { botId: chief.id })
     assert.deepEqual(resumed.body, { ok: true, value: true })
@@ -929,6 +936,67 @@ test('im:, api:, handoff, and principal user prompts do not enter lostUserPrompt
       `${tc.label}: excluded prompt must never be persisted by resumeBot`,
     )
   }
+})
+
+test('an external pre-step failure parks its original input until a fresh wake and admits each message once', async (t) => {
+  const host = await createRealDshWebHost(t)
+  const chief = await chiefOf(host)
+  const agent = await host.rt.resolveAgent(chief.sessionId)
+  const rpcId = `im:req-${randomUUID()}`
+  const freshId = `req-fresh-${randomUUID()}`
+  let attempts = 0
+  t.after(host.root.on('agent/pre-step', async (payload, next) => {
+    if (payload.messages?.some(msg => msg.source?.rpcId === rpcId)) {
+      if (++attempts === 1) throw new LlmError(MODEL_SWITCH_MSG, 'MODEL_SWITCH_COMPACTION_FAILED')
+    }
+    return next()
+  }))
+  await agent.followup({
+    id: randomUUID(), role: 'user', source: { kind: 'user', rpcId },
+    content: [{ type: 'text', text: 'Queued external input' }],
+  })
+  await settle(() => attempts > 0)
+  await waitAgentIdle(host, chief.sessionId)
+  assert.equal(attempts, 1)
+  assert.equal(agent.inbox.nextTurn.filter(msg => msg.source?.rpcId === rpcId).length, 1)
+  const fresh = await host.postBot('send', { sessionId: chief.id, requestId: freshId, text: 'Fresh user input' })
+  assert.equal(fresh.body.ok, true)
+  await waitAgentIdle(host, chief.sessionId)
+  const events = await readAllHistoryEvents(host, chief.sessionId)
+  for (const id of [rpcId, freshId]) {
+    assert.equal(events.filter(ev => ev.type === 'user/message' && ev.data.source?.rpcId === id).length, 1)
+  }
+  assert.equal(attempts, 2)
+})
+
+test('a fresh queued input wakes the inbox even when a failed external claim is restored beside it', async (t) => {
+  const host = await createRealDshWebHost(t)
+  const chief = await chiefOf(host)
+  const agent = await host.rt.resolveAgent(chief.sessionId)
+  const rpcId = `im:req-${randomUUID()}`
+  const freshId = `req-queued-${randomUUID()}`
+  let attempts = 0
+  t.after(host.root.on('agent/pre-step', async (payload, next) => {
+    if (payload.messages?.some(msg => msg.source?.rpcId === rpcId) && ++attempts === 1) {
+      agent.send({
+        id: randomUUID(), role: 'user', source: { kind: 'user', rpcId: freshId },
+        content: [{ type: 'text', text: 'Input queued during pre-step' }],
+      }, 'next-turn', false)
+      throw new LlmError(MODEL_SWITCH_MSG, 'MODEL_SWITCH_COMPACTION_FAILED')
+    }
+    return next()
+  }))
+  await agent.followup({
+    id: randomUUID(), role: 'user', source: { kind: 'user', rpcId },
+    content: [{ type: 'text', text: 'Returned external input' }],
+  })
+  await settle(() => attempts >= 2)
+  await waitAgentIdle(host, chief.sessionId)
+  const events = await readAllHistoryEvents(host, chief.sessionId)
+  for (const id of [rpcId, freshId]) {
+    assert.equal(events.filter(ev => ev.type === 'user/message' && ev.data.source?.rpcId === id).length, 1)
+  }
+  assert.equal(attempts, 2)
 })
 
 test('resumeBot batch replay records partial progress and only restores unsent tail when a later followup throws', async (t) => {

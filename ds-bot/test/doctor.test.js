@@ -15,13 +15,16 @@ import { bundledDshPackages, classifyStalePins, planRepair, repair, stalePins } 
 
 const DOCTOR = join(dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'ds-bot-doctor.mjs')
 const RUNNING = '0.2.2-rc.2'
-const FAKE_PNPM = 'true'
+const FAKE_PNPM = process.execPath
 
 function homeWith(profiles) {
   const home = mkdtempSync(join(tmpdir(), 'ds-bot-doctor-'))
   for (const [name, manifest] of Object.entries(profiles)) {
     const dir = join(home, 'profiles', name)
     mkdirSync(dir, { recursive: true })
+    // The doctor runs "pnpm install" in the profile. Let Node run a
+    // local install stub so this also works without a Unix true command.
+    writeFileSync(join(dir, 'install'), 'process.exitCode = 0\n')
     writeFileSync(join(dir, 'package.json'), `${JSON.stringify(manifest, null, 2)}\n`)
   }
   return home

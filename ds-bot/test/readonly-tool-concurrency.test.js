@@ -96,7 +96,9 @@ function makePipeline(rt, overrides = {}) {
     logger: { warn() {} },
     get: () => undefined,
   }
-  return new ToolExecutionPipeline(ctx)
+  // The isolated host has no native tool registry. Resolve the same captured
+  // definitions for both concurrency classification and batch dispatch.
+  return new ToolExecutionPipeline(ctx, { get: ctx.tools.executable })
 }
 
 const call = (id, name, args = {}) => ({ type: 'tool-call', id, name, arguments: JSON.stringify(args) })

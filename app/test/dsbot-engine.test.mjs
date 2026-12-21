@@ -243,6 +243,12 @@ describe('dsbot-engine UI static resource', () => {
         assert.equal((await fetch(workspaceUrl, { headers: { cookie, origin: 'https://evil.example' } })).status, 403)
         const workspaceRes = await fetch(workspaceUrl, { headers: { cookie } })
         assert.equal(workspaceRes.status, 200)
+        const readWorkspace = (kind, url = workspaceUrl) => ctx.webServer.readResource(
+          new Request(url), { principal: { kind } },
+        )
+        assert.equal((await readWorkspace('guest')).status, 403)
+        assert.equal((await readWorkspace('owner')).status, 200)
+        assert.equal((await readWorkspace('owner', `${workspaceUrl}?token=bad`)).status, 401)
         assert.equal(workspaceRes.headers.get('cache-control'), 'no-store')
         const { id, ...fields } = workspace
         assert.deepEqual(await workspaceRes.json(), {
@@ -1005,9 +1011,18 @@ describe('dsbot-engine UI static resource', () => {
       }, { 'index.js': '', 'dist/client.js': '' })
 
       // 6. Outside secret file + symlink escape check.
-      const outsideSecret = join(root, 'outside-secret.js')
+      const outsideDir = join(root, 'outside-bundle')
+      mkdirSync(outsideDir)
+      const outsideSecret = join(outsideDir, 'outside-secret.js')
       writeFileSync(outsideSecret, 'SECRET')
-      symlinkSync(outsideSecret, join(sshDir, 'dist', 'escape.js'))
+      let escapePath = 'escape.js'
+      try {
+        symlinkSync(outsideSecret, join(sshDir, 'dist', escapePath))
+      } catch (error) {
+        if (process.platform !== 'win32' || error.code !== 'EPERM') throw error
+        symlinkSync(outsideDir, join(sshDir, 'dist', 'linked'), 'junction')
+        escapePath = 'linked/outside-secret.js'
+      }
 
       const snapshot = await discoverUiPlugins({
         profileDir,
@@ -1065,7 +1080,7 @@ describe('dsbot-engine UI static resource', () => {
       assert.equal(assetRes.headers.get('content-type'), 'image/svg+xml')
 
       const escapeRes = await resource(new Request(
-        `http://127.0.0.1:4123${sshDesc.assetsBase}dist/escape.js`,
+        `http://127.0.0.1:4123${sshDesc.assetsBase}dist/${escapePath}`,
         { headers: { cookie: 'dsh=1' } },
       ))
       assert.equal(escapeRes.status, 403, 'symlink escape out of third-party DSH plugin root must be refused')

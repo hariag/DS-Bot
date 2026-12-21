@@ -1422,22 +1422,29 @@ writeFileSync(join(dir, 'cordis.patch.yml'), '[]\\n')
 writeFileSync(join(dir, 'index.js'), 'export default {}\\n')
 process.exit(0)
 `)
-  const fakePnpm = join(profileDir, 'fake-pnpm.sh')
-  writeFileSync(fakePnpm, `#!/bin/sh
+  const profile = { name: 'desktop', dir: profileDir, installAnchor: join(profileDir, 'anchor.json'), cwd: profileDir }
+  let pnpmCommand
+  if (process.platform === 'win32') {
+    // Windows cannot spawn a POSIX shell script. Run the same fixture through
+    // the profile's executable and argument prefix, as the packaged app does.
+    profile.packageManager = { command: process.execPath, args: [fakePnpmScript] }
+  } else {
+    pnpmCommand = join(profileDir, 'fake-pnpm.sh')
+    writeFileSync(pnpmCommand, `#!/bin/sh
 exec ${JSON.stringify(process.execPath)} ${JSON.stringify(fakePnpmScript)} "$@"
 `)
-  chmodSync(fakePnpm, 0o755)
+    chmodSync(pnpmCommand, 0o755)
+  }
   // No loader, no custom runner: loadDshModule falls back to direct imports of the real
   // dsh-plugin-manager operations and dsh-atomic-write, so withFileLock and the pnpm
-  // child-process plumbing run for real against the fake pnpm binary. The configured
-  // pnpmCommand reaches the runner through the plugin-manager fallback.
+  // child-process plumbing run for real. POSIX also exercises the manager fallback.
   const { rt } = start({
     source: `${PKG.name}@^${PKG.version}`,
     config: { updateRegistry: 'https://registry.example' },
     answers: { [`https://registry.example/${PKG.name}/latest`]: { version: '9.0.0' } },
     result: { error: { code: 'already-installed' } },
-    profile: { name: 'desktop', dir: profileDir, installAnchor: join(profileDir, 'anchor.json'), cwd: profileDir },
-    pnpmCommand: fakePnpm,
+    profile,
+    pnpmCommand,
     home,
   })
   await rt.updateCheck()

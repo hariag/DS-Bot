@@ -729,6 +729,33 @@ export function install(rt) {
     return rt.liveAgent?.(sessionId) ?? serviceOf(ctx, 'agents')?.get?.(sessionId)
   }
 
+  // RC.4 puts a pre-step claim back before turn/end. Leaving that copy in
+  // the inbox wakes the same failed turn again and competes with Retry.
+  const retireFailedUserClaims = (sessionId, entry, claimed) => {
+    const inbox = liveAgentInMemory(sessionId)?.inbox
+    if (!inbox) return
+    const restored = []
+    for (const message of [...(inbox.nextStep ?? []), ...(inbox.nextTurn ?? [])]) {
+      if (message.source?.kind !== 'user' || (!message.id && !message.source.rpcId)) continue
+      const item = claimed.find(c => c.inboxId === message.id && c.rpcId === message.source.rpcId)
+      if (!item) continue
+      entry.failedUserInputs ??= new WeakSet()
+      entry.failedUserInputs.add(message)
+      if (message.id && !item.external) restored.push(message)
+    }
+    if (restored.length === 0) return
+    // Session events cannot append another splice synchronously. Match the
+    // very same entry again so a new user send cannot be withdrawn instead.
+    queueMicrotask(() => {
+      for (const message of restored) {
+        if (!inbox.nextStep?.includes(message) && !inbox.nextTurn?.includes(message)) continue
+        try { inbox.remove(message.id) } catch (error) {
+          rt.warn?.('ds-bot: could not retire a failed pre-step input in %s: %s', sessionId, error)
+        }
+      }
+    })
+  }
+
   const cancelAgentKeepingInbox = (sessionId, reason) => {
     const liveAgent = liveAgentInMemory(sessionId)
     if (liveAgent !== undefined) {
@@ -2872,17 +2899,17 @@ export function install(rt) {
     const source = message?.source
     if (source?.kind === 'user' && rt.chatOwners.has(id) && Array.isArray(message?.content) && message.content.length > 0) {
       const rpcId = typeof source.rpcId === 'string' && source.rpcId !== '' ? source.rpcId : undefined
-      if (
-        source.handoff === true
+      const external = source.handoff === true
         || source.principal !== undefined
         || (rpcId !== undefined && (rpcId.startsWith('im:') || rpcId.startsWith('api:')))
-      ) return
       const entry = liveOf(id)
       const list = entry.claimedUser ??= []
       if (rpcId === undefined || !list.some(item => item.rpcId === rpcId)) {
         list.push({
+          inboxId: message.id,
           rpcId,
-          content: message.content.map(block => (block !== null && typeof block === 'object' ? { ...block } : block)),
+          external,
+          content: external ? undefined : message.content.map(block => (block !== null && typeof block === 'object' ? { ...block } : block)),
         })
       }
       return
@@ -3157,6 +3184,7 @@ export function install(rt) {
         entry.claimed = []
         entry.claimedRequests = undefined
         entry.claimedUser = []
+        entry.failedUserInputs = undefined
         entry.replayingLostTurn = false
         entry.joined = []
         entry.later = []
@@ -3745,7 +3773,12 @@ export function install(rt) {
         rt.noteCutOffTurn?.(id, { withoutText: wroteNothing, premature })
         if (cutOff) noteCutOffTurn(id, { session, wroteNothing, ...(premature ? { outputTokens } : {}) })
         if (!suppressed && failure !== undefined) {
-          if (claimedUser.length > 0) rememberLostUserPrompt(id, claimedUser)
+          if (claimedUser.length > 0) {
+            rememberLostUserPrompt(id, claimedUser.filter(item => !item.external))
+            if (BLOCKING_CODES.has(failure.code) || failure.code === 'MODEL_SWITCH_COMPACTION_FAILED') {
+              retireFailedUserClaims(id, entry, claimedUser)
+            }
+          }
           const endedGuard = runawayGuards.get(id)
           endedGuard?.pendingArgs.clear()
           endedGuard?.ptcChildren.clear()

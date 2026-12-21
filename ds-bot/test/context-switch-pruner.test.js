@@ -471,7 +471,7 @@ test('P0-1: takeOverStep sets entry.switched=true on past/job takeovers so phant
 // P1-1: Checkpoint preserves KV prefix cache on attempt 1, steps down on max-tokens,
 //       and mid-turn size-error condense avoids wasted full-history writeNote retries
 // -----------------------------------------------------------------------------
-test('P1-1: checkpoint preserves route config on attempt 1 and steps down effort on max-tokens retry', async (t) => {
+async function checkCheckpointRetry(t, first) {
   let ckptAttempts = 0
   const big = 'Specification context block. '.repeat(1_500)
   const { calls, runTurn } = await bootRealDshBot(t, {
@@ -481,7 +481,7 @@ test('P1-1: checkpoint preserves route config on attempt 1 and steps down effort
     withPruner: false,
     onCheckpoint: async () => {
       ckptAttempts += 1
-      if (ckptAttempts === 1) return { text: 'cut off mid thought', finishKind: 'max-tokens' }
+      if (ckptAttempts === 1) return first
       return { text: '- Done: summarized cleanly after lowering effort' }
     },
     onTurn: (step) => {
@@ -499,7 +499,17 @@ test('P1-1: checkpoint preserves route config on attempt 1 and steps down effort
   assert.equal(ckpts[0].maxTokens, 4_000, 'attempt 1 must keep full route maxTokens')
   assert.ok(Array.isArray(ckpts[0].tools) && ckpts[0].tools.length > 0, 'attempt 1 must keep tools for KV cache hit')
   assert.equal(ckpts[1].reasoningEffort, 'off', 'max-tokens retry must step down reasoningEffort to off')
+  assert.equal(ckpts[1].tools, undefined)
   await new Promise(resolve => setTimeout(resolve, 30))
+  assert.equal(ckptAttempts, 2)
+}
+
+test('P1-1: checkpoint preserves route config on attempt 1 and steps down effort on max-tokens retry', async (t) => {
+  await checkCheckpointRetry(t, { text: 'cut off mid thought', finishKind: 'max-tokens' })
+})
+
+test('a checkpoint retries a gateway length error once without the tool prefix', async (t) => {
+  await checkCheckpointRetry(t, { error: { code: 'INCOMPLETE', message: 'Response incomplete: length' } })
 })
 
 test('P1-1: writeCheckpoint spreads extra route config fields (temperature, stop) on attempt 1 and drops them on lowered-effort retry', async (t) => {
@@ -632,12 +642,15 @@ test('P1-1: mid-turn condense recovers via trimmed transcript on size error, and
 // P1-4: Model-free toolResultPruner reclaims oversized tool outputs past lines.check
 //       and lines.hard with ZERO LLM compaction/steward calls
 // -----------------------------------------------------------------------------
+// The pinned runtime counts the system prompt and tool schemas, too. Keep the
+// check line (22,400) between the pruned (~19k) and original (~43k) estimates,
+// and the hard line (53,200) above both so only the idle check can defer pruning.
+const idlePruneContext = { contextWindow: 60_000, defaultMaxTokens: 4_000, checkRatio: 0.4 }
+
 test('P1-4: an idle check defers tool-result pruning to the next turn instead of writing outside one', async (t) => {
   const hugeToolOutput = 'LOG_LINE_0123456789 '.repeat(5_000) // ~100,000 chars (~25k tokens)
   const { root, agent, calls, runTurn, rt } = await bootRealDshBot(t, {
-    contextWindow: 50_000,
-    defaultMaxTokens: 4_000,
-    checkRatio: 0.4, // usable=46,000, check=18,400
+    ...idlePruneContext,
     withPruner: true,
     toolExecute: async () => hugeToolOutput,
     onTurn: (step) => {
@@ -823,9 +836,7 @@ const captureInfo = root => {
 test('P1-4: a Session whose idle check ran still loads through the DSH v4 reader', async (t) => {
   const hugeToolOutput = 'LOG_LINE_0123456789 '.repeat(5_000)
   const { root, agent, runTurn } = await bootRealDshBot(t, {
-    contextWindow: 50_000,
-    defaultMaxTokens: 4_000,
-    checkRatio: 0.4,
+    ...idlePruneContext,
     withPruner: true,
     toolExecute: async () => hugeToolOutput,
     onTurn: (step) => {
@@ -847,9 +858,7 @@ test('P1-4: the prune deferred by an idle check lands inside the next turn and t
   const first = 'LOG_LINE_0123456789 '.repeat(5_000)
   const second = 'SECOND_CHUNK_9876543210 '.repeat(4_000)
   const { root, agent, runTurn } = await bootRealDshBot(t, {
-    contextWindow: 50_000,
-    defaultMaxTokens: 4_000,
-    checkRatio: 0.4, // hard=43,700, so the second tool output pushes the part past it
+    ...idlePruneContext,
     withPruner: true,
     toolExecute: async ({ path }) => (path === 'second.log' ? second : first),
     onTurn: (step) => {
@@ -1815,6 +1824,42 @@ test('real DSH runtime: consecutive idle overflow switches without user input ar
   assert.equal(calls.filter(c => c.kind === 'note').length, 0, 'overflow switches must not invoke writeNote')
 })
 
+test('real DSH runtime: a bare handoff above the hard line does not loop and fresh input still runs', { timeout: 45_000 }, async (t) => {
+  // A small context can stay above hard from the fixed prompt alone, even
+  // when the new part only acknowledges its handoff and never calls a tool.
+  const { root, rt, agent, calls, runTurn } = await bootRealDshBot(t, {
+    contextWindow: 20_000,
+    defaultMaxTokens: 2_000,
+    checkRatio: 0.5,
+    prunerConfig: { thresholdChars: 100, headChars: 20, tailChars: 20 },
+    toolExecute: async () => 'DATA '.repeat(600),
+    onTurn: async (step) => {
+      if (step === 1) return { toolCall: { id: 'tc-small', name: 'inspect_file', args: { path: 'big.log' } }, usage: { inputTokens: 4_000, outputTokens: 50 } }
+      return { text: 'Inspected.', usage: { inputTokens: 12_000, outputTokens: 100 } }
+    },
+  })
+  let acknowledged
+  root.on('agent/status', ({ agent: current, status }) => {
+    if (status !== 'idle' || acknowledged !== undefined) return
+    const last = current.session.snapshotEvents().findLast(event => event.type === 'assistant/message')
+    if (last?.data?.message?.content?.some(block => block.text === HANDOFF_ACK)) acknowledged = current
+  })
+  await runTurn('Trigger a hard-line switch.', agent)
+  assert.equal(await waitFor(() => acknowledged !== undefined), true, 'the resumed turn should finish and open a quiet part')
+  assert.ok(rt.sessionTokens(acknowledged.session) >= 17_100, 'the handoff alone is past the hard line')
+  await new Promise(resolve => setTimeout(resolve, 250))
+  assert.equal(rt.chatOf('m1'), acknowledged.id, 'an acknowledgement must not trigger another switch')
+  assert.equal(rt.isSwitchingPart(acknowledged.id), false)
+
+  const freshInput = 'A fresh user request.'
+  await runTurn(freshInput, acknowledged)
+  const handled = calls.filter(c => c.kind === 'turn' && c.messages.some(m =>
+    m.role === 'user' && m.content?.some(block => block.text === freshInput)))
+  assert.equal(handled.length, 1, 'the model must receive the new user input exactly once')
+  const lastEnd = acknowledged.session.snapshotEvents().findLast(event => event.type === 'turn/end')
+  assert.equal(lastEnd?.data?.reason?.kind, 'completed')
+})
+
 test('real DSH runtime: pruneToolResults returns busy quietly without steward call when ReactLoopAgent is in maintenance', async (t) => {
   const warnings = []
   let holdMaintenance
@@ -1823,9 +1868,11 @@ test('real DSH runtime: pruneToolResults returns busy quietly without steward ca
   const maintenanceGate = new Promise(resolve => { releaseMaintenance = resolve })
 
   const { rt, agent, calls, runTurn } = await bootRealDshBot(t, {
-    contextWindow: 20_000,
+    // The maintenance listener needs two model steps on the same part. Keep the
+    // ~19k request below hard (26,600), and the final 12k usage above check (9,800).
+    contextWindow: 30_000,
     defaultMaxTokens: 2_000,
-    checkRatio: 0.5,
+    checkRatio: 0.35,
     withPruner: true,
     prunerConfig: { thresholdChars: 100, headChars: 20, tailChars: 20 },
     toolExecute: async () => 'DATA '.repeat(600),

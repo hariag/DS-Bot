@@ -5,8 +5,10 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import { BasicCompactionEngine } from '@deepseek-ai/dsh-compaction-basic'
-import { LlmRuntime } from '@deepseek-ai/dsh-llm'
+import { LlmRuntime, createUserMessage } from '@deepseek-ai/dsh-llm'
 import * as PiAiPlugin from '@deepseek-ai/dsh-llm-pi-ai'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import { TokenMeter } from '@deepseek-ai/dsh-token-meter'
 import { createRuntime } from '../index.js'
 import { install as installModels } from '../src/host/models.js'
@@ -387,14 +389,21 @@ test('model switch through real BasicCompactionEngine succeeds after boot repair
     root.provide('sessions', { flush: async () => {} })
     await root.plugin(LlmRuntime)
     await root.plugin(PiAiPlugin, { providers: { gw: profile } })
+    await root.plugin(PersistedSessionDataService)
+    await root.plugin(SessionProjectionRegistry)
     await root.plugin(BasicCompactionEngine)
     await new Promise(resolve => root.inject(['llm', 'compaction'], resolve))
     t.after(() => root.fiber.dispose())
     return root
   }
-  const switchTo = (root, model) => root.waterfall(
-    'agent/request',
-    {
+  const switchTo = async (root, model) => {
+    // RC.4 checks switch budgets at pre-step, before the request is built.
+    const messages = [createUserMessage({ content: [{ type: 'text', text: 'Continue' }], source: { kind: 'user' } })]
+    const modelSelection = { provider: 'gw', model }
+    const decision = await root.waterfall('agent/pre-step', {
+      step: 1,
+      messages,
+      modelSelection,
       agent: {
         options: { provider: 'deepseek', model: 'v4' },
         session: {
@@ -405,9 +414,11 @@ test('model switch through real BasicCompactionEngine succeeds after boot repair
         },
       },
       signal: new AbortController().signal,
-    },
-    () => ({ provider: 'gw', model }),
-  )
+    }, () => ({ kind: 'proceed', messages }))
+    assert.equal(decision.kind, 'proceed')
+    const target = await root.llm.resolveModelInfo(modelSelection.provider, modelSelection.model)
+    return { provider: target.provider, model: target.id }
+  }
 
   const broken = await makeEngine(dirtyProfile)
   for (const model of ['k3.1-pro', 'MiniMax-M2.7']) {

@@ -316,20 +316,29 @@ test('dispatcher: parallel glob/grep concurrency and per-file canonical write ba
 
   const dir = makeTempDir('ds-bot-disp-')
   try {
-    const realFile = join(dir, 'target.txt')
-    const linkFile = join(dir, 'target-link.txt')
+    const targetPath = 'real/target.txt'
+    const realFile = join(dir, targetPath)
+    mkdirSync(join(dir, 'real'))
+    let linkPath = 'target-link.txt'
     const otherFile = join(dir, 'other.txt')
     writeFileSync(realFile, 'initial', 'utf8')
     writeFileSync(otherFile, 'other', 'utf8')
-    symlinkSync(realFile, linkFile)
+    try {
+      symlinkSync(realFile, join(dir, linkPath))
+    } catch (error) {
+      if (process.platform !== 'win32' || error.code !== 'EPERM') throw error
+      // A directory junction gives the same file two names without requiring Developer Mode.
+      symlinkSync(join(dir, 'real'), join(dir, 'linked'), 'junction')
+      linkPath = 'linked/target.txt'
+    }
 
     // Verify extractMutatedPaths canonicalizes symlinks & apply_patch headers
-    const p1 = extractMutatedPaths('edit', { path: 'target.txt' }, dir)
-    const p2 = extractMutatedPaths('write', { file_path: 'target-link.txt' }, dir)
+    const p1 = extractMutatedPaths('edit', { path: targetPath }, dir)
+    const p2 = extractMutatedPaths('write', { file_path: linkPath }, dir)
     assert.deepEqual(p1, p2)
 
     const patchPaths = extractMutatedPaths('apply_patch', {
-      input: '*** Begin Patch\n*** Update File: target-link.txt\n*** Add File: new-dir/created.txt\n*** End Patch',
+      input: `*** Begin Patch\n*** Update File: ${linkPath}\n*** Add File: new-dir/created.txt\n*** End Patch`,
     }, dir)
     assert.equal(patchPaths.length, 2)
     assert.equal(patchPaths.includes(p1[0]), true)
@@ -345,7 +354,7 @@ test('dispatcher: parallel glob/grep concurrency and per-file canonical write ba
         peakReads = Math.max(peakReads, activeReads)
         await delay(30)
         activeReads -= 1
-        if (toolName === 'glob') return { isError: false, value: { paths: ['target.txt'] }, content: [] }
+        if (toolName === 'glob') return { isError: false, value: { paths: [targetPath] }, content: [] }
         return { isError: false, value: { matches: [] }, content: [] }
       },
     })
@@ -364,7 +373,7 @@ test('dispatcher: parallel glob/grep concurrency and per-file canonical write ba
     assert.equal(parallelDispatcher.inFlightCount, 0)
     assert.ok(parallelDispatcher.lastSettled)
 
-    // Per-file write barrier: target.txt + target-link.txt serialize, while other.txt overlaps!
+    // Writes through both paths serialize, while other.txt overlaps.
     const events = []
     let activeOnTarget = 0
     let maxOverlapOnTarget = 0
@@ -392,9 +401,9 @@ test('dispatcher: parallel glob/grep concurrency and per-file canonical write ba
     })
 
     await Promise.all([
-      barrierDispatcher.dispatch({ id: 'w1', toolName: 'edit', input: { path: 'target.txt' } }),
-      barrierDispatcher.dispatch({ id: 'w2', toolName: 'write', input: { path: 'target-link.txt' } }),
-      barrierDispatcher.dispatch({ id: 'w3', toolName: 'apply_patch', input: '*** Begin Patch\n*** Update File: target.txt\n*** End Patch' }),
+      barrierDispatcher.dispatch({ id: 'w1', toolName: 'edit', input: { path: targetPath } }),
+      barrierDispatcher.dispatch({ id: 'w2', toolName: 'write', input: { path: linkPath } }),
+      barrierDispatcher.dispatch({ id: 'w3', toolName: 'apply_patch', input: `*** Begin Patch\n*** Update File: ${targetPath}\n*** End Patch` }),
       barrierDispatcher.dispatch({ id: 'other', toolName: 'edit', input: { path: 'other.txt' } }),
     ])
 

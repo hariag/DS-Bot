@@ -853,10 +853,15 @@ test('installer helpers validate platforms, pinned URLs, and real grok device ou
   assert.equal(parseGrokDeviceOutput('Open https://evil.example/device?user_code=AAAA-BBBB'), null)
 })
 
-test('installGrokCli downloads, falls back CDN + gzip, verifies binary, installs ~/.grok/bin/grok, and rejects bad redirects', async (t) => {
+test('installGrokCli downloads, falls back CDN + gzip, verifies binary, installs into ~/.grok/bin, and rejects bad redirects', async (t) => {
   const fakeHome = mkdtempSync(join(tmpdir(), 'dsb-grok-inst-'))
   t.after(() => { rmSync(fakeHome, { recursive: true, force: true, maxRetries: 5 }) })
 
+  // The final install uses the real filesystem. Windows copies the executable
+  // because creating a file symlink can require elevated permissions.
+  const isWin = process.platform === 'win32'
+  const target = isWin ? { platform: 'win32', arch: 'x64' } : { platform: 'darwin', arch: 'arm64' }
+  const artifact = isWin ? 'windows-x86_64.exe' : 'macos-aarch64'
   const payload = Buffer.from('#!/bin/sh\necho "grok 1.0.106"\n')
   const gzPayload = gzipSync(payload)
   const seenUrls = []
@@ -881,11 +886,12 @@ test('installGrokCli downloads, falls back CDN + gzip, verifies binary, installs
 
   let verifiedPath = null
   const result = await installGrokCli({
-    platform: 'darwin',
-    arch: 'arm64',
+    ...target,
     home: fakeHome,
     fetchImpl,
-    probeVersionFn: async (exe) => {
+    probeVersionFn: async (exe, args) => {
+      assert.deepEqual(args, ['--version'])
+      assert.deepEqual(readFileSync(exe), payload)
       verifiedPath = exe
       return { ok: true, version: '1.0.106' }
     },
@@ -893,20 +899,23 @@ test('installGrokCli downloads, falls back CDN + gzip, verifies binary, installs
   })
 
   assert.equal(result.version, '1.0.106')
-  assert.equal(result.executable, join(fakeHome, '.grok', 'bin', 'grok'))
+  assert.equal(result.executable, join(fakeHome, '.grok', 'bin', isWin ? 'grok.exe' : 'grok'))
   assert.ok(verifiedPath && verifiedPath.includes('.grok-dsbot-'))
-  assert.equal(lstatSync(result.executable).isSymbolicLink(), true)
+  const installed = lstatSync(result.executable)
+  assert.equal(installed.isSymbolicLink(), !isWin)
+  if (isWin) assert.equal(installed.isFile(), true)
+  assert.deepEqual(readFileSync(join(fakeHome, '.grok', 'downloads', `grok-${artifact}`)), payload)
   assert.deepEqual(readFileSync(result.executable), payload)
   assert.ok(progress.some(p => p.phase === 'downloading'))
   assert.ok(progress.some(p => p.phase === 'verifying' && p.version === '1.0.106'))
   assert.ok(seenUrls.includes('https://x.ai/cli/stable'))
   assert.ok(seenUrls.includes('https://storage.googleapis.com/grok-build-public-artifacts/cli/stable'))
+  assert.ok(seenUrls.includes(`https://storage.googleapis.com/grok-build-public-artifacts/cli/grok-1.0.106-${artifact}.gz`))
 
   // Redirect to a disallowed host is rejected before following.
   await assert.rejects(
     () => installGrokCli({
-      platform: 'darwin',
-      arch: 'arm64',
+      ...target,
       home: fakeHome,
       fetchImpl: async (url) => {
         if (url.endsWith('/stable')) return new Response('1.0.106\n', { status: 200 })

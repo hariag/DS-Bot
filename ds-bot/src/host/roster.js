@@ -185,17 +185,37 @@ export function install(rt) {
     return team
   }
 
-  async function ensureWorkspace() {
-    if (state.workspaceId && ctx.workspaceRegistry.get(state.workspaceId)) {
-      await keepTeamFolder()
-      return state.workspaceId
-    }
-    const path = rt.defaultTeamFolder()
+  let resolvingWorkspace
+  async function resolveTeamWorkspace() {
+    const previous = state.workspaceId
+    const registered = previous && ctx.workspaceRegistry.get(previous)
+    const path = registered ? rt.teamFolder() : rt.defaultTeamFolder()
+    if (registered && !path) return previous
     await mkdir(path, { recursive: true })
-    const workspace = await ctx.workspaceRegistry.resolveByPath(path) ?? await ctx.workspaceRegistry.create(path, 'DS Bot')
+    const target = registered && rt.real ? await rt.real(path) : path
+    if (registered && target === registered.path) return previous
+    // A folder moved behind a junction can leave a valid registry ID whose
+    // recorded path no longer matches the cwd checked by attachSession.
+    if (registered && (await rt.guarded(target, { movingTeam: true }) || await rt.privateClash(target))) {
+      throw new Error('The team folder now resolves to a protected or private folder')
+    }
+    const workspace = await ctx.workspaceRegistry.resolveByPath(target) ?? await ctx.workspaceRegistry.create(target, 'DS Bot')
+    if (previous !== state.workspaceId) return state.workspaceId
+    if (registered && await rt.real(path) !== target) throw new Error('The team folder changed during registration')
+    if (workspace.id === previous) return previous
     state.workspaceId = workspace.id
-    await rt.save()
+    try {
+      await rt.save()
+    } catch (error) {
+      if (state.workspaceId === workspace.id) state.workspaceId = previous
+      throw error
+    }
     return workspace.id
+  }
+
+  function ensureWorkspace() {
+    resolvingWorkspace ??= resolveTeamWorkspace().finally(() => { resolvingWorkspace = undefined })
+    return resolvingWorkspace
   }
 
   // Agent presets: the roster the running DSH serves, as the Bot settings list it. A

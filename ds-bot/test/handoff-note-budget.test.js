@@ -234,6 +234,28 @@ test('a cut-off note is asked again with a shorter prompt and lowered effort, an
   assert.ok(run.warnings.some(line => /cut off at the output limit \(finish max-tokens, output 16384 tokens\)/.test(line)), run.warnings.join(' | '))
 })
 
+test('an incomplete length error retries the note with a smaller input on the same route', async () => {
+  for (const first of [
+    new Error('Response incomplete: length'),
+    new Error('Response incomplete (length)'),
+    { text: '', kind: 'error', failure: { code: 'INCOMPLETE', message: 'Response incomplete: length' } },
+  ]) {
+    const run = await switchPart({
+      replies: [first, { text: note('retried-shorter') }],
+      route: { reasoningEffort: 'high', maxTokens: 32_000 },
+      info: { 'deepseek/v4': { reasoning: { efforts: [{ id: 'off' }, { id: 'high' }] } } },
+    })
+    assert.equal(run.bot.sessionId, 's2')
+    assert.equal(run.requests.length, 2)
+    assert.deepEqual(run.requests.map(r => r.reasoningEffort), ['high', 'off'])
+    assert.equal(run.requests[1].tools, undefined)
+    assert.equal(run.requests[1].provider, run.requests[0].provider)
+    assert.equal(run.requests[1].model, run.requests[0].model)
+    assert.match(run.requests[1].prompt, /shorter/)
+    assert.match(run.packageText, /retried-shorter/)
+  }
+})
+
 test('the note uses the full output budget the route allows from attempt 1', async () => {
   const run = await switchPart({
     replies: [

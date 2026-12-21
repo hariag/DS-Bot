@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { basename, dirname, join, relative, resolve } from 'node:path'
 import { test } from 'node:test'
 import { createRuntime, defineBotPlugin } from '../index.js'
 import { parsePluginRegistry } from '../src/host/plugins/catalog.js'
@@ -12,6 +12,26 @@ import { createKillListStore, evaluateKillEntry, validateKillListDocument } from
 import { normalizeExecution, validateExecutionCapabilities, tryNormalizeExecution, EXECUTION_TIERS } from '../src/host/plugins/tiers.js'
 import { BROWSER_ALLOWED } from '../src/shared/browser-endpoints.js'
 import { fakeContext } from './fake-ctx.js'
+
+function outsideFixture(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'ds-bot-plugin-outside-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }))
+  return dir
+}
+
+function fixtureLink(target, link, type = 'dir') {
+  try {
+    symlinkSync(target, link, type)
+    return link
+  } catch (error) {
+    if (process.platform !== 'win32' || error.code !== 'EPERM') throw error
+    // Junctions require absolute directories. For file links, give each target
+    // a dedicated directory and reach the same file through the junction.
+    const absolute = resolve(dirname(link), target)
+    symlinkSync(type === 'file' ? dirname(absolute) : absolute, link, 'junction')
+    return type === 'file' ? join(link, basename(absolute)) : link
+  }
+}
 
 function startRuntime({ state, config = {}, services = {} } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'ds-bot-plugin-sec-'))
@@ -157,22 +177,23 @@ test('hashPluginTree is deterministic, content-sensitive and structure-sensitive
   }
 })
 
-test('hashPluginTree rejects escaping symlinks and caps file count and bytes', async () => {
+test('hashPluginTree rejects escaping symlinks and caps file count and bytes', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'ds-bot-tree-esc-'))
   try {
     writeFileSync(join(dir, 'real.txt'), 'hi')
     // A symlink pointing outside the tree is rejected even when dangling.
-    symlinkSync('/etc', join(dir, 'escape'), 'dir')
+    fixtureLink(join(outsideFixture(t), 'missing'), join(dir, 'escape'))
     await assert.rejects(() => hashPluginTree(dir), error => error instanceof ContentHashError && error.code === 'symlink-escape')
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
 
   // Relative escape chains are rejected as well.
-  const rel = mkdtempSync(join(tmpdir(), 'ds-bot-tree-rel-'))
+  const rel = join(outsideFixture(t), 'packages', 'plugin')
+  mkdirSync(rel, { recursive: true })
   try {
     writeFileSync(join(rel, 'real.txt'), 'hi')
-    symlinkSync('../../outside', join(rel, 'rel-escape'), 'file')
+    fixtureLink('../../outside/target.txt', join(rel, 'rel-escape'), 'file')
     await assert.rejects(() => hashPluginTree(rel), error => error.code === 'symlink-escape')
   } finally {
     rmSync(rel, { recursive: true, force: true })
@@ -181,8 +202,9 @@ test('hashPluginTree rejects escaping symlinks and caps file count and bytes', a
   // Symlinks that stay inside the tree are hashed as link text, never followed.
   const inner = mkdtempSync(join(tmpdir(), 'ds-bot-tree-in-'))
   try {
-    writeFileSync(join(inner, 'target.txt'), 'content')
-    symlinkSync('target.txt', join(inner, 'inside-link'), 'file')
+    mkdirSync(join(inner, 'target'))
+    writeFileSync(join(inner, 'target', 'target.txt'), 'content')
+    fixtureLink('target/target.txt', join(inner, 'inside-link'), 'file')
     const result = await hashPluginTree(inner)
     assert.match(result.hash, /^[0-9a-f]{64}$/)
   } finally {
@@ -223,7 +245,7 @@ test('hashPluginTree resolves a symlinked root (pnpm layout) while internal esca
     writeFileSync(join(storeDir, 'package.json'), JSON.stringify({ name: 'real-plugin', version: '1.0.0' }))
     writeFileSync(join(storeDir, 'node_modules', 'dep-pkg', 'index.js'), 'module.exports = 1\n')
     const linkPath = join(profile, 'node_modules', 'real-plugin')
-    symlinkSync(storeDir, linkPath, 'dir')
+    fixtureLink(storeDir, linkPath)
 
     // Hashing through the symlinked entry point resolves and hashes the real tree.
     const first = await hashPluginTree(linkPath)
@@ -235,7 +257,8 @@ test('hashPluginTree resolves a symlinked root (pnpm layout) while internal esca
     assert.equal(again.hash, first.hash, 'deterministic across repeated runs')
 
     // A symlink INSIDE the resolved tree that escapes it still fails closed.
-    symlinkSync('/etc', join(storeDir, 'escape'), 'dir')
+    mkdirSync(join(profile, 'outside'))
+    fixtureLink(join(profile, 'outside'), join(storeDir, 'escape'))
     await assert.rejects(() => hashPluginTree(linkPath), error => error.code === 'symlink-escape')
   } finally {
     rmSync(profile, { recursive: true, force: true })
@@ -244,9 +267,10 @@ test('hashPluginTree resolves a symlinked root (pnpm layout) while internal esca
   // A symlinked root pointing at a file (not a directory) is not-directory.
   const fileTarget = mkdtempSync(join(tmpdir(), 'ds-bot-pnpm-file-'))
   try {
-    writeFileSync(join(fileTarget, 'plain.txt'), 'x')
-    const badLink = join(fileTarget, 'bad-link')
-    symlinkSync(join(fileTarget, 'plain.txt'), badLink, 'file')
+    mkdirSync(join(fileTarget, 'target'))
+    const plainFile = join(fileTarget, 'target', 'plain.txt')
+    writeFileSync(plainFile, 'x')
+    const badLink = fixtureLink(plainFile, join(fileTarget, 'bad-link'), 'file')
     await assert.rejects(() => hashPluginTree(badLink), error => error.code === 'not-directory')
   } finally {
     rmSync(fileTarget, { recursive: true, force: true })
@@ -1034,7 +1058,7 @@ test('floating package specs surface unpinnedSpec and pinned specs feed kill-lis
 test('unverifiable plugin trees (symlink escape) fail closed instead of binding consent to unhashable bytes', async (t) => {
   const pluginDir = mkdtempSync(join(tmpdir(), 'ds-bot-esc-plugin-'))
   writeFileSync(join(pluginDir, 'index.js'), 'export {}\n')
-  symlinkSync('/etc', join(pluginDir, 'escape'), 'dir')
+  fixtureLink(outsideFixture(t), join(pluginDir, 'escape'))
   t.after(() => rmSync(pluginDir, { recursive: true, force: true, maxRetries: 5 }))
 
   const bundle = {
@@ -2064,7 +2088,7 @@ test('plugins-toggle refuses drifted or unverifiable bundles before setBundleEna
   assert.equal(off.ok, true)
 
   // An unverifiable (symlink-escape) tree refuses the toggle outright.
-  symlinkSync('/etc', join(pluginDir, 'escape'), 'dir')
+  fixtureLink(outsideFixture(t), join(pluginDir, 'escape'))
   const bad = await call('plugins-toggle', { id: 'dsh:toggle-gated', enabled: true })
   assert.equal(bad.ok, false)
   assert.match(bad.error.message, /cannot be verified/)
@@ -2244,21 +2268,22 @@ test('hashPluginTree accepts intra-tree absolute symlinks spelled via symlinked 
   const base = mkdtempSync(join(tmpdir(), 'ds-bot-symcanon-'))
   const realRoot = join(base, 'real', 'pkg')
   const aliasParent = join(base, 'alias')
-  const outsideFile = join(base, 'secret.txt')
-  mkdirSync(realRoot, { recursive: true })
-  writeFileSync(join(realRoot, 'target.txt'), 'hello\n')
+  const outsideFile = join(base, 'outside', 'secret.txt')
+  mkdirSync(join(realRoot, 'target'), { recursive: true })
+  mkdirSync(dirname(outsideFile))
+  writeFileSync(join(realRoot, 'target', 'target.txt'), 'hello\n')
   writeFileSync(outsideFile, 'top-secret\n')
-  symlinkSync(join(base, 'real'), aliasParent, 'dir')
+  fixtureLink(join(base, 'real'), aliasParent)
   // Absolute symlink using the non-canonical ancestor path (mirrors macOS /var -> /private/var).
-  symlinkSync(join(aliasParent, 'pkg', 'target.txt'), join(realRoot, 'self-abs-link'))
+  fixtureLink(join(aliasParent, 'pkg', 'target', 'target.txt'), join(realRoot, 'self-abs-link'), 'file')
   t.after(() => rmSync(base, { recursive: true, force: true, maxRetries: 5 }))
 
   const hashed = await hashPluginTree(realRoot)
   assert.match(hashed.hash, /^[0-9a-f]{64}$/)
 
   // Indirect escape chain: inner-link -> escape-hop -> outsideFile must fail closed.
-  symlinkSync(outsideFile, join(realRoot, 'escape-hop'))
-  symlinkSync('./escape-hop', join(realRoot, 'inner-link'))
+  const hop = fixtureLink(outsideFile, join(realRoot, 'escape-hop'), 'file')
+  fixtureLink(relative(realRoot, hop), join(realRoot, 'inner-link'), 'file')
   await assert.rejects(hashPluginTree(realRoot), { code: 'symlink-escape' })
 })
 
@@ -3005,7 +3030,7 @@ test('oversized approval walks the full tree: rejects escaping symlinks past the
   // 1. Escaping symlink placed lexicographically AFTER the oversized file: the default cap
   //    stops before seeing it, so explicit approval must walk past the cap and refuse.
   const escapeLink = join(pkgDir, 'zzz-escape')
-  symlinkSync(tmpdir(), escapeLink)
+  fixtureLink(outsideFixture(t), escapeLink)
   const escapedApprove = await call('plugins-consent', { id: 'tools:fullhash' })
   assert.equal(escapedApprove.ok, false, 'oversized approval must refuse escaping symlinks past the cap')
   assert.match(escapedApprove.error.message, /escapes|cannot be verified/i)

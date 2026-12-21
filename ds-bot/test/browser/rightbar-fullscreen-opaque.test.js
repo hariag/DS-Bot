@@ -1,9 +1,5 @@
 import assert from 'node:assert/strict'
-import { readFileSync, readdirSync } from 'node:fs'
-import { dirname, join } from 'node:path'
 import { test } from 'node:test'
-import { fileURLToPath } from 'node:url'
-import { runInNewContext } from 'node:vm'
 import { chromium } from 'playwright-core'
 import { appearanceCss } from '../../src/client/appearance.js'
 import { parseColor } from '../../src/client/skin.js'
@@ -11,49 +7,15 @@ import { DSH_SHELL_CSS } from '../../src/client/styles-dsh.js'
 import { SHELL_CSS } from '../../src/client/styles.js'
 import { allThemes, themeCss } from '../../src/client/themes.js'
 
-// Real DSH CSS from the checkout's @deepseek-ai/* packages: the web frontend base
-// and its layout, right sidebar, dockkit, code block and design-system styles.
-const packageDir = name => dirname(fileURLToPath(import.meta.resolve(`@deepseek-ai/${name}/package.json`)))
-const assets = join(packageDir('dsh-web-frontend'), 'dist', 'assets')
-const frontendCss = readdirSync(assets)
-  .filter(file => file.endsWith('.css'))
-  .map(file => readFileSync(join(assets, file), 'utf8'))
-  .join('\n')
-
-const extractPluginSheet = (pkg, sheetPath) => {
-  const source = readFileSync(join(packageDir(pkg), 'lib', 'client.js'), 'utf8')
-  // RC.4 embeds each CSS module as a template literal in the generated stylesheet metadata.
-  const entry = `${JSON.stringify(sheetPath)}:{text:context=>`
-  const at = source.indexOf(entry)
-  assert.ok(at >= 0, `${pkg} contains ${sheetPath}`)
-  assert.equal(source.indexOf(entry, at + entry.length), -1, `${sheetPath} has exactly one entry`)
-  const literal = source.slice(at + entry.length).match(/^`(?:[^`\\]|\\[\s\S])*`(?=})/)?.[0]
-  assert.ok(literal && !literal.includes('${'), `${sheetPath} is a plain template literal`)
-  const css = runInNewContext(literal)
-  assert.equal(typeof css, 'string')
-  return css
-}
-
-const designPlatformCss = readFileSync(join(packageDir('dsh-client-ui-theme'), 'src', 'styles', 'design-platform.css'), 'utf8')
-const appFrameCss = extractPluginSheet('dsh-client-ui-layout', 'src/client/AppFrame.module.css')
-const sidebarRightCss = extractPluginSheet('dsh-client-ui-sidebar-right', 'src/client/shell/SidebarRight.module.css')
-
-const dockkitCss = extractPluginSheet('dsh-client-ui-dockkit', 'src/client/components/dockkit.module.css')
-const codeBlockCss = extractPluginSheet('dsh-client-ui-primitives', 'src/client/markdown/CodeBlock.module.css')
-const dockMatch = dockkitCss.match(/\.([\w-]+_tabHost):not\(\.([\w-]+_float)\),\s*\.([\w-]+_emptyTabHost)\{background:var\(--dsw-alias-bg-base\)\}/)
-assert.ok(dockMatch, 'DSH dockkit tabHost/float/emptyTabHost classes found')
-const [, tabHostClass, floatClass, emptyTabHostClass] = dockMatch
-const bannerMatch = codeBlockCss.match(/\.([\w-]+_bannerWrap)\{[^}]*background-color:var\(--dsw-alias-bg-base\)/)
-assert.ok(bannerMatch, 'DSH CodeBlock bannerWrap class found')
-const bannerWrapClass = bannerMatch[1]
-const dockTabCellClass = dockkitCss.match(/\.([\w-]+_tabCell)\[data-dockkit-host=dock\]/)?.[1]
-assert.ok(dockTabCellClass, 'DSH dockkit tabCell class found')
-const renderedContentCss = [frontendCss, dockkitCss, codeBlockCss].join('\n')
-const frameClass = appFrameCss.match(/\.([A-Za-z0-9_-]+_frame)\{/)?.[1]
-const rightbarColClass = appFrameCss.match(/\.([A-Za-z0-9_-]+_rightbarCol)\{/)?.[1]
-const centerColClass = appFrameCss.match(/\.([A-Za-z0-9_-]+_centerCol)\{/)?.[1]
-const panelClass = sidebarRightCss.match(/\.([A-Za-z0-9_-]+_panel)\{/)?.[1]
-assert.ok(frameClass && rightbarColClass && centerColClass && panelClass, 'DSH AppFrame and SidebarRight classes found')
+// Use the visible shell contract. Compiled stylesheet names and how a DSH
+// release registers CSS are private. The host consumes the inherited base
+// colour, while only DS Bot supplies the fullscreen override under test.
+const hostCss = `
+[data-rightbar-col], [data-sidebar-right-panel] { background: transparent }
+[data-dockkit-host="dock"] [data-dockkit-pane], [data-dockkit-empty],
+[data-dockkit-float], .code-banner { background-color: var(--dsw-alias-bg-base) }
+.code-banner { position: sticky; top: 0 }
+`
 
 const hexToRgb = (hex) => {
   const { r, g, b } = parseColor(hex)
@@ -95,25 +57,24 @@ test('fullscreen DSH rightbar preview renders strictly opaque over custom backgr
   const tab = await browser.newPage({ viewport: { width: 1280, height: 800 } })
 
   for (const [label, dshAfterDsBot] of [['DSH before DS Bot', false], ['DSH after DS Bot', true]]) {
-    const styleTags = dshAfterDsBot
-      ? `<style>${designPlatformCss}</style><style>${dsBotCss}</style><style>${appFrameCss}</style><style>${sidebarRightCss}</style><style>${renderedContentCss}</style>`
-      : `<style>${designPlatformCss}</style><style>${appFrameCss}</style><style>${sidebarRightCss}</style><style>${renderedContentCss}</style><style>${dsBotCss}</style>`
+    const styleTags = (dshAfterDsBot ? [dsBotCss, hostCss] : [hostCss, dsBotCss])
+      .map(css => `<style>${css}</style>`).join('')
 
     await tab.setContent(`<!doctype html><html><head>${styleTags}</head>
       <body style="--dsw-alias-bg-base: transparent">
-        <div class="${frameClass}" id="frame">
-          <div class="${centerColClass}" id="center">Chat message underneath</div>
-          <div class="${rightbarColClass}" data-rightbar-col id="col">
-            <div class="${panelClass}" data-sidebar-right-panel="push" data-sidebar-right-open="true" id="panel">
+        <div id="frame">
+          <div id="center">Chat message underneath</div>
+          <div data-rightbar-col id="col">
+            <div data-sidebar-right-panel="push" data-sidebar-right-open="true" id="panel">
               <div data-dockkit-surface="true">
-                <div class="${dockTabCellClass}" data-dockkit-host="dock" data-dockkit-column="0">
-                  <section class="${tabHostClass}" data-dockkit-pane="p1" id="pane">
-                    <div class="${bannerWrapClass}" id="banner">js</div>
+                <div data-dockkit-host="dock" data-dockkit-column="0">
+                  <section data-dockkit-pane="p1" id="pane">
+                    <div class="code-banner" id="banner">js</div>
                   </section>
                 </div>
-                <div class="${emptyTabHostClass}" data-dockkit-empty id="empty"></div>
-                <div class="${dockTabCellClass}" data-dockkit-host="float">
-                  <section class="${tabHostClass} ${floatClass}" data-dockkit-float="f1" id="float"></section>
+                <div data-dockkit-empty id="empty"></div>
+                <div data-dockkit-host="float">
+                  <section data-dockkit-float="f1" id="float"></section>
                 </div>
               </div>
             </div>
@@ -126,7 +87,6 @@ test('fullscreen DSH rightbar preview renders strictly opaque over custom backgr
       const base = id => getComputedStyle(document.getElementById(id)).getPropertyValue('--dsw-alias-bg-base').trim()
       return {
         frameBg: bg('frame'),
-        centerBg: bg('center'),
         colBg: bg('col'),
         panelBg: bg('panel'),
         paneBg: bg('pane'),
@@ -177,6 +137,8 @@ test('fullscreen DSH rightbar preview renders strictly opaque over custom backgr
       })
       const settled = await inspect()
       assert.equal(settled.frameBg, 'rgba(0, 0, 0, 0)', `${label} ${modeName} settled: main frame keeps transparent base`)
+      assert.equal(settled.centerBase, 'transparent', `${label} ${modeName} settled: chat base is unchanged`)
+      assert.equal(settled.paneBase, expectedHex, `${label} ${modeName} settled: descendants inherit the theme base`)
       assert.equal(settled.colBg, expectedRgb, `${label} ${modeName} settled: rightbarCol is strictly opaque`)
       assert.equal(settled.paneBg, expectedRgb, `${label} ${modeName} settled: docked pane is strictly opaque`)
       assert.equal(settled.emptyBg, expectedRgb, `${label} ${modeName} settled: empty host is strictly opaque`)
@@ -211,17 +173,14 @@ test('fullscreen DSH rightbar preview renders strictly opaque over custom backgr
   // Non-default theme (Paper): themeCss overrides SHELL_CSS's base --bt-solid-main in both modes.
   const paper = allThemes().paper
   await tab.setContent(`<!doctype html><html><head>
-    <style>${designPlatformCss}</style>
-    <style>${appFrameCss}</style>
-    <style>${sidebarRightCss}</style>
-    <style>${renderedContentCss}</style>
+    <style>${hostCss}</style>
     <style>${[SHELL_CSS, DSH_SHELL_CSS, themeCss(paper), appearanceCss({ appearance: customAppearance, theme: paper })].join('\n')}</style>
   </head>
   <body style="--dsw-alias-bg-base: transparent">
-    <div class="${frameClass}" data-rightbar-fullscreen="true" id="frame">
-      <div class="${rightbarColClass}" data-rightbar-col id="col">
-        <div class="${panelClass}" data-sidebar-right-panel="fullscreen" data-sidebar-right-open="true" id="panel">
-          <div class="${dockTabCellClass}" data-dockkit-host="dock"><section class="${tabHostClass}" data-dockkit-pane="p1" id="pane"></section></div>
+    <div data-rightbar-fullscreen="true" id="frame">
+      <div data-rightbar-col id="col">
+        <div data-sidebar-right-panel="fullscreen" data-sidebar-right-open="true" id="panel">
+          <div data-dockkit-host="dock"><section data-dockkit-pane="p1" id="pane"></section></div>
         </div>
       </div>
     </div>

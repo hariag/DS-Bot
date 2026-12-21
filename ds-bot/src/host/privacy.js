@@ -502,6 +502,9 @@ const WIN_VAR_STICKY_RE = /%([A-Za-z_][A-Za-z0-9_]*)%/y
 const CD_COMMANDS = new Set(['cd', 'pushd', 'chdir', 'set-location', 'sl'])
 const MAX_EXPAND_DEPTH = 8
 const MAX_EXPAND_VARIANTS = 32
+// PowerShell's conditional assignments use the upstream conservative bound.
+// The larger literal-loop budget applies to the POSIX expander only.
+const MAX_POWERSHELL_VARIANTS = 8
 const MAX_SINGLE_VAR_BASENAMES = 128
 const SAFE_BASENAME_RE = /^[A-Za-z0-9_][A-Za-z0-9_.+-]*$/
 const MAX_GLOB_CELLS = 4096
@@ -3051,7 +3054,7 @@ function skipCommandWrappers(tokens) {
   return idx < tokens.length ? idx : -1
 }
 
-function recordLocalVar(map, name, values, { append = false, conditional = false, defaultValues } = {}) {
+function recordLocalVar(map, name, values, { append = false, conditional = false, defaultValues, powerShell = false } = {}) {
   if (!name) return
   const existing = getLocalVarEntry(map, name)
   if (existing === undefined && localVarTrackedCount(map) >= 64) {
@@ -3115,14 +3118,15 @@ function recordLocalVar(map, name, values, { append = false, conditional = false
   }
 
   const uniqueStrs = [...new Set(nextStrs)]
-  const allPureDigits = uniqueStrs.length > MAX_EXPAND_VARIANTS && uniqueStrs.every(s => /^\d+$/.test(s))
-  const allSafeBasenames = uniqueStrs.length > MAX_EXPAND_VARIANTS
+  const limit = powerShell ? MAX_POWERSHELL_VARIANTS : MAX_EXPAND_VARIANTS
+  const allPureDigits = !powerShell && uniqueStrs.length > limit && uniqueStrs.every(s => /^\d+$/.test(s))
+  const allSafeBasenames = !powerShell && uniqueStrs.length > limit
     && uniqueStrs.length <= MAX_SINGLE_VAR_BASENAMES
     && uniqueStrs.every(s => SAFE_BASENAME_RE.test(s))
-  if (uniqueStrs.length > MAX_EXPAND_VARIANTS && !allPureDigits && !allSafeBasenames) hasIndeterminate = true
+  if (uniqueStrs.length > limit && !allPureDigits && !allSafeBasenames) hasIndeterminate = true
   const maxKeep = allSafeBasenames
     ? uniqueStrs.length
-    : (allPureDigits && hasUnset ? MAX_EXPAND_VARIANTS - 1 : MAX_EXPAND_VARIANTS)
+    : (allPureDigits && hasUnset ? limit - 1 : limit)
   const packed = uniqueStrs.slice(0, maxKeep)
   if (hasUnset) packed.push(SHELL_VAR_UNSET)
   if (hasIndeterminate) packed.push(SHELL_VAR_INDETERMINATE)
@@ -3534,6 +3538,7 @@ function applyShellAssignments(tokens, vars, bases, localVars, { conditional = f
     const rhs = tokens.slice(2).filter(t => !t.redir).map(t => t.value).join(' ')
     const isAppend = tokens[1].value === '+='
     recordLocalVar(localVars, name, expandRhs(rhs), {
+      powerShell: true,
       append: isAppend,
       conditional,
       defaultValues: (conditional || isAppend) ? defaultsFor(name) : undefined,
@@ -3546,6 +3551,7 @@ function applyShellAssignments(tokens, vars, bases, localVars, { conditional = f
     if (psInline !== null) {
       const isAppend = psInline[2] === '+='
       recordLocalVar(localVars, psInline[1], expandRhs(psInline[3]), {
+        powerShell: true,
         append: isAppend,
         conditional,
         defaultValues: (conditional || isAppend) ? defaultsFor(psInline[1]) : undefined,

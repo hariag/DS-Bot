@@ -117,11 +117,17 @@ test('workspace-list and workspace-read enforce containment, skip symlink cycles
   writeFileSync(join(workDir, '.env.local'), 'SECRET=1\n')
   writeFileSync(join(workDir, 'spaced.txt '), 'trailing-space-file')
   writeFileSync(join(outsideDir, 'secret.txt'), 'top-secret')
+  const folderLink = process.platform === 'win32' ? 'junction' : 'dir'
+  let linkedFile = 'escape-link.txt'
   try {
-    symlinkSync(join(outsideDir, 'secret.txt'), join(workDir, 'escape-link.txt'))
-    symlinkSync(workDir, join(workDir, 'cycle-to-root'))
-    symlinkSync(join(workDir, 'src'), join(workDir, 'src', 'cycle-self'))
-  } catch { /* Windows without symlink privilege */ }
+    symlinkSync(join(outsideDir, 'secret.txt'), join(workDir, linkedFile))
+  } catch (error) {
+    if (process.platform !== 'win32' || error.code !== 'EPERM') throw error
+    symlinkSync(outsideDir, join(workDir, linkedFile), 'junction')
+    linkedFile = 'escape-link.txt/secret.txt'
+  }
+  symlinkSync(workDir, join(workDir, 'cycle-to-root'), folderLink)
+  symlinkSync(join(workDir, 'src'), join(workDir, 'src', 'cycle-self'), folderLink)
 
   const { rt } = createRuntime(workDir, { dshHome })
 
@@ -177,6 +183,9 @@ test('workspace-list and workspace-read enforce containment, skip symlink cycles
   await assert.rejects(() => rt.workspaceEndpoint('read', { sessionId: 'b1', path: 'README.md\0.txt' }), { code: 'bot/invalid' })
   await assert.rejects(() => rt.workspaceEndpoint('read', { sessionId: 'b1', path: 'does-not-exist.md' }), { code: 'bot/not-found' })
   await assert.rejects(() => rt.workspaceEndpoint('read', { sessionId: 'b1', path: 'escape-link.txt' }), { code: 'bot/refused' })
+  if (linkedFile !== 'escape-link.txt') {
+    await assert.rejects(() => rt.workspaceEndpoint('read', { sessionId: 'b1', path: linkedFile }), { code: 'bot/refused' })
+  }
 })
 
 test('workspace-list inspects eight entries at a time and keeps readdir order for name ties', async (t) => {

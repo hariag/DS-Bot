@@ -2368,14 +2368,31 @@ test('read-only host mirrors persisted builtin:readonly slot without misreportin
   assert.equal(view.plugins.find(p => p.id === 'builtin:bot-browser')?.active, false)
 })
 
-test('default Bot Browser pre-step runs via time-context without displacing parts as outermost listener and tolerates non-abort errors', async (t) => {
+test('default Bot Browser pre-step runs via time-context after the parts input guard and tolerates non-abort errors', async (t) => {
   const { ctx, rt, stop } = startRuntime()
   t.after(stop)
   await rt.load()
   const preSteps = ctx.listeners.get('agent/pre-step') ?? []
-  // parts.js remains the last registered pre-step middleware (outermost in real Cordis).
-  assert.match(String(preSteps.at(-1)), /guardTaskInputPreStep/)
+  // fakeContext records registration order. In Cordis only prepended listeners
+  // wrap earlier ones. Room schedules pass ordinary user input straight through.
+  const registrations = ctx.calls.filter(call => call.startsWith('on agent/pre-step'))
+  assert.equal(registrations.length, preSteps.length)
+  const ordered = []
+  preSteps.forEach((listener, index) => {
+    if (registrations[index].endsWith('(prepend)')) ordered.unshift(listener)
+    else ordered.push(listener)
+  })
+  assert.match(String(ordered[0]), /refreshRoomScheduleBindings/)
+  assert.match(String(ordered[1]), /guardTaskInputPreStep/)
   assert.equal(typeof rt.browserPreStep, 'function')
+
+  const visited = []
+  rt.guardTaskInputPreStep = () => { visited.push('guard'); return 'reject' }
+  rt.browserPreStep = () => { visited.push('browser') }
+  const payload = { agent: { id: 'unowned-session' }, signal: new AbortController().signal, messages: [{ role: 'user' }] }
+  const run = ordered.reduceRight((next, listener) => () => listener(payload, next), () => assert.fail('input was admitted'))
+  assert.deepEqual(await run(), { kind: 'reject' })
+  assert.deepEqual(visited, ['guard'])
 
   // Even if browserPreStep throws a non-abort error, time-context warns and lets next() proceed.
   const warnings = []

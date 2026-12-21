@@ -352,10 +352,10 @@ await step('the big view survives the switch to an earlier part', async () => {
 const writerParts = () => (botNamed('Writer').segments ?? []).length
 const partsBeforeWork = writerParts()
 const workMark = mockLog().length
-// Keep 42k characters of work. A retained 14k reply plus the RC.3 tool prefix can
-// still exceed the check line after a checkpoint, which correctly forces a switch.
-for (const round of [1, 2, 3, 4, 5, 6]) {
-  await step(`Writer keeps working ${round}`, () => send(botNamed('Writer').id, `长文 7 阶段未完 第${round}节`))
+// Keep 42k characters of work. With the RC.4 tool prefix a retained 7k reply
+// can force a switch after a checkpoint, so keep each individual reply smaller.
+for (let round = 1; round <= 14; round++) {
+  await step(`Writer keeps working ${round}`, () => send(botNamed('Writer').id, `长文 3 阶段未完 第${round}节`))
 }
 await step('Writer condensed in place, not switched', () => api('state'), () => {
   const calls = mockLog().slice(workMark)

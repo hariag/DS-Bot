@@ -10380,10 +10380,12 @@ test('pre-user/message turn error on a group member clears unreadOf, settles its
 
 test('agent/inbox/discarded for a queued room delivery clears unreadOf and settles open room-report', async (t) => {
   const host = await start(t)
-  await host.tool('post_to_group', { group: 'Ops', message: '@Writer check docs', report_back: true }, 'a')
+  // Only recipients of a scoped report can keep it open with an unread follow-up.
+  await host.tool('post_to_group', { group: 'Ops', message: '@Writer @Tester check docs', report_back: true }, 'a')
   const round1 = host.round('discard-room-1', host.takePost())
-  await settle(() => host.agentOf('gb').calls.length === 1)
-  rt.coordDb.updateApiMeta(activeRoomReports('r1')[0].workId, prev => ({ ...prev, ids: ['b', 'c'] }))
+  await settle(() => host.agentOf('gb').calls.length === 1 && host.agentOf('gc').calls.length === 1)
+  host.begin('gc')
+  host.finish('gc', '[PASS]')
 
   await rt.deliver({ toId: 'c', sessionId: 'gc', roomId: 'r1', role: 'room', text: 'queued follow-up' })
   const queued = host.agentOf('gc').calls.at(-1)
@@ -10445,12 +10447,15 @@ test('agent/inbox/discarded for an unclaimed in-round room delivery resolves its
 
 test('agent/inbox/discarded for a waiterless queued room_call settles the running work so the room-report can close', async (t) => {
   const host = await start(t)
-  await host.tool('post_to_group', { group: 'Ops', message: '@Writer check docs', report_back: true }, 'a')
+  // Scope the report to Tester too, then finish its original slot before
+  // recovering the separate room_call without a live waiter.
+  await host.tool('post_to_group', { group: 'Ops', message: '@Writer @Tester check docs', report_back: true }, 'a')
   const round1 = host.round('discard-unclaimed-call', host.takePost())
-  await settle(() => host.agentOf('gb').calls.length === 1)
+  await settle(() => host.agentOf('gb').calls.length === 1 && host.agentOf('gc').calls.length === 1)
+  host.begin('gc')
+  host.finish('gc', '[PASS]')
 
   const room = rt.roomOf('r1')
-  rt.coordDb.updateApiMeta(activeRoomReports('r1')[0].workId, prev => ({ ...prev, ids: ['b', 'c'] }))
   const call = rt.openRoomCall(room, 'a', [rt.botOf('c')]).children[0].work
   const exchangeId = 'ex-discard-unclaimed-call'
   const deliveryKey = `room-call:${call.workId}:${exchangeId}`

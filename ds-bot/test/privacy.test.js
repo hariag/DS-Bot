@@ -1985,10 +1985,15 @@ test('search tools permit ordinary api- content but still block protected API fi
 
 
   writeFileSync(join(team, '..', 'api-tokens.json'), '{}')
-  const fileLink = join(project, 'api-file-link')
   const dirLink = join(project, 'api-dir-link')
-  symlinkSync(join(team, '..', 'api-tokens.json'), fileLink)
-  symlinkSync(join(team, '..'), dirLink, 'dir')
+  symlinkSync(join(team, '..'), dirLink, process.platform === 'win32' ? 'junction' : 'dir')
+  let fileLink = join(project, 'api-file-link')
+  try {
+    symlinkSync(join(team, '..', 'api-tokens.json'), fileLink)
+  } catch (error) {
+    if (process.platform !== 'win32' || error.code !== 'EPERM') throw error
+    fileLink = join(dirLink, 'api-tokens.json')
+  }
   for (const path of [join(team, '..', 'api-tokens.json'), join(team, '..'), fileLink, dirLink]) {
     const res = await run('grep', { pattern: 'token', path }, 'b', agent)
     assert.equal(res.ran, false, `grep path must stay protected: ${path}`)
@@ -4181,7 +4186,7 @@ test('same-variable loop binding, POSIX special params, and bare api- greps avoi
   for (let i = 0; i < 160; i += 1) {
     mkdirSync(join(root, 'bigparent', `dir-${i}`), { recursive: true })
   }
-  symlinkSync(root, join(root, 'bigparent', 'escape-root'))
+  symlinkSync(root, join(root, 'bigparent', 'escape-root'), process.platform === 'win32' ? 'junction' : 'dir')
 
   // 1. Reusing the same loop variable `$c` twice in a single token must bind per branch instead of squaring into overflow.
   const sameVarLoop = `for c in success partial_gap preview_rotation missing_field fail_status undecidable_time invalid_value; do python3 -c "import json;v=json.load(open('out/$c/verdict.json'));print('$c',v['state'],v['exit_code'])"; done`
@@ -4228,7 +4233,7 @@ test('length/${PIPESTATUS}, string tests, curl URLs/headers, and >32 decimal-int
   for (let i = 0; i < 2100; i += 1) {
     writeFileSync(join(crowdedDir, `entry-${i}`), '')
   }
-  symlinkSync(root, join(crowdedDir, 'escape-root'))
+  symlinkSync(root, join(crowdedDir, 'escape-root'), process.platform === 'win32' ? 'junction' : 'dir')
 
   const pipestatusCmd = `cd ${JSON.stringify(crowdedDir)} && echo dry_rc=\${PIPESTATUS[0]}`
   assert.deepEqual(await run('bash', { command: pipestatusCmd }, 'b', agent), { ran: true })
@@ -4277,7 +4282,7 @@ test('heredoc bodies and leading bare-var assignments avoid /tmp glob false posi
   for (let i = 0; i < 2100; i += 1) {
     writeFileSync(join(crowdedDir, `e-${i}`), '')
   }
-  symlinkSync(root, join(crowdedDir, 'escape-root'))
+  symlinkSync(root, join(crowdedDir, 'escape-root'), process.platform === 'win32' ? 'junction' : 'dir')
 
   const pyHeredoc = [
     `cd ${JSON.stringify(crowdedDir)}`,
@@ -4349,7 +4354,7 @@ test('quoted non-file script/payload globs and medium safe-basename loops avoid 
   for (let i = 0; i < 2100; i += 1) {
     writeFileSync(join(crowdedDir, `f-${i}`), '')
   }
-  symlinkSync(root, join(crowdedDir, 'escape-root'))
+  symlinkSync(root, join(crowdedDir, 'escape-root'), process.platform === 'win32' ? 'junction' : 'dir')
 
   const safeNames = Array.from({ length: 60 }, (_, idx) => `item_${idx}.json`).join(' ')
   const loopLines = Array.from({ length: 40 }, (_, idx) => `${idx + 1}`).join(' ')

@@ -628,6 +628,7 @@ export class CodexEngine {
       } catch (error) {
         if (effort === undefined || start.aborted || signal?.aborted === true || !unsupportedReasoningEffort(error)) throw error
         const supported = thread.model === undefined ? [] : await this.advertisedReasoningEfforts(thread.model)
+        if (start.aborted || signal?.aborted || thread.dead === true || thread.forgotten === true || thread.pendingStart !== start) throw error
         const fallback = nearestSupportedEffort(effort, supported)
         if (thread.model !== undefined) this.reasoningEfforts.set(thread.model, supported.filter(id => id !== effort))
         // The rejected level is removed before retry. If the CLI did not list usable
