@@ -106,33 +106,6 @@ export const sectionRows = entries => entries.map(entry => ({ id: entry.options.
 export const itemRows = entries => entries.map(entry => ({ id: entry.options.id ?? '', order: entry.options.order ?? 0 })).sort(byOrder)
 export const stepRows = entries => itemRows(entries).filter(step => !SKIPPED_STEPS.has(step.id))
 
-// RC.3 groups General contributions by slot. Keep the original slot for plugins
-// that still use it and render each preference once, even during a remount.
-function generalItemSource(slots, locale) {
-  const sources = GENERAL_ITEM_SLOTS.map(name => ledgerSource(slots, locale, name,
-    entries => itemRows(entries).map(row => ({ ...row, slot: name }))))
-  let previous = []
-  let rows = []
-  return {
-    getSnapshot() {
-      const next = sources.map(source => source.getSnapshot())
-      if (next.some((group, index) => group !== previous[index])) {
-        previous = next
-        const byId = new Map()
-        for (const group of next) {
-          for (const row of group) if (!byId.has(row.id)) byId.set(row.id, row)
-        }
-        rows = [...byId.values()].sort(byOrder)
-      }
-      return rows
-    },
-    subscribe(listener) {
-      const offs = sources.map(source => source.subscribe(listener))
-      return () => { for (const off of offs) off() }
-    },
-  }
-}
-
 // DSH Desktop's update carrier: status in, one user action out. Other windows have none.
 export function desktopUpdateSource(bridge) {
   const store = snapshotStore({ failed: false, opening: false })

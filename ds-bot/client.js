@@ -116993,36 +116993,6 @@ var byOrder = (a, b2) => a.order - b2.order;
 var sectionRows = (entries3) => entries3.map((entry) => ({ id: entry.options.id ?? "", order: entry.options.order ?? 0, label: labelOf(entry.options.label) })).sort(byOrder);
 var itemRows = (entries3) => entries3.map((entry) => ({ id: entry.options.id ?? "", order: entry.options.order ?? 0 })).sort(byOrder);
 var stepRows = (entries3) => itemRows(entries3).filter((step) => !SKIPPED_STEPS.has(step.id));
-function generalItemSource(slots, locale) {
-  const sources = GENERAL_ITEM_SLOTS.map((name) => ledgerSource(
-    slots,
-    locale,
-    name,
-    (entries3) => itemRows(entries3).map((row) => ({ ...row, slot: name }))
-  ));
-  let previous = [];
-  let rows2 = [];
-  return {
-    getSnapshot() {
-      const next = sources.map((source) => source.getSnapshot());
-      if (next.some((group, index) => group !== previous[index])) {
-        previous = next;
-        const byId = /* @__PURE__ */ new Map();
-        for (const group of next) {
-          for (const row of group) if (!byId.has(row.id)) byId.set(row.id, row);
-        }
-        rows2 = [...byId.values()].sort(byOrder);
-      }
-      return rows2;
-    },
-    subscribe(listener) {
-      const offs = sources.map((source) => source.subscribe(listener));
-      return () => {
-        for (const off of offs) off();
-      };
-    }
-  };
-}
 function desktopUpdateSource(bridge3) {
   const store = snapshotStore({ failed: false, opening: false });
   let live2 = true;

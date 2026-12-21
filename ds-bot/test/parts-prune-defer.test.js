@@ -53,7 +53,7 @@ async function bootRealBot(t, { contextWindow = 50_000, defaultMaxTokens = 4_000
   const calls = []
   class TestAdapter extends LlmAdapter {
     providerInfo() { return { id: 'mock', name: 'mock' } }
-    async listModels() { return [{ id: 'm', name: 'm', inputModalities: ['text'] }] }
+    async listModels(provider) { return [{ provider, id: 'm', name: 'm', inputModalities: ['text'] }] }
     async resolveModel(provider, id) {
       return {
         provider,
@@ -168,8 +168,9 @@ async function bootRealBot(t, { contextWindow = 50_000, defaultMaxTokens = 4_000
 test('deferred idle-prune fires inside next open turn in the 80%-94% dead-zone when checkTokens is unset', async (t) => {
   // usable = 50,000 - 4,000 = 46,000 -> check = 36,800 (80%), hard = 43,700 (95%).
   // The first tool result must stay below the hard line until Turn 1 closes.
-  // With the seeded prefix, ~101.5k characters keeps the idle estimate inside the target window.
-  const hugeToolOutput = 'TRACE_LINE_0123456789_ABCDEF '.repeat(3_500)
+  // RC.4 counts the system prompt and tool schemas before step 2. Keep the
+  // unpruned result below hard there, then report 39k input tokens at idle.
+  const hugeToolOutput = 'TRACE_LINE_0123456789_ABCDEF '.repeat(2_900)
   const { root, rt, agent, calls, runTurn } = await bootRealBot(t, {
     contextWindow: 50_000,
     defaultMaxTokens: 4_000,
@@ -192,6 +193,8 @@ test('deferred idle-prune fires inside next open turn in the 80%-94% dead-zone w
 
   // Turn 1 ends near 40k tokens, above check=36.8k and below hard=43.7k.
   await runTurn('Inspect trace.log')
+  const idleTokens = rt.sessionTokens(agent.session)
+  assert.ok(idleTokens >= 36_800 && idleTokens < 43_700, `Turn 1 must end between check and hard, got ${idleTokens} tokens`)
   assert.equal(await waitFor(() => logs.some(line => line.includes('deferring tool-result pruning'))), true, 'idle checkContext must defer pruning')
   assert.equal(agent.session.snapshotEvents().some(ev => ev.type === 'compaction/prune'), false, 'no prune while turn is closed')
   assert.doesNotThrow(() => loadThroughV4Reader(agent), 'session log stays v4-loadable after deferral')
