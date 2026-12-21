@@ -161,6 +161,24 @@ test('feature catalog is sorted, summarized, empty when absent, and frozen until
   assert.equal(render('worker'), nextTurn)
 })
 
+test('local MCP namespaces follow settled session mounts and detach', async t => {
+  const env = await setup()
+  t.after(() => env.dispose())
+  const { rt, mounts, skills } = env
+  const agent = testAgent('chief', mounts, skills)
+  rt.resolveAgent = async () => agent
+  await created(env)({ agent })
+  await rt.capabilitySave(mcp('plane-board'), { ui: true })
+  await rt.changeCapabilityAttachment('attach', { name: 'plane-board', mode: 'catalog' }, 'chief')
+  assert.deepEqual(rt.capabilityMcpPrefixesFor('chief'), [])
+  await rt.usePack('chief', 'plane-board')
+  assert.deepEqual(rt.capabilityMcpPrefixesFor('chief'), ['mcp__plane-board__'])
+  assert.deepEqual(rt.capabilityMcpPrefixesFor('worker'), [])
+  await rt.changeCapabilityAttachment('detach', { name: 'plane-board' }, 'chief')
+  await rt.reconcileCapabilities()
+  assert.deepEqual(rt.capabilityMcpPrefixesFor('chief'), [])
+})
+
 test('use_pack mounts only the calling session and drop_pack waits for turn end', async t => {
   const env = await setup()
   t.after(() => env.dispose())
@@ -1415,7 +1433,7 @@ test('list_capabilities exposes peer Bot MCPs, skills, packs, session skills, an
   assert.equal(await list({ bot: 'Worker' }, 'chief'), 'Worker is a private Bot; other Bots cannot inspect its capabilities.')
 })
 
-test('list_capabilities marks local-agent Bots unavailable instead of ready and skips DSH session skills', async (t) => {
+test('list_capabilities reports local-agent MCPs and skips DSH session skills', async (t) => {
   const state = team()
   state.bots.local = {
     id: 'local',
@@ -1468,26 +1486,26 @@ test('list_capabilities marks local-agent Bots unavailable instead of ready and 
   assert.equal(rt.capabilityStatusesView().local.bundle?.state, 'ready')
 
   const teamView = await list({}, 'chief')
-  assert.match(teamView, /- direct-mcp \(mcp\)[^\n]*attached to LocalCodex \(unavailable on local-agent Bots\)/)
-  assert.match(teamView, /- echo \(mcp\)[^\n]*attached to LocalCodex \(via bundle; unavailable on local-agent Bots\)/)
+  assert.match(teamView, /- direct-mcp \(mcp\)[^\n]*attached to LocalCodex(?! \(unavailable)/)
+  assert.match(teamView, /- echo \(mcp\)[^\n]*attached to LocalCodex \(via bundle\)/)
   assert.match(teamView, /- guide \(skill\)[^\n]*attached to LocalCodex \(via bundle; unavailable on local-agent Bots\)/)
   assert.match(teamView, /- bundle \(pack\)[^\n]*attached to LocalCodex \(unavailable on local-agent Bots\)/)
   assert.match(teamView, /- verified-work \(pack\)[^\n]*in catalog: LocalCodex \(unavailable on local-agent Bots\)/)
-  assert.doesNotMatch(teamView, /LocalCodex \(ready\)/)
+  assert.match(teamView, /- direct-mcp \(mcp\)[^\n]*LocalCodex \(ready\)/)
 
   const detailView = await list({ bot: 'LocalCodex', name: 'echo' }, 'chief')
-  assert.match(detailView, /Attached to: LocalCodex \(via bundle; unavailable on local-agent Bots\)/)
+  assert.match(detailView, /Attached to: LocalCodex \(via bundle\)/)
 
   const botView = await list({ bot: 'LocalCodex' }, 'chief')
-  assert.match(botView, /- direct-mcp \(mcp\)[^\n]*; unavailable on local-agent Bots(?:\n|$)/)
+  assert.match(botView, /- direct-mcp \(mcp\)[^\n]*; http[^\n]*/)
   assert.match(botView, /- bundle \(pack\)[^\n]*; unavailable on local-agent Bots(?:\n|$)/)
   assert.match(botView, /- verified-work \(pack\)[^\n]*; unavailable on local-agent Bots(?:\n|$)/)
-  assert.doesNotMatch(botView, /\(ready\)|loaded in chat|dsh-host-skill|Session skills/)
+  assert.doesNotMatch(botView, /dsh-host-skill|Session skills/)
   assert.deepEqual(queriedSessions, [])
 
   const emptyLocalView = await list({ bot: 'EmptyCodex' }, 'chief')
   assert.match(emptyLocalView, /None attached or in catalog\./)
-  assert.match(emptyLocalView, /unavailable on local-agent Bots/)
+  assert.match(emptyLocalView, /Host session skills are unavailable on local-agent Bots/)
   assert.deepEqual(queriedSessions, [])
 })
 

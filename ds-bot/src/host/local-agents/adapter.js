@@ -1841,6 +1841,10 @@ export class LocalAgentAdapter extends LlmAdapter {
         // and any HTTP request captured in an older admission epoch is refused.
         const gated = this.loopbackGateError(live, admissionEpoch)
         if (gated !== undefined) return gated
+        // A capability may have been detached since the CLI listed tools.
+        if (typeof name === 'string' && name.startsWith('mcp__') && !live.tools?.().some(tool => tool.name === name)) {
+          return { isError: true, text: 'This MCP tool is no longer available to this session.' }
+        }
         const argsKey = stableCallArgs(args)
         if (argsKey !== undefined) {
           for (const entry of live.pending.values()) {
