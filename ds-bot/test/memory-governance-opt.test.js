@@ -2,7 +2,7 @@
 // deduplication, team auto-review repo-noise gate, profile/drift tidy triggers,
 // hidden-bot exclusion, and update_bot / attach_capability hygiene notices.
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -378,21 +378,41 @@ test('agents-context blocks symlink escapes, non-files, and cold session wakes w
   const root = mkdtempSync(join(tmpdir(), 'ds-bot-agents-sec-'))
   t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }))
 
-  const outsideFile = join(root, 'secret.txt')
+  const outsideDir = join(root, 'outside')
+  mkdirSync(outsideDir)
+  const outsideFile = join(outsideDir, 'secret.txt')
   writeFileSync(outsideFile, 'TOP SECRET DATA\n')
 
   // Escaping symlink must be rejected.
   const escapeDir = join(root, 'escape-repo')
   mkdirSync(escapeDir, { recursive: true })
-  symlinkSync(outsideFile, join(escapeDir, 'AGENTS.md'))
+  const escape = join(escapeDir, 'AGENTS.md')
+  let linkFile = symlinkSync
+  try {
+    symlinkSync(outsideFile, escape)
+  } catch (error) {
+    if (process.platform !== 'win32' || error.code !== 'EPERM') throw error
+    // Junctions require a directory target. A hard link keeps the allowed
+    // in-repo case backed by the same regular file without symlink privileges.
+    symlinkSync(outsideDir, escape, 'junction')
+    assert.equal(realpathSync.native(join(escape, 'secret.txt')), realpathSync.native(outsideFile))
+    linkFile = linkSync
+  }
   assert.equal(await readAgentsContext(escapeDir), undefined)
+  // Ensure the escape is rejected by containment, before the non-file check.
+  const checked = []
+  const rt = { inData: async path => { checked.push(path); return false } }
+  assert.equal(await readAgentsContext(escapeDir, { rt }), undefined)
+  assert.deepEqual(checked, [])
 
   // In-repo symlink (e.g. AGENTS.md -> CLAUDE.md) stays allowed.
   const inRepoDir = join(root, 'in-repo')
   mkdirSync(inRepoDir, { recursive: true })
   writeFileSync(join(inRepoDir, 'CLAUDE.md'), '# Shared Rules\n- Keep diffs small.\n')
-  symlinkSync(join(inRepoDir, 'CLAUDE.md'), join(inRepoDir, 'AGENTS.md'))
+  linkFile(join(inRepoDir, 'CLAUDE.md'), join(inRepoDir, 'AGENTS.md'))
   assert.match(await readAgentsContext(inRepoDir) ?? '', /Keep diffs small\./)
+  assert.match(await readAgentsContext(inRepoDir, { rt }) ?? '', /Keep diffs small\./)
+  assert.deepEqual(checked, [realpathSync.native(join(inRepoDir, 'AGENTS.md'))])
 
   // Relative paths and non-regular files (directory named AGENTS.md) are rejected.
   assert.equal(await readAgentsContext('relative/path'), undefined)
