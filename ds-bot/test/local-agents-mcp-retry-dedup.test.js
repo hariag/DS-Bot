@@ -49,15 +49,17 @@ function makeLive(t) {
   return { adapter, live, events }
 }
 
-const initializeMcp = async (mcp, id = 1) => {
+const requestMcp = async (mcp, method, id) => {
   const res = await fetch(mcp.url, {
     method: 'POST',
     headers: { authorization: `Bearer ${mcp.token}`, 'content-type': 'application/json' },
-    body: JSON.stringify({ jsonrpc: '2.0', id, method: 'initialize', params: {} }),
+    body: JSON.stringify({ jsonrpc: '2.0', id, method, params: {} }),
   })
   assert.equal(res.status, 200)
   return res.json()
 }
+
+const initializeMcp = (mcp, id = 1) => requestMcp(mcp, 'initialize', id)
 
 const startToolCall = (mcp, { id, name, arguments: args, signal }) => fetch(mcp.url, {
   method: 'POST',
@@ -81,6 +83,24 @@ const waitUntil = async (predicate, timeoutMs = 2000) => {
   }
   throw new Error('condition timed out')
 }
+
+test('a CLI cannot reuse a listed MCP tool after its session mount is removed', async t => {
+  const { adapter, live, events } = makeLive(t)
+  const name = 'mcp__plane-board__workitem'
+  let tools = [{ name, parameters: { type: 'object', properties: {} } }]
+  const mcp = await adapter.ensureMcp(live, () => tools)
+  await initializeMcp(mcp)
+  const list = await requestMcp(mcp, 'tools/list', 2)
+  assert.deepEqual(list.result.tools.map(tool => tool.name), [name])
+
+  tools = []
+  const response = await startToolCall(mcp, { id: 3, name, arguments: {}, signal: AbortSignal.timeout(5000) })
+  const rpc = await readSseResult(response)
+  assert.equal(rpc.result.isError, true)
+  assert.match(rpc.result.content[0].text, /no longer available to this session/)
+  assert.equal(live.pending.size, 0)
+  assert.deepEqual(events, [])
+})
 
 test('loopback MCP reconnect + retry of ask_user coalesces onto the pending card instead of emitting a duplicate (#2279)', async (t) => {
   const { adapter, live, events } = makeLive(t)
