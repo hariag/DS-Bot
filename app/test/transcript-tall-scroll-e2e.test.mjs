@@ -34,7 +34,7 @@ test('real Chromium: virtualized Bot DM keeps tall Markdown, multi-image turns, 
 
   const tmp = mkdtempSync(join(tmpdir(), 'dsb-tall-e2e-'))
   try {
-    symlinkSync(join(appDir, 'node_modules'), join(tmp, 'node_modules'))
+    symlinkSync(join(appDir, 'node_modules'), join(tmp, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir')
     const entry = join(tmp, 'harness.js')
     const outDir = join(tmp, 'dist')
     const appCss = readFileSync(join(appDir, 'ui/src/app.css'), 'utf8')
@@ -267,7 +267,9 @@ window.__mount = (config) => {
     const c4 = await page.evaluate(() => {
       const flow = document.querySelector('[data-bt-flow]')
       const toolWraps = [...flow.querySelectorAll('.dsb-tool-wrap')]
-      const hiddenToolVrows = [...flow.querySelectorAll('.dsb-vrow')].filter(el => el.querySelector(':scope > .dsb-tool-wrap > [data-bt-empty]'))
+      const hiddenToolVrows = [...flow.querySelectorAll('.dsb-vrow')].filter(el => el.querySelector(
+        ':scope > .dsb-tool-wrap > [data-bt-empty], :scope > .dsb-turn-anchor > .dsb-tool-wrap > [data-bt-empty]',
+      ))
       const leakedGap = hiddenToolVrows.filter(el => getComputedStyle(el).display !== 'none').length
       return {
         totalToolWraps: toolWraps.length,
@@ -278,6 +280,25 @@ window.__mount = (config) => {
     })
     assert.ok(c4.totalHiddenToolVrows >= 20, `expected mounted running silent tool vrows: ${JSON.stringify(c4)}`)
     assert.equal(c4.leakedGap, 0, `silent tool .dsb-vrow must be display:none to avoid phantom 6px flex gaps: ${JSON.stringify(c4)}`)
+
+    // Check both row shapes even when the running transcript only renders one.
+    const rowDisplays = await page.evaluate(() => {
+      const wrap = document.querySelector('.dsb-tool-wrap > [data-bt-empty]').parentElement
+      return [false, true].map(anchored => {
+        const row = document.createElement('div')
+        row.className = 'dsb-vrow'
+        const host = anchored ? row.appendChild(document.createElement('div')) : row
+        if (anchored) host.className = 'dsb-turn-anchor'
+        host.append(wrap.cloneNode(true))
+        document.body.append(row)
+        const silent = getComputedStyle(row).display
+        row.prepend(document.createElement('div'))
+        const withDivider = getComputedStyle(row).display
+        row.remove()
+        return [silent, withDivider]
+      })
+    })
+    assert.deepEqual(rowDisplays, [['none', 'flex'], ['none', 'flex']])
 
     assert.deepEqual(errors, [], `unexpected page errors: ${errors.join('; ')}`)
   } finally {
