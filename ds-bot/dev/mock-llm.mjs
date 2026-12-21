@@ -134,7 +134,8 @@ function decide(body) {
   const tools = new Set((body.tools ?? []).map(entry => entry.name))
   // DSH can batch a schedule-change notice with the command that opened the turn.
   // Keep the command visible to the mock, just as with clock and memory context.
-  const messages = (body.messages ?? []).filter(m => m.role !== 'system').map(message => {
+  const conversation = (body.messages ?? []).filter(m => m.role !== 'system')
+  const messages = conversation.map(message => {
     if (message.role !== 'user') return message
     // A command can sit between padded memory and workspace reminders.
     const isContext = raw => {
@@ -530,7 +531,7 @@ function decide(body) {
     if ((ask = /^User: 忘掉\s*[:：]?\s*(.+)$/.exec(userLine)) && tools.has('bot_forget')) return leads ? [tool('bot_forget', { entry: ask[1].trim() })] : [text('[PASS]')]
     if ((ask = /^User: 回忆(?:\s+(.+))?$/.exec(userLine)) && tools.has('bot_recall')) return [tool('bot_recall', ask[1] ? { query: ask[1].trim() } : {})]
     // Group Sessions: the frozen brief is in the Session's first message, the lookup a tool.
-    if ((ask = /查能力\s*(\S*)/.exec(userLine))) return [text(capabilityReport(me, tools, messages, ask[1]))]
+    if ((ask = /查能力\s*(\S*)/.exec(userLine))) return [text(capabilityReport(me, tools, conversation, ask[1]))]
     if ((ask = /查私聊\s*(\S*)/.exec(userLine))) return [tool('read_own_chat', ask[1] ? { query: ask[1] } : {})]
     if (/私聊聊了啥/.test(userLine)) {
       const all = messages.map(m => textOf(m.content)).join('\n')
@@ -658,7 +659,7 @@ function decide(body) {
   if ((order = /^查记录\s*([^\n]+)/.exec(userText))) return [tool('read_own_chat', { query: order[1].trim() })]
   if ((order = /^查锚点\s*([^\n]+)/.exec(userText))) return [tool('read_own_chat', { around: order[1].trim() })]
   if ((order = /^查第\s*(\d+)\s*段/.exec(userText))) return [tool('read_own_chat', { part: Number(order[1]) })]
-  if ((order = /^查能力\s*(\S*)/.exec(userText))) return [text(capabilityReport(me, tools, messages, order[1]))]
+  if ((order = /^查能力\s*(\S*)/.exec(userText))) return [text(capabilityReport(me, tools, conversation, order[1]))]
   if ((order = /^上下文里有\s*(\S+)/.exec(userText))) {
     const all = messages.slice(0, -1).map(m => textOf(m.content)).join('\n')
     return [text(all.includes(order[1]) ? `上下文里有「${order[1]}」。` : `上下文里没有「${order[1]}」。`)]

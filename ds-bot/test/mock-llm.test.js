@@ -140,6 +140,17 @@ test('a group command after a padded memory snapshot takes precedence over the t
   }
 })
 
+test('a skill catalog in a reminder is available for discovery but is not a command', async t => {
+  const url = await startMock(t)
+  const reminder = '<system-reminder>Team rules\n<available_skills>\n- `smoke-guide`: Smoke test skill\n</available_skills>\n</system-reminder>'
+  const result = await call(url, [{
+    role: 'user',
+    content: [reminder, '查能力 smoke'].map(text => ({ type: 'text', text })),
+  }], ['list_bots', 'mcp__smoke-echo__echo'])
+  assert.deepEqual(result.tools, [])
+  assert.ok(result.text.endsWith('工具 mcp__smoke-echo__echo；技能 smoke-guide（Smoke test skill）'))
+})
+
 test('mock-llm strips conversation-layer memory blocks and reads latest group Members line across turns', async (t) => {
   const url = await startMock(t)
 

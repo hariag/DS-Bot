@@ -526,11 +526,16 @@ await step('peer delegation waits for busy Chief, then runs in the same chat', a
   const deliveries = calls.filter(peerDelivery)
   const entries = await api('exchange', { a: chiefId, b: coderId })
   const request = entries.find(entry => entry.role === 'request' && entry.from === coderId && entry.text === peerGoal)
+  const reply = request && entries.find(entry => entry.role === 'reply' && entry.from === chiefId
+    && entry.replyTo === request.id && entry.text.startsWith('给 Coder 的回复：'))
+  // settle() can include an idle handoff after Chief has already replied.
+  const current = chief()
+  const previous = current.segments?.at(-1)
+  const movedAfterReply = previous?.sessionId === chat && previous.endedAt >= reply?.time
   return expect(queued, 'Chief did not keep its busy turn while Coder delegated')
     ?? expect(deliveries.length === 1, `expected one delegation delivery, got ${deliveries.length}`)
-    ?? expect((chief().sessionId ?? chiefId) === chat && deliveries[0].session === slowSession, "delegated work did not run in Chief's unchanged chat")
-    ?? expect(request !== undefined && entries.some(entry => entry.role === 'reply' && entry.from === chiefId
-      && entry.replyTo === request.id && entry.text.startsWith('给 Coder 的回复：')), 'Coder did not receive the result')
+    ?? expect(reply !== undefined, 'Coder did not receive the result')
+    ?? expect(deliveries[0].session === slowSession && ((current.sessionId ?? chiefId) === chat || movedAfterReply), "delegated work did not run in Chief's unchanged chat")
 })
 
 if (outFile) writeFileSync(outFile, `${JSON.stringify(transcript, null, 2)}\n`)
