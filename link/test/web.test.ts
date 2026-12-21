@@ -15,7 +15,19 @@ test('relay optionally serves the web app with confined paths and security heade
   await writeFile(join(webDir, 'app.js'), 'console.log("app")')
   await writeFile(join(webDir, 'app.css'), 'body {}')
   await writeFile(join(directory, 'private.txt'), 'private')
-  await symlink(join(directory, 'private.txt'), join(webDir, 'escape.txt'))
+  const escapePaths = ['/web/escape.txt']
+  try {
+    await symlink(join(directory, 'private.txt'), join(webDir, 'escape.txt'))
+  } catch (error) {
+    if (process.platform !== 'win32' || (error as NodeJS.ErrnoException).code !== 'EPERM') throw error
+    // A junction works without file symlink privileges. Check both the link
+    // and a real file reached through it, so a missing target cannot pass.
+    const outside = join(directory, 'outside')
+    await mkdir(outside)
+    await writeFile(join(outside, 'private.txt'), 'private')
+    await symlink(outside, join(webDir, 'escape.txt'), 'junction')
+    escapePaths.push('/web/escape.txt/private.txt')
+  }
   const server = await startRelayServer({ webDir })
   t.after(() => server.close())
   const origin = new URL(server.url.replace('ws:', 'http:')).origin
@@ -69,7 +81,7 @@ test('relay optionally serves the web app with confined paths and security heade
   assert.equal((await get('/web/', 'POST')).status, 404)
   assert.equal((await get('/other')).status, 404)
   assert.equal((await get('/healthz')).body, 'ok\n')
-  for (const path of ['/web/%2e%2e/private.txt', '/web/..%2fprivate.txt', '/web/%5c..%5cprivate.txt', '/web/%2fprivate.txt', '/web/%00', '/web/escape.txt']) {
+  for (const path of ['/web/%2e%2e/private.txt', '/web/..%2fprivate.txt', '/web/%5c..%5cprivate.txt', '/web/%2fprivate.txt', '/web/%00', ...escapePaths]) {
     const response = await get(path)
     assert.equal(response.status, 403, path)
     assert.equal(response.body, '')

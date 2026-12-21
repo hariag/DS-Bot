@@ -366,21 +366,21 @@ test('serveWeb error replies never re-write sent headers nor throw into an unhan
     // the response instead of throwing ERR_HTTP_HEADERS_SENT out of the floating promise.
     const broken = new FakeResponse({ headersSent: true, writableEnded: true, throwOnWriteHead: true })
     assert.equal(serveWeb(fakeRequest('/web/'), broken as unknown as ServerResponse, directory), true)
-    await sleep(50)
+    await waitForCondition(() => broken.calls.destroy > 0, 5_000, 'broken response teardown')
     assert.equal(broken.calls.writeHead, 1, 'only the success-path write is attempted')
     assert.equal(broken.calls.destroy, 1, 'a broken response is destroyed instead of re-headed')
 
     // A response destroyed before the error path runs is left alone.
     const gone = new FakeResponse({ destroyed: true, throwOnWriteHead: true })
     assert.equal(serveWeb(fakeRequest('/web/'), gone as unknown as ServerResponse, directory), true)
-    await sleep(50)
+    await waitForCondition(() => gone.calls.writeHead > 0, 5_000, 'write on a destroyed response')
     assert.equal(gone.calls.writeHead, 1, 'only the success-path write is attempted')
     assert.equal(gone.calls.destroy, 0, 'an already-destroyed response needs no further teardown')
 
     // A healthy response still gets its ordinary error status for a missing file.
     const healthy = new FakeResponse()
     assert.equal(serveWeb(fakeRequest('/web/missing.js'), healthy as unknown as ServerResponse, directory), true)
-    await sleep(50)
+    await waitForCondition(() => healthy.calls.end > 0, 5_000, 'missing-file response')
     assert.equal(healthy.calls.writeHead, 1)
     assert.equal(healthy.calls.status, 404)
     assert.equal(healthy.calls.end, 1)

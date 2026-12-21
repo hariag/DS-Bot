@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { after, test } from 'node:test'
+import { after, test, type TestContext } from 'node:test'
 import { WebSocket as WsClient } from 'ws'
 import {
   DeviceRegistry,
@@ -254,7 +254,17 @@ test('a ready connection the Server ends with an error still reports the close',
   assert.equal(transport.closeReason?.message, 'gone')
 })
 
-test('a silent ready socket is probed, then reported once when it stays dead', async () => {
+// Keep simulated watchdog ticks distinct from a timer suspension, which
+// deliberately grants a fresh probe and is tested separately below.
+function watchdogClock(t: TestContext) {
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: 1_000 })
+  return (ms: number) => {
+    for (let i = 0; i < ms; i += 10) t.mock.timers.tick(Math.min(10, ms - i))
+  }
+}
+
+test('a silent ready socket is probed, then reported once when it stays dead', async t => {
+  const advance = watchdogClock(t)
   const sockets: FakeSocket[] = []
   const transport = new RelayTransport('ws://unused', {
     deviceId: 'd-phone', identityKey: 'k', accessToken: 't', targetDeviceId: 'd-host',
@@ -269,8 +279,9 @@ test('a silent ready socket is probed, then reported once when it stays dead', a
   socket.onopen?.()
   ;(transport as unknown as { connectionId?: string }).connectionId = 'conn-1'
   ;(transport as unknown as { finishConnection(): void }).finishConnection()
-  await new Promise(r => setTimeout(r, 45))
+  advance(45)
   assert.equal(socket.sent.length, 2, 'hello then a watchdog ping')
+  advance(25)
   const reason = await Promise.race([closed, new Promise(r => setTimeout(() => r('timeout'), 400))])
   assert.ok(reason instanceof Error, 'close reported within the probe window')
   assert.equal((reason as Error & { code?: string }).code, 'SERVER_UNREACHABLE')
@@ -278,7 +289,8 @@ test('a silent ready socket is probed, then reported once when it stays dead', a
   assert.equal(socket.readyState, 3)
 })
 
-test('a pong after the probe keeps the link alive', async () => {
+test('a pong after the probe keeps the link alive', t => {
+  const advance = watchdogClock(t)
   const sockets: FakeSocket[] = []
   const transport = new RelayTransport('ws://unused', {
     deviceId: 'd-phone', identityKey: 'k', accessToken: 't', targetDeviceId: 'd-host',
@@ -293,16 +305,16 @@ test('a pong after the probe keeps the link alive', async () => {
   socket.onopen?.()
   ;(transport as unknown as { connectionId?: string }).connectionId = 'conn-1'
   ;(transport as unknown as { finishConnection(): void }).finishConnection()
-  await new Promise(r => setTimeout(r, 75))
+  advance(75)
   assert.equal(socket.sent.length, 2)
   socket.onmessage?.({ data: JSON.stringify(createControlFrame('pong', { nonce: 1 })) })
-  await new Promise(r => setTimeout(r, 50))
+  advance(50)
   assert.equal(closes, 0, 'a heard frame after the probe keeps the socket even past probeTimeoutMs')
   assert.equal(socket.sent.length, 2, 'probe clears after the answer and waits a fresh silence window')
-  await new Promise(r => setTimeout(r, 25))
+  advance(25)
   assert.equal(socket.sent.length, 3, 'a fresh silence window probes again instead of dying unprobed')
   socket.onmessage?.({ data: JSON.stringify(createControlFrame('pong', { nonce: 2 })) })
-  await new Promise(r => setTimeout(r, 50))
+  advance(50)
   assert.equal(closes, 0)
   void transport.close()
 })
