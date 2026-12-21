@@ -92,15 +92,18 @@ function makeHost({ home, bots, history, readOnly = false, failPage = false, pro
     views: {},
     mainBotIds: [],
   }
-  if (revisions !== undefined || statImpl !== undefined) {
-    ctx.sessionPersistence = {
-      async stat(sessionId) {
-        statCalls += 1
-        if (statImpl) return statImpl(sessionId, statCalls)
-        const rev = revisions[sessionId]
-        return rev === undefined ? undefined : { revision: rev }
-      },
-    }
+  ctx.sessionPersistence = {
+    async stat(sessionId, options) {
+      statCalls += 1
+      const stored = { header: { id: sessionId }, formatStatus: 'current', sizeBytes: 512 }
+      if (statImpl) {
+        const snap = await statImpl(sessionId, statCalls, options)
+        return snap == null ? snap : { ...stored, ...snap }
+      }
+      if (revisions === undefined) return stored
+      const rev = revisions[sessionId]
+      return rev === undefined ? undefined : { ...stored, revision: rev }
+    },
   }
   ctx.sessionController = {
     async page(args) {
@@ -114,9 +117,9 @@ function makeHost({ home, bots, history, readOnly = false, failPage = false, pro
       }
     },
     ...(projections ? {
-      async projections(arg) {
+      async projections(arg, signal) {
         projectionCalls += 1
-        return projections(arg)
+        return projections(arg, signal)
       },
     } : {}),
   }
@@ -202,6 +205,53 @@ function makeHost({ home, bots, history, readOnly = false, failPage = false, pro
     },
   }
 }
+
+test('a large changed log defers cache refresh until its Session is attached', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-tail-large-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  const bots = { b1: { id: 'b1', sessionId: 's1', name: 'Alpha', segments: [] } }
+  const directory = join(home, 'chat-tails')
+  mkdirSync(directory)
+  writeFileSync(join(directory, 'b1.json'), JSON.stringify({ session: 's1', lastAt: 5, preview: 'Previous', revision: 'old' }))
+  const host = makeHost({
+    home, bots, history: { s1: [botEvent(1, 'Updated')] },
+    statImpl: async () => ({ revision: 'new', sizeBytes: 10 * 1024 * 1024 }),
+    projections: () => ({}),
+  })
+  t.after(() => host.dispose())
+  assert.equal(host.rt.chatTail('s1')?.preview, 'Previous')
+  assert.ok(await waitFor(() => host.statCalls >= 2 && host.rt.chatTail('s1') === undefined))
+  assert.equal(host.projectionCalls, 0)
+  assert.equal(host.pageCalls, 0)
+  host.ctx.sessions = new Map([['s1', { id: 's1' }]])
+  assert.equal((await waitFor(() => host.rt.chatTail('s1')))?.preview, 'Updated')
+  assert.equal(host.pageCalls, 1)
+})
+
+test('disposing cancels a preview projection without starting another page or queued read', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-tail-stop-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  const bots = { b1: { id: 'b1', sessionId: 's1' }, b2: { id: 'b2', sessionId: 's2' } }
+  let active
+  const host = makeHost({
+    home, bots, history: {},
+    projections: async (_arg, signal) => {
+      active = signal
+      await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }))
+      return {}
+    },
+  })
+  t.after(() => host.dispose())
+  host.rt.chatTail('s1')
+  host.rt.chatTail('s2')
+  assert.ok(await waitFor(() => active))
+  assert.equal(active.aborted, false)
+  await host.dispose()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(active.aborted, true)
+  assert.equal(host.projectionCalls, 1)
+  assert.equal(host.pageCalls, 0)
+})
 
 test('persisted chat tail avoids cold Session paging and projection reads on restart (#1666)', async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'ds-bot-tail-restart-'))
