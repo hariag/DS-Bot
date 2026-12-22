@@ -1,0 +1,39 @@
+name: Windows readonly barrier evidence
+on:
+  push:
+    branches: [review/readonly-barrier-evidence-20261222]
+permissions:
+  contents: read
+jobs:
+  focused:
+    if: github.repository == 'hariag/DS-Bot'
+    runs-on: windows-latest
+    timeout-minutes: 24
+    defaults:
+      run:
+        shell: bash
+        working-directory: ds-bot
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            ds-bot/package-lock.json
+            link/package-lock.json
+      - run: npm ci --no-fund --no-audit
+      - run: npm ci --no-fund --no-audit --prefix ../link
+      - run: npm run harness
+      - name: Capture the existing barrier without relaxing assertions
+        run: |
+          set -uo pipefail
+          count=0
+          for i in 1 2 3 4 5; do
+            echo "attempt $i"
+            node --import ./test/harness-resolve.mjs --test --test-name-pattern="ask_user stays an exclusive" --test-timeout=120000 --test-force-exit test/readonly-tool-concurrency.test.js || count=$((count+1))
+          done
+          echo "failed_attempts=$count"
+          test "$count" = 0

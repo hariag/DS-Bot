@@ -383,7 +383,21 @@ test('ask_user stays an exclusive, turn-concluding barrier', async (t) => {
   await new Promise(resolve => setTimeout(resolve, 10))
   assert.equal(log.some(line => line.startsWith('enter:a2')), false, 'ask_user must wait for the read before it')
   releaseFirst.resolve()
-  await within(2000, lastEntered.all, 'the last read did not start after ask_user')
+  try {
+    await within(2000, Promise.race([
+      lastEntered.all,
+      batch.then(() => { throw new Error('batch settled before the final read entered') }),
+    ]), 'the last read did not start after ask_user')
+  } catch (error) {
+    throw new Error(`ask_user barrier failed; ordered events: ${JSON.stringify(log)}`, { cause: error })
+  } finally {
+    // Release the synthetic gates even when the original assertion fails.
+    // A failed diagnostic must not leave a hanging batch in the test worker.
+    if (!log.includes('enter:a3')) {
+      releaseFirst.resolve()
+      releaseLast.resolve()
+    }
+  }
   assert.equal(log.indexOf('exit:a1') < log.indexOf('enter:a2'), true, 'the first read finished before ask_user')
   assert.equal(log.indexOf('enter:a2') < log.indexOf('exit:a2'), true)
   assert.equal(log.indexOf('exit:a2') < log.indexOf('enter:a3'), true, 'ask_user finished before the next read')
