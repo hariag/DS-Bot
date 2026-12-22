@@ -68,5 +68,44 @@ jobs:
               outcome("PLANE_READONLY_HTTP_FAILURE")
           except (ValueError, OSError):
               outcome("PLANE_READONLY_NETWORK_OR_REPLY_FAILURE")
-          outcome("PLANE_READONLY_AUTH_OK", 0)
+          project_id = "ccf5403a-d5fe-4c7d-9bb0-70eed49efd16"
+          project_path = "/api/v1/workspaces/fanttec/projects/" + project_id + "/"
+          def read_testproj(path):
+              req = urllib.request.Request(
+                  origin + path,
+                  headers={"X-API-Key": key, "Accept": "application/json"},
+                  method="GET",
+              )
+              try:
+                  with urllib.request.build_opener(NoRedirect()).open(req, timeout=18) as res:
+                      if res.status != 200:
+                          outcome("PLANE_TESTPROJ_HTTP_FAILURE")
+                      body = res.read(262145)
+                      if len(body) > 262144:
+                          outcome("PLANE_TESTPROJ_REPLY_REJECTED")
+                      return json.loads(body)
+              except urllib.error.HTTPError as exc:
+                  if exc.code in (401, 403):
+                      outcome("PLANE_TESTPROJ_AUTH_REJECTED")
+                  if exc.code == 404:
+                      return None
+                  outcome("PLANE_TESTPROJ_HTTP_FAILURE")
+              except (ValueError, OSError):
+                  outcome("PLANE_TESTPROJ_NETWORK_OR_REPLY_FAILURE")
+          project = read_testproj(project_path)
+          if (not isinstance(project, dict) or project.get("id") != project_id
+                  or str(project.get("name", "")).strip().casefold() != "testproj"):
+              outcome("PLANE_TESTPROJ_IDENTITY_REJECTED")
+          items = read_testproj(project_path + "work-items/?per_page=1")
+          if items is None:
+              items = read_testproj(project_path + "issues/?per_page=1")
+          if not isinstance(items, dict) or not isinstance(items.get("results"), list):
+              outcome("PLANE_TESTPROJ_ITEMS_REJECTED")
+          if len(items["results"]) > 1:
+              outcome("PLANE_TESTPROJ_PAGE_LIMIT_REJECTED")
+          for item in items["results"]:
+              if not isinstance(item, dict) or item.get("project") != project_id:
+                  outcome("PLANE_TESTPROJ_ITEM_SCOPE_REJECTED")
+          print("PLANE_READONLY_AUTH_OK")
+          outcome("PLANE_TESTPROJ_READ_OK", 0)
           PY
