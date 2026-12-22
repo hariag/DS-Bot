@@ -231,20 +231,26 @@ function records(path) {
 }
 async function checkForkUpdater(app) {
   const archive = join(dirname(executable), 'resources', 'app.asar')
-  const bundled = await app.main.eval(`import(process.getBuiltinModule('url').pathToFileURL(${JSON.stringify(join(archive, 'src', 'fork-updates.mjs'))}).href).then(async mod => {
+  const bundled = await app.main.eval(`(async () => {
+    const load = process.getBuiltinModule('module').createRequire(process.execPath);
+    const mod = load(${JSON.stringify(join(archive, 'src', 'fork-updates.mjs'))});
     const urls = [];
-    const fetch = async url => {
-      urls.push(url);
+    const fetch = async (url, options) => {
+      urls.push({ url, redirect: options.redirect });
       return {ok:true,json:async()=>[{
         draft:false,prerelease:false,tag_name:'v0.4.16+aios.20261222.1',name:'upgrade fixture',body:'observer only',
         assets:[{name:'DS-Bot-0.4.16-win-x64.exe',state:'uploaded',size:1,browser_download_url:'https://github.com/hariag/DS-Bot/releases/download/v0.4.16%2Baios.20261222.1/DS-Bot-0.4.16-win-x64.exe'}],
       }]};
     };
-    return {page:mod.FORK_RELEASE_PAGE,urls, result:await mod.forkReleaseResolver({current:'0.4.15',platform:'win32',arch:'x64',fetch})('stable')};
-  })`)
+    return {page:mod.FORK_RELEASE_PAGE,urls, result:await mod.forkReleaseResolver({
+      current:${app.electron}.app.getVersion(), platform:process.platform, arch:process.arch, fetch,
+    })('stable')};
+  })()`)
   assert.equal(bundled.page, 'https://github.com/hariag/DS-Bot/releases/latest')
-  assert.ok(bundled.urls.length > 0 && bundled.urls.every(u => u.startsWith('https://api.github.com/repos/hariag/DS-Bot/releases?')))
-  assert.match(JSON.stringify(bundled.result), /0\.4\.16/)
+  assert.deepEqual(bundled.urls, [{ url: 'https://api.github.com/repos/hariag/DS-Bot/releases?per_page=100&page=1', redirect: 'error' }])
+  assert.equal(bundled.result?.version, '0.4.16+aios.20261222.1')
+  assert.equal(bundled.result?.page, 'https://github.com/hariag/DS-Bot/releases/tag/v0.4.16%2Baios.20261222.1')
+  console.log('Verified installed ASAR updater checks the fork API and returns the canonical fork release page')
 }
 
 try {
@@ -304,6 +310,7 @@ try {
   await messageVisible(next, '收到：' + queued)
   await quiet(next)
   await until(() => next.renderer.eval('!document.querySelector(".dsb-queue-dock")?.innerText.includes(' + JSON.stringify(queued) + ')'), 'queue clears after completion')
+  console.log('Verified real packaged bottom queue pending, completion response, idle and drain')
   await checkForkUpdater(next)
   await next.quit()
   console.log('WINDOWS_PUBLISHED_PROFILE_UPGRADE_OK same user, persistent profile, retained turns, click navigation, real queue lifecycle, and packaged fork resolver')
