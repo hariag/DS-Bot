@@ -287,10 +287,12 @@ try {
     const now = readFileSync(p)
     if (digest(now) !== oldFile.sha) assert.ok(turns.some(turn => oldFile.bytes.includes(turn) && now.includes(turn)), 'Changed persisted fixture lost its former turn: ' + oldFile.path)
   }
-  const marks = 'nav [class*="_marks"] button'
-  await until(() => next.renderer.eval('document.querySelectorAll(' + JSON.stringify(marks) + ').length >= 3'), 'turn navigation for upgraded data')
+  console.log('Verified same-profile bot, all three old turns, and persisted-file retention after 0.4.15 upgrade')
+  const marks = 'nav.dsb-turn-rail .dsb-turn-rail-marks button.dsb-turn-mark[data-turn]'
+  await until(() => next.renderer.eval(`[...document.querySelectorAll(${JSON.stringify(marks)})].filter(button => button.getBoundingClientRect().width > 0 && getComputedStyle(button).visibility === 'visible').length >= 3`), 'three visible packaged turn navigation controls for upgraded data')
   await next.renderer.eval('document.querySelector(' + JSON.stringify(marks) + ').click(); true')
-  await until(() => next.renderer.eval('document.querySelector(' + JSON.stringify(marks) + ')?.getAttribute("aria-current") === "true"'), 'click jump to first retained turn')
+  await until(() => next.renderer.eval(`document.querySelector(${JSON.stringify(marks)})?.getAttribute('aria-current') === 'true' && [...document.querySelectorAll('[data-bt-message-id].bt-message-jump')].some(row => row.textContent.includes(${JSON.stringify(turns[0])}))`), 'click jump highlights the first retained turn')
+  console.log('Verified packaged click navigates to and highlights the original first turn')
   const active = nonce + '-current-active'
   const queued = nonce + '-current-queued'
   await next.api('send', { sessionId: id, text: active })
