@@ -109,3 +109,140 @@ jobs:
           print("PLANE_READONLY_AUTH_OK")
           outcome("PLANE_TESTPROJ_READ_OK", 0)
           PY
+      - name: Run one scoped Board candidate acceptance
+        if: github.event.head_commit.message == 'Run one scoped DS-Bot Board acceptance'
+        env:
+          PLANE_ORIGIN: ${{ secrets.PLANE_READONLY_ORIGIN }}
+          PLANE_KEY: ${{ secrets.PLANE_READONLY_API_KEY }}
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, os, re, subprocess, tempfile, threading, urllib.error, urllib.parse, urllib.request, uuid
+          from pathlib import Path
+          S="4930d298c424ad26e325d56d20ae9a09208cf9e5"
+          P="ccf5403a-d5fe-4c7d-9bb0-70eed49efd16"
+          PREFIX="/api/v1/workspaces/fanttec/projects/"+P+"/"
+          K=os.environ.pop("PLANE_KEY", "")
+          O=os.environ.pop("PLANE_ORIGIN", "")
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*args,**kwargs): return None
+          op=urllib.request.build_opener(NoRedirect())
+          def need(ok):
+              if not ok: raise ValueError("gate")
+          def read(url,method="GET",obj=None,plane=False):
+              h={"Accept":"application/json","User-Agent":"dsbot-scoped-acceptance"}
+              if plane: h["X-API-Key"]=K
+              if obj is not None: h["Content-Type"]="application/json"
+              req=urllib.request.Request(url,data=json.dumps(obj).encode() if obj is not None else None,headers=h,method=method)
+              try:
+                  with op.open(req,timeout=15) as r: status=r.status; data=r.read(262145)
+              except urllib.error.HTTPError as e:
+                  return e.code,None
+              need(len(data)<=262144)
+              return status,json.loads(data) if plane and data else (data if not plane else None)
+          worker=r"""
+          import {createInterface} from 'node:readline';
+          import {createPlaneBoardClient} from './candidate.mjs';
+          const [project,title]=process.argv.slice(2);
+          const rl=createInterface({input:process.stdin,crlfDelay:Infinity});
+          const it=rl[Symbol.asyncIterator]();
+          const rpc=async (u,o)=>{
+            process.stdout.write(JSON.stringify({path:u.pathname,query:u.search,method:o.method,body:o.body??null})+'\n');
+            const answer=await it.next();
+            const {status,obj}=JSON.parse(answer.value);
+            return new Response(obj===null?null:JSON.stringify(obj),{status,headers:{'Content-Type':'application/json'}});
+          };
+          const c=createPlaneBoardClient({baseUrl:'https://fixture.invalid',workspace:'fanttec',projectId:project,getToken:()=> 'local-placeholder',fetch:rpc});
+          const need=ok=>{if(!ok)throw Error('assertion')};
+          try{
+            need((await c.getProject()).id===project);
+            const x=await c.createWorkItem({name:title});
+            need((await c.getWorkItem(x.id)).name===title);
+            need((await c.updateWorkItem(x.id,{name:title+' updated'})).id===x.id);
+            need((await c.getWorkItem(x.id)).name===title+' updated');
+            await c.deleteWorkItem(x.id);
+            let gone=false;
+            try {await c.getWorkItem(x.id)} catch(e){gone=e.status===404}
+            need(gone);
+            console.log('{"done":true}');
+          } finally {rl.close()}
+          """
+          def main():
+              need(bool(K) and K.startswith("plane_api_") and K.isascii() and K.isprintable())
+              need(hashlib.sha256(O.encode()).hexdigest()=="d0a8e02f07c9b5aeb02efa2ab0deaa559648825f2be45406b4e7d4e08007fc66")
+              status,src=read("https://raw.githubusercontent.com/hariag/DS-Bot/"+S+"/ds-bot/src/host/plane-board-client.js")
+              need(status==200 and hashlib.sha256(src).hexdigest()=="845c08e76497aa39de311a8165de317a004680963be7047b494231d54ad04666")
+              status,row=read(O+PREFIX,plane=True)
+              need(status==200 and row.get("id")==P and row.get("name","").strip().casefold()=="testproj")
+              title="DS-Bot isolated Board acceptance "+uuid.uuid4().hex
+              own=None; route=None; state=0
+              try:
+                  with tempfile.TemporaryDirectory() as tmp:
+                      Path(tmp).chmod(0o755)
+                      Path(tmp,"candidate.mjs").write_bytes(src)
+                      Path(tmp,"probe.mjs").write_text(worker)
+                      proc=subprocess.Popen(["sudo","-u","nobody","--","env","-i","PATH=/usr/bin:/bin","node",str(Path(tmp,"probe.mjs")),P,title],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True,cwd=tmp)
+                      timer=threading.Timer(102,proc.kill);timer.start()
+                      try:
+                          for line in proc.stdout:
+                              need(len(line)<4096)
+                              msg=json.loads(line)
+                              if msg=={"done":True}:
+                                  need(state==7 and proc.wait(timeout=6)==0)
+                                  timer.cancel()
+                                  print("PLANE_TESTPROJ_BOARD_CANDIDATE_CRUD_OK")
+                                  return
+                              need(set(msg)=={"path","query","method","body"})
+                              path,query,method,body=(msg[k] for k in ("path","query","method","body"))
+                              need(method in {"GET","POST","PATCH","DELETE"})
+                              fields=json.loads(body) if body is not None else None
+                              if state==0:
+                                  need(path==PREFIX and method=="GET" and not query and fields is None)
+                                  code,obj=200,{"id":P,"name":"testproj"};state=1
+                              elif state==1 and method=="GET":
+                                  need(path in (PREFIX+"work-items/", PREFIX+"issues/") and query=="?per_page=1" and fields is None)
+                                  code,value=read(O+path+query,plane=True)
+                                  need(code in (200,404,405))
+                                  if code==200:
+                                      need(isinstance(value,dict) and isinstance(value.get("results"),list))
+                                      route=path; obj={"results":[]}
+                                  else: obj=None
+                              elif state==1:
+                                  need(path==route and method=="POST" and not query and fields=={"name":title})
+                                  code,value=read(O+path,method,fields,plane=True)
+                                  need(code in (200,201) and isinstance(value,dict))
+                                  need(value.get("project")==P and value.get("name")==title)
+                                  item_id=value.get("id")
+                                  need(isinstance(item_id,str) and str(uuid.UUID(item_id))==item_id)
+                                  own=path+item_id+"/";state=2
+                                  obj={"id":item_id,"project":P,"name":title}
+                              else:
+                                  need(path==own and not query)
+                                  expected={2:("GET",None),3:("PATCH",{"name":title+" updated"}),4:("GET",None),5:("DELETE",None),6:("GET",None)}[state]
+                                  need((method,fields)==expected)
+                                  code,value=read(O+path,method,fields,plane=True)
+                                  if state in (2,3,4):
+                                      name=title if state==2 else title+" updated"
+                                      need(code==200 and value.get("id")==item_id and value.get("project")==P and value.get("name")==name)
+                                      obj={"id":item_id,"project":P,"name":name}
+                                  elif state==5:
+                                      need(code in (200,204));obj=None
+                                  else:
+                                      need(code==404);obj=None;own=None
+                                  state+=1
+                              proc.stdin.write(json.dumps({"status":code,"obj":obj})+"\n");proc.stdin.flush()
+                          raise ValueError("worker")
+                      finally:
+                          timer.cancel()
+                          if proc.poll() is None: proc.kill()
+              finally:
+                  if own:
+                      code,_=read(O+own,"DELETE",plane=True)
+                      need(code in (200,204,404) and read(O+own,plane=True)[0]==404)
+                      print("PLANE_TESTPROJ_BOARD_CLEANUP_CONFIRMED")
+          try:
+              main()
+          except Exception:
+              print("PLANE_TESTPROJ_BOARD_GATE_FAILED")
+              raise SystemExit(1)
+          PY
