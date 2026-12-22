@@ -933,12 +933,16 @@ test('WeChat sendImage encrypts AES-128-ECB, uploads to CDN, and sends type=2 im
   const calls = []
   let uploadedCipher = null
   let uploadLength
+  let polls = 0
   const http = createServer((req, res) => {
     const chunks = []
     req.on('data', chunk => chunks.push(chunk))
     req.on('end', () => {
       const buf = Buffer.concat(chunks)
       calls.push({ method: req.method, path: req.url, buf })
+      // The real getupdates endpoint long-polls. Keep the next poll outstanding
+      // while testing the independent media upload; teardown aborts that request.
+      if (req.url === '/ilink/bot/getupdates' && ++polls > 1) return
       if (req.url === '/ilink/bot/getuploadurl') {
         res.writeHead(200, { 'content-type': 'application/json' })
         res.end(JSON.stringify({ ret: 0, upload_param: 'up-p1' }))
@@ -958,13 +962,20 @@ test('WeChat sendImage encrypts AES-128-ECB, uploads to CDN, and sends type=2 im
   await new Promise(resolve => http.listen(0, '127.0.0.1', resolve))
   const base = `http://127.0.0.1:${http.address().port}/`
   const handle = weixin.connect({ token: 'wx-tok', baseUrl: '' }, {
-    fetch: globalThis.fetch, WebSocket: globalThis.WebSocket,
+    fetch: async (input, init) => {
+      try { return await globalThis.fetch(input, init) } catch (error) {
+        if (!init?.signal?.aborted) {
+          t.diagnostic(`WeChat fixture transport: ${new URL(input).pathname} ${error.name} ${error.cause?.code ?? ''}`)
+        }
+        throw error
+      }
+    }, WebSocket: globalThis.WebSocket,
     config: { api: base, qr: base, cdn: `${base}cdn` },
     runtime: { get: () => ({ contextTokens: { u1: 'ctx-1' } }), set: () => {} },
     log: { warn: () => {} },
   }, { onMessage: () => {}, onAction: () => {}, onStatus: () => {} })
   t.after(() => { handle.stop(); http.closeAllConnections?.(); http.close() })
-  await until(() => calls.some(c => c.path === '/ilink/bot/getupdates'))
+  assert.ok(await until(() => polls >= 2), 'second long poll must be outstanding during upload')
   const sent = await handle.sendImage({ key: 'u1', kind: 'direct' }, { data: PNG, mediaType: 'image/png', name: 'shot.png' })
   assert.ok(sent.messageId.startsWith('ds-bot-'))
   const upReq = JSON.parse(calls.find(c => c.path === '/ilink/bot/getuploadurl').buf.toString('utf8'))

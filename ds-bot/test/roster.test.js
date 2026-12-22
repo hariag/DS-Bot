@@ -1867,7 +1867,13 @@ test('a delete whose save fails still stops the Sessions, and the next save writ
 })
 
 test('a rolled-back Bot does not come back with a save queued before the rollback', async (t) => {
-  const { call, stop, home } = start({ version: 1, mainBotIds: ['chief'], bots: { chief: { id: 'chief', name: 'Chief' } } })
+  // Keep the fixture registry on the host's canonical path. Otherwise a TMPDIR
+  // alias can start an unrelated workspace re-registration before the Bot save.
+  const canonicalHome = await fsp.realpath(mkdtempSync(join(tmpdir(), 'ds-bot-roster-')))
+  const { call, stop, home, rt } = start(
+    { version: 1, mainBotIds: ['chief'], bots: { chief: { id: 'chief', name: 'Chief' } } },
+    { home: canonicalHome },
+  )
   t.after(async () => {
     fsp.rename = rename
     syncBuiltinESMExports()
@@ -1894,10 +1900,22 @@ test('a rolled-back Bot does not come back with a save queued before the rollbac
   syncBuiltinESMExports()
   const phantom = call('create-bot', { name: 'Phantom' })
   await first
-  // A second Bot's save queues a snapshot that still holds Phantom.
+  // Wait for Kept to actually queue its save while Phantom is still in state.
+  const save = rt.save
+  let keptQueued = false
+  rt.save = (...args) => {
+    const result = save(...args)
+    const names = Object.values(rt.state.bots).map(bot => bot.name)
+    keptQueued ||= names.includes('Phantom') && names.includes('Kept')
+    return result
+  }
   const kept = call('create-bot', { name: 'Kept' })
-  await settle()
-  release()
+  try {
+    await until(() => keptQueued)
+  } finally {
+    rt.save = save
+    release()
+  }
   assert.equal((await phantom).ok, false)
   assert.equal((await kept).ok, true)
   // The rollback queues a save after Kept's without waiting for it, and no later change may

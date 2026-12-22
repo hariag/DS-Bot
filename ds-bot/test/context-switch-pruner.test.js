@@ -59,7 +59,11 @@ async function bootRealDshBot(t, {
   resumeFrom,
 } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'dsb-ctx-switch-'))
-  const workspace = localCodex ? realpathSync.native(mkdtempSync(join(tmpdir(), 'dsb-ctx-workspace-'))) : (resumeFrom?.workspace ?? home)
+  // Register a real workspace, not the state root or a temporary path alias.
+  const ownsWorkspace = localCodex || resumeFrom === undefined
+  const workspace = realpathSync.native(ownsWorkspace
+    ? mkdtempSync(join(tmpdir(), 'dsb-ctx-workspace-'))
+    : resumeFrom.workspace)
   const [provider, model] = localCodex ? ['local-codex-cli', 'default'] : ['mock', 'm']
   const agentOptions = localCodex ? { provider, model }
     : { provider, model, maxTokens: defaultMaxTokens, reasoningEffort: 'high', temperature: 0.3 }
@@ -226,7 +230,7 @@ async function bootRealDshBot(t, {
   t.after(async () => {
     await root.fiber.dispose()
     rmSync(home, { recursive: true, force: true, maxRetries: 5 })
-    if (localCodex) rmSync(workspace, { recursive: true, force: true, maxRetries: 5 })
+    if (ownsWorkspace) rmSync(workspace, { recursive: true, force: true, maxRetries: 5 })
   })
 
   const runTurn = async (text, targetAgent = agent) => {
@@ -733,7 +737,7 @@ test('reported cancelled job_output and late settlement keep the real DSH log re
 })
 
 test('cold-loading a v4 log retains turns after a legacy idle prune', async (t) => {
-  const { root, agent, home, runTurn } = await bootRealDshBot(t, {
+  const { root, agent, home, workspace, runTurn } = await bootRealDshBot(t, {
     prunerConfig: { thresholdChars: 256, headChars: 64, tailChars: 64 },
     toolExecute: async () => 'large output '.repeat(100),
     onTurn: step => step === 1
@@ -753,7 +757,7 @@ test('cold-loading a v4 log retains turns after a legacy idle prune', async (t) 
   await runTurn('latest turn to preserve')
   const storageRoot = join(home, 'cold-store')
   await applyJsonlPersistence(root, { root: storageRoot })
-  const header = { version: 4, id: agent.id, createdAt: 1, cwd: home, isSeeded: false, delegationDepth: 0 }
+  const header = { version: 4, id: agent.id, createdAt: 1, cwd: workspace, isSeeded: false, delegationDepth: 0 }
   const handle = await root.sessionPersistence.create(header)
   await handle.flush()
   await handle.close()
@@ -787,7 +791,7 @@ test('cold-loading a v4 log retains turns after a legacy idle prune', async (t) 
   renameSync(repairedPath, location.path)
 
   const resumed = await bootRealDshBot(t, {
-    resumeFrom: { storageRoot, workspace: home },
+    resumeFrom: { storageRoot, workspace },
     onTurn: () => ({ text: 'Bot woke after repair.' }),
   })
   assert.deepEqual(resumed.agent.session.deriveMessages(), agent.session.deriveMessages())

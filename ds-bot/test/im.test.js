@@ -3,6 +3,7 @@ import { fork } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { realpath } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setImmediate as nextTurn, setTimeout as delay } from 'node:timers/promises'
@@ -3992,8 +3993,10 @@ test('an approval card whose send exhausts retries is retained and re-delivered 
 
 async function startSwitchHarness(t, { tokens = new Map([['a', 1_000]]), cwd = () => undefined } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'dsb-im-switch-'))
-  const work = join(home, 'work')
-  mkdirSync(work, { recursive: true })
+  const workDir = join(home, 'work')
+  mkdirSync(workDir, { recursive: true })
+  // The fake workspace registry stores the canonical path just like the host.
+  const work = await realpath(workDir)
   writeFileSync(join(home, 'state.json'), JSON.stringify({ ...TEAM(), workspace: work }))
   let created = 0
   let failCreate = false

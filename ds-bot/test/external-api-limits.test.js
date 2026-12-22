@@ -204,7 +204,10 @@ test('legacy raw sha256 tokens still verify asynchronously', async t => {
 test('staged uploads enforce per-token count and byte budgets', async t => {
   const home = mkdtempSync(join(tmpdir(), 'dsb-api-uploads-'))
   const routes = createApiRoutes({ home, ctx: {}, state: {} }, { auth: {}, runs: {}, sseClients: new Set() })
-  t.after(() => { routes.dispose(); rmSync(home, { recursive: true, force: true }) })
+  t.after(async () => {
+    await routes.dispose()
+    rmSync(home, { recursive: true, force: true })
+  })
   const upload = async (keyId, bytes) => {
     const req = Readable.from([bytes])
     req.method = 'POST'

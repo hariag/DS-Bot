@@ -6,7 +6,7 @@ import { SessionId } from '@deepseek-ai/dsh-session'
 import { ToolStep } from '@deepseek-ai/dsh-tools/pipeline'
 import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -49,6 +49,8 @@ const TEAM = {
 let rt
 const start = (team = TEAM, services = {}, globals = [], shared = {}) => {
   const home = shared.home ?? mkdtempSync(join(tmpdir(), 'ds-bot-scoped-'))
+  const workspace = join(home, 'workspace')
+  mkdirSync(workspace, { recursive: true })
   if (shared.home === undefined) writeFileSync(join(home, 'state.json'), JSON.stringify(team))
   // `scoped` and `restricted` model each Session's own tool layer, and
   // `liveAgents` the DSH registry: shared across two runtimes they keep a
@@ -76,7 +78,7 @@ const start = (team = TEAM, services = {}, globals = [], shared = {}) => {
     const nextTurn = []
     const agent = {
       id: sessionId,
-      session: { id: sessionId, header: { cwd: '/team' }, requestHeader: () => undefined, deriveMessages: () => [] },
+      session: { id: sessionId, header: { cwd: workspace }, requestHeader: () => undefined, deriveMessages: () => [] },
       ctx: {
         tools: {
           register: (tool) => {
@@ -135,8 +137,8 @@ const start = (team = TEAM, services = {}, globals = [], shared = {}) => {
   Object.assign(ctx, {
     llm: { listProviders: () => [], listModels: async () => [], resolveModelInfo: async () => ({}) },
     workspaceRegistry: {
-      get: id => (id === 'w1' ? { id: 'w1', path: '/team' } : undefined),
-      list: () => [{ id: 'w1', path: '/team' }],
+      get: id => (id === 'w1' ? { id: 'w1', path: workspace } : undefined),
+      list: () => [{ id: 'w1', path: workspace }],
       resolveByPath: async () => undefined,
       create: async path => ({ id: 'w1', path }),
       archiveSession: async () => {},

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -585,6 +585,9 @@ test('inspectCorruptSession fallback without sessionController.events ignores re
 
 test('recover-session replaces a corrupt Bot foreground session with a fresh chat, clears quarantine, and leaves raw log bytes untouched', async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'dsb-3093-recover-corrupt-'))
+  const workspace = join(home, 'workspace')
+  mkdirSync(workspace, { recursive: true })
+  const teamPath = realpathSync.native(workspace)
   let ctx
   t.after(async () => {
     await ctx?.dispose()
@@ -612,7 +615,7 @@ test('recover-session replaces a corrupt Bot foreground session with a fresh cha
   }))
 
   const logPath = join(home, 's-corrupt-bot.v4.jsonl.zstd')
-  const header = { version: 4, id: 's-corrupt-bot', createdAt: 1000, cwd: home, isSeeded: false, delegationDepth: 0 }
+  const header = { version: 4, id: 's-corrupt-bot', createdAt: 1000, cwd: teamPath, isSeeded: false, delegationDepth: 0 }
   writeV4ZstdLog(logPath, header, makeRepairableOutOfTurnRows())
   const bytesBefore = readFileSync(logPath)
 
@@ -621,7 +624,7 @@ test('recover-session replaces a corrupt Bot foreground session with a fresh cha
     { name: 'SessionFormatError' },
   )
   ctx = fakeContext()
-  const workspaces = new Map([['ws-1', { id: 'ws-1', path: home }]])
+  const workspaces = new Map([['ws-1', { id: 'ws-1', path: teamPath }]])
   let createdSeq = 0
   ctx.workspaceRegistry = {
     get: id => workspaces.get(id),

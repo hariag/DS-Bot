@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { cpSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { realpath } from 'node:fs/promises'
 import { registerHooks } from 'node:module'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
@@ -359,7 +360,7 @@ test('a moved team folder registers once and cannot follow a junction into prote
   const ids = await Promise.all([rt.ensureWorkspace(), rt.ensureWorkspace()])
   assert.equal(ids[0], ids[1])
   assert.notEqual(ids[0], workspace.id)
-  assert.equal(root.workspaceRegistry.get(ids[0]).path, realpathSync(target))
+  assert.equal(root.workspaceRegistry.get(ids[0]).path, await realpath(target))
   const protectedDir = join(rt.home, 'protected')
   mkdirSync(protectedDir, { recursive: true })
   renameSync(target, join(baseDir, 'saved'))
