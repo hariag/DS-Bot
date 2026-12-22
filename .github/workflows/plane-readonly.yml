@@ -110,11 +110,11 @@ jobs:
           outcome("PLANE_TESTPROJ_READ_OK", 0)
           PY
       - uses: actions/setup-node@v4
-        if: github.event.head_commit.message == 'Run scoped official Plane MCP stdio acceptance'
+        if: github.event.head_commit.message == 'Retry scoped official Plane MCP stdio acceptance'
         with:
           node-version: '24.24.0'
       - name: Prepare pinned candidate and official server without credentials
-        if: github.event.head_commit.message == 'Run scoped official Plane MCP stdio acceptance'
+        if: github.event.head_commit.message == 'Retry scoped official Plane MCP stdio acceptance'
         shell: bash
         run: |
           set -euo pipefail
@@ -136,7 +136,7 @@ jobs:
             npm ci --no-fund --no-audit --prefix ../link
             npm run harness
           ' > "$d/setup.log" 2>&1 || { printf 'DSB_MCP_SETUP_FAILED\n'; exit 1; }
-          cat > "$d/candidate/ds-bot/test/controlled-plane-official.mjs" <<'JS'
+          cat > "$d/controlled-plane-official.mjs" <<'JS'
           import assert from 'node:assert/strict'
           import { mkdtempSync, writeFileSync, rmSync } from 'node:fs'
           import { tmpdir } from 'node:os'
@@ -180,9 +180,10 @@ jobs:
             rmSync(home,{recursive:true,force:true})
           }
           JS
-          node --check "$d/candidate/ds-bot/test/controlled-plane-official.mjs"
+          node --check "$d/controlled-plane-official.mjs"
+          sudo install -o nobody -g nogroup -m 0644 "$d/controlled-plane-official.mjs" "$d/candidate/ds-bot/test/controlled-plane-official.mjs"
       - name: Verify actual DS-Bot connector and official Plane stdio server
-        if: github.event.head_commit.message == 'Run scoped official Plane MCP stdio acceptance'
+        if: github.event.head_commit.message == 'Retry scoped official Plane MCP stdio acceptance'
         env:
           PLANE_ORIGIN: ${{ secrets.PLANE_READONLY_ORIGIN }}
           PLANE_KEY: ${{ secrets.PLANE_READONLY_API_KEY }}
@@ -246,6 +247,7 @@ jobs:
               thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
               try:
                   child=subprocess.run(["sudo","-n","-u","nobody","--","env","-i","HOME="+str(D/"home"),"PATH=/usr/bin:/bin",shutil.which("node"),"--import","./test/harness-resolve.mjs","./test/controlled-plane-official.mjs",str(D/"venv/bin/python"),"http://127.0.0.1:"+str(server.server_port),P,item],cwd=D/"candidate/ds-bot",capture_output=True,text=True,timeout=120)
+                  print("DSB_MCP_CHILD_EXIT",child.returncode,"SCOPED_GET_COUNT",len(hits))
                   need(child.returncode==0 and "DSB_OFFICIAL_STDIO_GET_OK" in child.stdout.splitlines() and hits==[200])
               finally:
                   server.shutdown();server.server_close();thread.join(timeout=2)
