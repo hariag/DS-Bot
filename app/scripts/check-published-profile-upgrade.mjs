@@ -108,7 +108,7 @@ $ErrorActionPreference = 'Stop'
 $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Software\Microsoft\Windows\CurrentVersion\Uninstall')
 if ($null -eq $key) { exit 0 }
 try {
-  $versions = foreach ($name in $key.GetSubKeyNames()) {
+  $versions = @(foreach ($name in $key.GetSubKeyNames()) {
     $entry = $key.OpenSubKey($name)
     if ($null -eq $entry) { continue }
     try {
@@ -118,9 +118,9 @@ try {
         $version
       }
     } finally { $entry.Dispose() }
-  }
-  if (@($versions).Count -gt 1) { throw 'Multiple per-user DS Bot install entries' }
-  if (@($versions).Count -eq 1) { [Console]::WriteLine($versions) }
+  })
+  if ($versions.Count -gt 1) { throw 'Multiple per-user DS Bot install entries' }
+  if ($versions.Count -eq 1) { [Console]::WriteLine($versions[0]) }
 } finally { $key.Dispose() }
   `
   const r = spawnSync('pwsh.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(command, 'utf16le').toString('base64')], {
