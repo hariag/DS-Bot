@@ -173,13 +173,15 @@ async function openApp(modelUrl, version) {
   assert.equal(await main.eval('process.pid'), p.pid)
   const electron = 'process.getBuiltinModule("module").createRequire(process.execPath)("electron")'
   assert.equal(await main.eval(electron + '.app.getVersion()'), version)
-  assert.equal(resolve(await main.eval(electron + '.app.getPath("userData")')), resolve(shell))
-  assert.equal(resolve(await main.eval('process.env.DS_BOT_HOME')), resolve(home))
   const renderer = await attach(debug, t => t.type === 'page' && /^http:\/\/127\.0\.0\.1:\d+\//.test(t.url), 'isolated application view')
   const rendererUrl = await renderer.eval('location.href')
   assert.match(rendererUrl, /^http:\/\/127\.0\.0\.1:\d+\//u)
   const connection = await main.eval(electron + '.BrowserWindow.getAllWindows().some(win => win.webContents.getURL() === ' + JSON.stringify(rendererUrl) + ')')
   assert.equal(connection, true, 'renderer URL belongs to the installed application process')
+  // The inspector may answer before the Electron entry point applies its
+  // synchronous profile overrides. Verify only after its own page exists.
+  assert.equal(resolve(await main.eval(electron + '.app.getPath("userData")')), resolve(shell))
+  assert.equal(resolve(await main.eval('process.env.DS_BOT_HOME')), resolve(home))
   console.log('Verified installed app ' + version + ': isolated home, main PID and renderer matched')
   const api = async (endpoint, payload = {}) => {
     const result = await renderer.eval(`fetch('/api/bot',{method:'POST',headers:{'content-type':'application/json'},body:${JSON.stringify(JSON.stringify({ endpoint, payload }))}}).then(r=>r.json())`)
