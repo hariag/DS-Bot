@@ -103,9 +103,30 @@ async function attach(p, predicate, label) {
   return new CDP(v.webSocketDebuggerUrl)
 }
 function registryVersion() {
-  const command = "Get-ChildItem HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall | ForEach-Object { Get-ItemProperty $_.PSPath } | Where-Object { $_.DisplayName -like 'DS Bot*' } | Select-Object -ExpandProperty DisplayVersion"
-  const r = spawnSync('pwsh.exe', ['-NoProfile','-Command',command], { encoding: 'utf8', windowsHide: true, timeout: 15_000 })
-  if (r.status !== 0) throw new Error('Could not read registered install version')
+  const command = String.raw`
+$ErrorActionPreference = 'Stop'
+$key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Software\Microsoft\Windows\CurrentVersion\Uninstall')
+if ($null -eq $key) { exit 0 }
+try {
+  $versions = foreach ($name in $key.GetSubKeyNames()) {
+    $entry = $key.OpenSubKey($name)
+    if ($null -eq $entry) { continue }
+    try {
+      if ($entry.GetValue('DisplayName', '') -like 'DS Bot*') {
+        $version = $entry.GetValue('DisplayVersion', '')
+        if ([string]::IsNullOrWhiteSpace($version)) { throw 'DS Bot entry has no DisplayVersion' }
+        $version
+      }
+    } finally { $entry.Dispose() }
+  }
+  if (@($versions).Count -gt 1) { throw 'Multiple per-user DS Bot install entries' }
+  if (@($versions).Count -eq 1) { [Console]::WriteLine($versions) }
+} finally { $key.Dispose() }
+  `
+  const r = spawnSync('pwsh.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(command, 'utf16le').toString('base64')], {
+    encoding: 'utf8', windowsHide: true, timeout: 15_000,
+  })
+  if (r.status !== 0) throw new Error('Could not read registered install version: ' + (r.error?.message ?? r.stderr.trim()))
   return r.stdout.trim()
 }
 async function install(path, version) {
