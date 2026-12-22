@@ -102,6 +102,25 @@ async function attach(p, predicate, label) {
   }, label)
   return new CDP(v.webSocketDebuggerUrl)
 }
+// Use the packaged smoke test's browser-level graceful close. Release the
+// main-process inspector first so it cannot keep the app alive during exit.
+async function browserClose(port) {
+  const version = await (await fetch('http://127.0.0.1:' + port + '/json/version', { signal: AbortSignal.timeout(5000) })).json()
+  const url = new URL(version.webSocketDebuggerUrl)
+  assert.equal(url.host, '127.0.0.1:' + port)
+  assert.equal(url.protocol, 'ws:')
+  const socket = new WebSocket(url)
+  try {
+    await new Promise((res, rej) => {
+      const timer = setTimeout(() => rej(new Error('Browser close connection timed out')), 5000)
+      socket.addEventListener('open', () => { clearTimeout(timer); res() }, { once: true })
+      socket.addEventListener('error', () => { clearTimeout(timer); rej(new Error('Browser close connection failed')) }, { once: true })
+    })
+    socket.send(JSON.stringify({ id: 1, method: 'Browser.close' }))
+  } finally {
+    socket.close()
+  }
+}
 function registryVersion() {
   const command = String.raw`
 $ErrorActionPreference = 'Stop'
@@ -171,9 +190,12 @@ async function openApp(modelUrl, version) {
   return {
     api, renderer, main, electron,
     async quit() {
-      await main.eval('setTimeout(() => ' + electron + '.app.quit(), 20); true')
-      await until(() => p.exitCode !== null, 'graceful desktop exit')
-      renderer.close(); main.close()
+      renderer.close()
+      main.close()
+      await browserClose(debug)
+      await until(() => p.exitCode !== null || p.signalCode !== null, 'graceful desktop exit')
+      assert.equal(p.exitCode, 0, 'installed app must exit normally')
+      console.log('Verified graceful process exit ' + version)
     },
   }
 }
@@ -246,6 +268,7 @@ try {
     await messageVisible(old, '收到：' + text)
     await quiet(old)
   }
+  console.log('Verified three completed responses in actual 0.4.6 renderer')
   await old.quit()
   writeFileSync(marker, nonce)
   const before = records(home)
