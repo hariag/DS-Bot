@@ -1,80 +1,55 @@
-name: Fork Windows Candidate
-
+name: Fork Windows artifact upgrade verification
 on:
   workflow_dispatch:
-
 permissions:
   contents: read
-
-concurrency:
-  group: fork-windows-candidate-${{ github.sha }}
-  cancel-in-progress: false
-
+  actions: read
 jobs:
-  package:
-    if: github.repository == 'hariag/DS-Bot' && github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/chore/aios-')
+  published-profile:
+    if: github.repository == 'hariag/DS-Bot' && github.ref == 'refs/heads/chore/aios-preview-replay-17548522766'
     runs-on: windows-latest
-    timeout-minutes: 45
-    defaults:
-      run:
-        shell: pwsh
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.sha }}
+          ref: 4930d298c424ad26e325d56d20ae9a09208cf9e5
           persist-credentials: false
-      - name: Check exact source and fork update target
-        run: |
-          $ErrorActionPreference = 'Stop'
-          if ((git rev-parse HEAD) -ne $env:GITHUB_SHA) { throw 'Unexpected candidate commit' }
-          $config = Get-Content app/electron-builder.yml -Raw
-          if ($config -notmatch '(?m)^  owner: hariag\s*$' -or $config -notmatch '(?m)^  repo: DS-Bot\s*$') {
-            throw 'Candidate installer is not configured for the hariag fork'
-          }
       - uses: actions/setup-node@v4
         with:
-          node-version: '24'
-      - name: Strict install and desktop unit tests
-        working-directory: app
+          node-version: '24.24.0'
+      - name: Download and verify immutable GitHub artifact and receipt
+        shell: pwsh
         env:
-          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+          GH_TOKEN: ${{ github.token }}
         run: |
-          npm ci --strict-peer-deps --legacy-peer-deps=false --engine-strict --no-fund --no-audit
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          npm run build
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          npm test
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Package without publishing
+          $ErrorActionPreference = 'Stop'
+          if ((git rev-parse HEAD) -ne '4930d298c424ad26e325d56d20ae9a09208cf9e5') { throw 'Unexpected source SHA' }
+          $zip = Join-Path $env:RUNNER_TEMP 'preview-17548522766.zip'
+          $url = 'https://api.github.com/repos/hariag/DS-Bot/actions/artifacts/17548522766'
+          $artifact = Invoke-RestMethod -Uri $url -Headers @{Authorization = "Bearer $env:GH_TOKEN"; Accept = 'application/vnd.github+json'}
+          $digest = 'd0735d07563d920676deedad0e1f1b768c1754e6cdd9cd7c7869ee6ee5dfce5b'
+          if ($artifact.id -ne 17548522766 -or $artifact.expired -or $artifact.workflow_run.id -ne 51062539040 -or $artifact.workflow_run.head_sha -ne '4930d298c424ad26e325d56d20ae9a09208cf9e5' -or $artifact.digest -ne "sha256:$digest" -or $artifact.size_in_bytes -ne 401075533) { throw 'Artifact metadata does not match pin' }
+          curl.exe --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 600 --header "Authorization: Bearer $env:GH_TOKEN" --output $zip "$url/zip"
+          if ($LASTEXITCODE -ne 0) { throw 'Exact artifact download failed' }
+          if ((Get-Item -LiteralPath $zip).Length -ne 401075533 -or (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant() -ne $digest) { throw 'Exact artifact ZIP validation failed' }
+          $directory = Join-Path $env:RUNNER_TEMP 'preview-17548522766'
+          Expand-Archive -LiteralPath $zip -DestinationPath $directory
+          $file = Get-Item -LiteralPath (Join-Path $directory 'DS-Bot-0.4.15-win-x64.exe')
+          $receipt = Get-Content -LiteralPath (Join-Path $directory 'fork-candidate-receipt.txt') | ConvertFrom-StringData
+          $exeSha = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($receipt.source -ne '4930d298c424ad26e325d56d20ae9a09208cf9e5' -or $receipt.version -ne '0.4.15' -or $receipt.installer -ne $file.Name -or $receipt.installer_sha256 -ne $exeSha -or $receipt.purpose -ne 'candidate-verification-only') { throw 'Candidate EXE receipt validation failed' }
+          Write-Host "PINNED_ARTIFACT_ID=17548522766 ZIP_SHA256=$digest EXE_BYTES=$($file.Length) EXE_SHA256=$exeSha"
+      - name: Replay the existing strict old-to-candidate profile gate on these exact bytes
         working-directory: app
-        env:
-          ELECTRON_BUILDER_COMPRESSION_LEVEL: '1'
+        shell: pwsh
         run: |
-          node scripts/seed-electron-checksums.mjs
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          npm run dist
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $installers = @(Get-ChildItem -File dist-pack/DS-Bot-*-win-x64.exe)
-          if ($installers.Count -ne 1) { throw 'Expected exactly one Windows x64 installer' }
-          $packed = Get-Item -LiteralPath 'dist-pack/win-unpacked/DS Bot.exe' -ErrorAction Stop
-          node scripts/check-packed.mjs $packed.FullName
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $installer = $installers[0]
-          $sha256 = (Get-FileHash $installer.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-          $version = node -p "require('./package.json').version"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          @(
-            "source=$env:GITHUB_SHA",
-            "version=$version",
-            "installer=$($installer.Name)",
-            "installer_sha256=$sha256",
-            "purpose=candidate-verification-only"
-          ) | Set-Content dist-pack/fork-candidate-receipt.txt
-      - uses: actions/upload-artifact@v4
-        with:
-          name: fork-windows-candidate-${{ github.sha }}
-          if-no-files-found: error
-          retention-days: 7
-          path: |
-            app/dist-pack/DS-Bot-*-win-x64.exe
-            app/dist-pack/fork-candidate-receipt.txt
+          $ErrorActionPreference = 'Stop'
+          $previous = Join-Path $env:RUNNER_TEMP 'DS-Bot-0.4.6-win-x64.exe'
+          $uri = 'https://github.com/hariag/DS-Bot/releases/download/v0.4.6%2Baios.20261204.1/DS-Bot-0.4.6-win-x64.exe'
+          curl.exe --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 300 --output $previous $uri
+          if ($LASTEXITCODE -ne 0) { throw 'Failed to download the pinned previous release' }
+          if ((Get-Item -LiteralPath $previous).Length -ne 365951902) { throw 'Unexpected previous installer size' }
+          if ((Get-FileHash -LiteralPath $previous -Algorithm SHA256).Hash.ToLowerInvariant() -ne '6bda2de72a12d8fdfad595c76e25a2b92d18b93532fe3a258bcf8bfaf6c9017d') { throw 'Unexpected previous installer digest' }
+          $candidate = Get-Item -LiteralPath (Join-Path $env:RUNNER_TEMP 'preview-17548522766/DS-Bot-0.4.15-win-x64.exe')
+          node scripts/check-published-profile-upgrade.mjs $previous $candidate.FullName
+          if ($LASTEXITCODE -ne 0) { throw 'Published profile upgrade validation failed' }
