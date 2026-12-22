@@ -110,14 +110,14 @@ jobs:
           outcome("PLANE_TESTPROJ_READ_OK", 0)
           PY
       - name: Run one scoped Board candidate acceptance
-        if: github.event.head_commit.message == 'Run one scoped DS-Bot Board acceptance'
+        if: github.event.head_commit.message == 'Retry one scoped DS-Bot Board acceptance'
         env:
           PLANE_ORIGIN: ${{ secrets.PLANE_READONLY_ORIGIN }}
           PLANE_KEY: ${{ secrets.PLANE_READONLY_API_KEY }}
         shell: bash
         run: |
           python3 - <<'PY'
-          import hashlib, json, os, re, subprocess, tempfile, threading, urllib.error, urllib.parse, urllib.request, uuid
+          import hashlib, json, os, re, shutil, subprocess, tempfile, threading, urllib.error, urllib.parse, urllib.request, uuid
           from pathlib import Path
           S="4930d298c424ad26e325d56d20ae9a09208cf9e5"
           P="ccf5403a-d5fe-4c7d-9bb0-70eed49efd16"
@@ -167,21 +167,28 @@ jobs:
             console.log('{"done":true}');
           } finally {rl.close()}
           """
+          phase='BOOT'
           def main():
+              global phase
               need(bool(K) and K.startswith("plane_api_") and K.isascii() and K.isprintable())
               need(hashlib.sha256(O.encode()).hexdigest()=="d0a8e02f07c9b5aeb02efa2ab0deaa559648825f2be45406b4e7d4e08007fc66")
+              phase="FETCH_PINNED"
               status,src=read("https://raw.githubusercontent.com/hariag/DS-Bot/"+S+"/ds-bot/src/host/plane-board-client.js")
               need(status==200 and hashlib.sha256(src).hexdigest()=="845c08e76497aa39de311a8165de317a004680963be7047b494231d54ad04666")
+              phase="PROJECT"
               status,row=read(O+PREFIX,plane=True)
               need(status==200 and row.get("id")==P and row.get("name","").strip().casefold()=="testproj")
               title="DS-Bot isolated Board acceptance "+uuid.uuid4().hex
               own=None; route=None; state=0
               try:
-                  with tempfile.TemporaryDirectory() as tmp:
+                  with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+                      phase="START_CHILD"
                       Path(tmp).chmod(0o755)
                       Path(tmp,"candidate.mjs").write_bytes(src)
                       Path(tmp,"probe.mjs").write_text(worker)
-                      proc=subprocess.Popen(["sudo","-u","nobody","--","env","-i","PATH=/usr/bin:/bin","node",str(Path(tmp,"probe.mjs")),P,title],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True,cwd=tmp)
+                      Path(tmp,"candidate.mjs").chmod(0o644)
+                      Path(tmp,"probe.mjs").chmod(0o644)
+                      proc=subprocess.Popen(["sudo","-n","-u","nobody","--","env","-i","PATH=/usr/bin:/bin",shutil.which("node"),str(Path(tmp,"probe.mjs")),P,title],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True,cwd=tmp)
                       timer=threading.Timer(102,proc.kill);timer.start()
                       try:
                           for line in proc.stdout:
@@ -193,6 +200,7 @@ jobs:
                                   print("PLANE_TESTPROJ_BOARD_CANDIDATE_CRUD_OK")
                                   return
                               need(set(msg)=={"path","query","method","body"})
+                              phase="BOARD_STAGE_"+str(state)
                               path,query,method,body=(msg[k] for k in ("path","query","method","body"))
                               need(method in {"GET","POST","PATCH","DELETE"})
                               fields=json.loads(body) if body is not None else None
@@ -230,6 +238,7 @@ jobs:
                                   else:
                                       need(code==404);obj=None;own=None
                                   state+=1
+                              print("PLANE_BOARD_STEP",phase,code,flush=True)
                               proc.stdin.write(json.dumps({"status":code,"obj":obj})+"\n");proc.stdin.flush()
                           raise ValueError("worker")
                       finally:
@@ -243,6 +252,6 @@ jobs:
           try:
               main()
           except Exception:
-              print("PLANE_TESTPROJ_BOARD_GATE_FAILED")
+              print("PLANE_TESTPROJ_BOARD_GATE_FAILED",phase)
               raise SystemExit(1)
           PY
