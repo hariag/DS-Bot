@@ -1,80 +1,118 @@
-name: Fork Windows Candidate
-
+name: Fork Windows exact artifact update-metadata dry run
 on:
   workflow_dispatch:
-
 permissions:
   contents: read
-
-concurrency:
-  group: fork-windows-candidate-${{ github.sha }}
-  cancel-in-progress: false
-
+  actions: read
 jobs:
-  package:
-    if: github.repository == 'hariag/DS-Bot' && github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/chore/aios-')
-    runs-on: windows-latest
-    timeout-minutes: 45
-    defaults:
-      run:
-        shell: pwsh
+  verify:
+    if: github.repository == 'hariag/DS-Bot' && github.ref == 'refs/heads/chore/aios-preview-update-metadata-17548522766'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.sha }}
+          ref: 4930d298c424ad26e325d56d20ae9a09208cf9e5
           persist-credentials: false
-      - name: Check exact source and fork update target
-        run: |
-          $ErrorActionPreference = 'Stop'
-          if ((git rev-parse HEAD) -ne $env:GITHUB_SHA) { throw 'Unexpected candidate commit' }
-          $config = Get-Content app/electron-builder.yml -Raw
-          if ($config -notmatch '(?m)^  owner: hariag\s*$' -or $config -notmatch '(?m)^  repo: DS-Bot\s*$') {
-            throw 'Candidate installer is not configured for the hariag fork'
-          }
       - uses: actions/setup-node@v4
         with:
-          node-version: '24'
-      - name: Strict install and desktop unit tests
-        working-directory: app
+          node-version: '24.24.0'
+      - name: Download and verify original ZIP and same tested EXE
         env:
-          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
         run: |
-          npm ci --strict-peer-deps --legacy-peer-deps=false --engine-strict --no-fund --no-audit
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          npm run build
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          npm test
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Package without publishing
+          set -euo pipefail
+          export ZIP="$RUNNER_TEMP/original-preview.zip"
+          url=https://api.github.com/repos/hariag/DS-Bot/actions/artifacts/17548522766
+          curl -fsS --proto '=https' --max-time 60 -H "Authorization: Bearer $GH_TOKEN" "$url" | jq -e '.id == 17548522766 and .expired == false and .workflow_run.id == 51062539040 and .workflow_run.head_sha == "4930d298c424ad26e325d56d20ae9a09208cf9e5" and .digest == "sha256:d0735d07563d920676deedad0e1f1b768c1754e6cdd9cd7c7869ee6ee5dfce5b" and .size_in_bytes == 401075533'
+          curl -fsSL --proto '=https' --proto-redir '=https' --max-time 420 -H "Authorization: Bearer $GH_TOKEN" -o "$ZIP" "$url/zip"
+          test "$(stat -c %s "$ZIP")" = 401075533
+          echo "d0735d07563d920676deedad0e1f1b768c1754e6cdd9cd7c7869ee6ee5dfce5b  $ZIP" | sha256sum -c
+          mkdir "$RUNNER_TEMP/input" "$RUNNER_TEMP/metadata"
+          EXE="$RUNNER_TEMP/input/DS-Bot-0.4.15-win-x64.exe"
+          unzip -p "$ZIP" DS-Bot-0.4.15-win-x64.exe > "$EXE"
+          test "$(stat -c %s "$EXE")" = 408908227
+          echo "b35e4bb95a74fc465e4d3b3a69e6ebd1c505585f68799a22265c842b04004a3a  $EXE" | sha256sum -c
+      - name: Install pinned tooling without lifecycle scripts
         working-directory: app
-        env:
-          ELECTRON_BUILDER_COMPRESSION_LEVEL: '1'
+        run: npm ci --ignore-scripts --no-fund --no-audit
+      - name: Generate metadata for the immutable preflight EXE, then parse with the actual pinned updater
+        working-directory: app
+        shell: bash
         run: |
-          node scripts/seed-electron-checksums.mjs
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          npm run dist
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $installers = @(Get-ChildItem -File dist-pack/DS-Bot-*-win-x64.exe)
-          if ($installers.Count -ne 1) { throw 'Expected exactly one Windows x64 installer' }
-          $packed = Get-Item -LiteralPath 'dist-pack/win-unpacked/DS Bot.exe' -ErrorAction Stop
-          node scripts/check-packed.mjs $packed.FullName
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $installer = $installers[0]
-          $sha256 = (Get-FileHash $installer.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-          $version = node -p "require('./package.json').version"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          @(
-            "source=$env:GITHUB_SHA",
-            "version=$version",
-            "installer=$($installer.Name)",
-            "installer_sha256=$sha256",
-            "purpose=candidate-verification-only"
-          ) | Set-Content dist-pack/fork-candidate-receipt.txt
+          set -euo pipefail
+          node <<'NODE'
+          const assert = require('node:assert/strict');
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const yaml = require('js-yaml');
+          const {buildBlockMap} = require('app-builder-lib/out/targets/blockmap/blockmap');
+          const {parseUpdateInfo, resolveFiles} = require('electron-updater/out/providers/Provider');
+          const provider = require('electron-updater/out/providers/GitHubProvider');
+          const {version} = require('./package.json');
+          const cfg = yaml.load(fs.readFileSync('electron-builder.yml', 'utf8'));
+          assert.equal(version, '0.4.15');
+          assert.equal(require('app-builder-lib/package.json').version,'26.17.0');
+          assert.equal(require('electron-updater/package.json').version,'6.8.10');
+          assert.equal(cfg.publish.provider,'github');
+          assert.equal(cfg.publish.owner,'hariag');
+          assert.equal(cfg.publish.repo,'DS-Bot');
+          const directory = path.join(process.env.RUNNER_TEMP,'metadata');
+          const name = 'DS-Bot-0.4.15-win-x64.exe';
+          const exe = path.join(process.env.RUNNER_TEMP,'input',name);
+          (async () => {
+            const {sha512,size} = await buildBlockMap(exe,'gzip',path.join(directory,name+'.blockmap'));
+            assert.equal(size,408908227);
+            const date = new Date().toISOString();
+            const contents = yaml.dump({version,files:[{url:name,sha512,size}],path:name,sha512,releaseDate:date});
+            const tag = 'v0.4.15+aios.preview-not-a-release';
+            const ownBase = new URL('https://github.com/'+cfg.publish.owner+'/'+cfg.publish.repo+'/releases/download/'+encodeURIComponent(tag)+'/');
+            const updateInfo = parseUpdateInfo(contents,'latest.yml',new URL('latest.yml',ownBase));
+            const resolved = resolveFiles(updateInfo,ownBase);
+            assert.equal(resolved.length,1);
+            assert.equal(resolved[0].url.href,new URL(name,ownBase).href);
+            assert.equal(resolved[0].info.sha512,sha512);
+            assert.equal(resolved[0].info.size,size);
+            assert.ok(provider.GitHubProvider);
+            fs.writeFileSync(path.join(directory,'latest.yml'),contents);
+            fs.writeFileSync(path.join(directory,'receipt.json'), JSON.stringify({version,sha512,size,source:'4930d298c424ad26e325d56d20ae9a09208cf9e5',installer:name,installer_sha256:'b35e4bb95a74fc465e4d3b3a69e6ebd1c505585f68799a22265c842b04004a3a',original_artifact:17548522766,update_repository:'hariag/DS-Bot',dry_run:true},null,2));
+            console.log('DRY_RUN_FORK_UPDATE_METADATA_PARSE_OK version='+version+' bytes='+size+' sha512='+sha512);
+          })().catch(e=>{console.error(e);process.exitCode=1});
+          NODE
+      - name: Independently verify every block, full SHA-512, and EXE unchanged with Python
+        shell: bash
+        run: |
+          python3 <<'PY'
+          import base64, gzip, hashlib, json, os, pathlib
+          root = pathlib.Path(os.environ["RUNNER_TEMP"])
+          out = root / "metadata"
+          info = json.loads((out / "receipt.json").read_text())
+          blockmap = json.loads(gzip.decompress((out / (info["installer"]+".blockmap")).read_bytes()))
+          assert blockmap["version"] == "2"
+          assert len(blockmap["files"]) == 1
+          data = blockmap["files"][0]
+          assert data["offset"] == 0
+          sizes = data["sizes"]
+          assert len(sizes) == len(data["checksums"]) and len(sizes) > 1
+          assert sum(sizes) == info["size"]
+          h256, h512 = hashlib.sha256(), hashlib.sha512()
+          with (root / "input" / info["installer"]).open("rb") as f:
+              for size, expected in zip(sizes, data["checksums"]):
+                  assert 0 < size <= 32768
+                  chunk = f.read(size)
+                  assert len(chunk) == size
+                  assert base64.b64encode(hashlib.blake2b(chunk,digest_size=18).digest()).decode() == expected
+                  h256.update(chunk)
+                  h512.update(chunk)
+              assert not f.read(1)
+          assert h256.hexdigest() == info["installer_sha256"]
+          assert base64.b64encode(h512.digest()).decode() == info["sha512"]
+          print("DRY_RUN_EVERY_BLOCK_AND_EXE_VERIFIED count="+str(len(sizes)))
+          PY
       - uses: actions/upload-artifact@v4
         with:
-          name: fork-windows-candidate-${{ github.sha }}
+          name: windows-metadata-dry-run-not-release-17548522766
+          path: ${{ runner.temp }}/metadata/
           if-no-files-found: error
           retention-days: 7
-          path: |
-            app/dist-pack/DS-Bot-*-win-x64.exe
-            app/dist-pack/fork-candidate-receipt.txt
