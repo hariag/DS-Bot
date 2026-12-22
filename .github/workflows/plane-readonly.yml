@@ -15,7 +15,7 @@ jobs:
   check:
     if: github.repository_id == '1452166713' && github.ref == 'refs/heads/automation/plane-readonly' && github.event_name == 'push'
     runs-on: ubuntu-24.04
-    timeout-minutes: 4
+    timeout-minutes: 12
     environment: plane-readonly
     steps:
       - name: Verify Plane authentication without returning identity details
@@ -108,4 +108,192 @@ jobs:
                   outcome("PLANE_TESTPROJ_ITEM_SCOPE_REJECTED")
           print("PLANE_READONLY_AUTH_OK")
           outcome("PLANE_TESTPROJ_READ_OK", 0)
+          PY
+      - uses: actions/setup-node@v4
+        if: github.event.head_commit.message == 'Run one scoped official Plane MCP CRUD acceptance'
+        with:
+          node-version: '24.24.0'
+      - name: Prepare pinned candidate and official server without credentials
+        if: github.event.head_commit.message == 'Run one scoped official Plane MCP CRUD acceptance'
+        shell: bash
+        run: |
+          set -euo pipefail
+          d=/tmp/dsb-official-mcp-acceptance
+          mkdir -m 0755 "$d"
+          mkdir "$d/candidate" "$d/home"
+          curl --fail --silent --show-error --max-time 45 https://codeload.github.com/hariag/DS-Bot/tar.gz/4930d298c424ad26e325d56d20ae9a09208cf9e5 -o "$d/candidate.tar.gz"
+          tar xzf "$d/candidate.tar.gz" -C "$d/candidate" --strip-components 1
+          w=plane_mcp_server-0.3.7-py3-none-any.whl
+          curl --fail --silent --show-error --max-time 20 "https://files.pythonhosted.org/packages/e0/64/43c6529dad30e740c13a5d9e745eb166e7b9beb0ea8427dbb126180627fd/$w" -o "$d/$w"
+          echo "d57124f2cbf8975dfe4caac4f7ffe70baa2bdfbe811b92485bc0395b1d1968e4  $d/$w" | sha256sum -c
+          python3 -m venv "$d/venv"
+          "$d/venv/bin/pip" -q install --disable-pip-version-check "$d/$w"
+          sudo chown -R nobody:nogroup "$d/candidate" "$d/home"
+          n="$(dirname "$(command -v node)")"
+          sudo -n -u nobody env -i HOME="$d/home" PATH="$n:/usr/bin:/bin" bash -c '
+            cd /tmp/dsb-official-mcp-acceptance/candidate/ds-bot
+            npm ci --no-fund --no-audit
+            npm ci --no-fund --no-audit --prefix ../link
+            npm run harness
+          ' > "$d/setup.log" 2>&1 || { printf 'DSB_MCP_SETUP_FAILED\n'; exit 1; }
+          cat > "$d/controlled-plane-official.mjs" <<'JS'
+          import assert from 'node:assert/strict'
+          import { mkdtempSync, writeFileSync, rmSync } from 'node:fs'
+          import { tmpdir } from 'node:os'
+          import { join } from 'node:path'
+          import { Context } from '@deepseek-ai/cordis'
+          import { mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
+          import * as mcpClient from '@deepseek-ai/dsh-mcp-client'
+          import { createRuntime } from '../index.js'
+          import { fakeContext } from './fake-ctx.js'
+          
+          const [python,proxy,project,title]=process.argv.slice(2)
+          const home=mkdtempSync(join(tmpdir(),'dsb-live-plane-'))
+          const root=new Context()
+          const ctx=fakeContext({services:{loader:{import:async()=>mcpClient}}})
+          try {
+            const id='qa'
+            writeFileSync(join(home,'state.json'),JSON.stringify({version:1,mainBotIds:[id],revision:1,bots:{[id]:{id,sessionId:id,name:'QA',role:'QA',instructions:'',createdAt:1}},rooms:{},exchanges:[],exchangeTurns:[],questions:[]}))
+            await mountAgentLoopTestDependencies(root)
+            ctx.plugin=(plugin,config)=>root.plugin(plugin,config)
+            const rt=createRuntime(ctx,{home,github:false})
+            await rt.load()
+            await rt.secretEndpoint('secret-set',{name:'PLANE_FIXTURE_NONSECRET',value:'plane_api_loopback_fixture',scope:[]})
+            const connector=await rt.connectorEndpoint('connector-add',{
+              name:'Official scoped Plane',
+              command:python,
+              args:['-m','plane_mcp','stdio'],
+              env:{PLANE_API_KEY:'$DSH_SECRET_PLANE_FIXTURE_NONSECRET',PLANE_WORKSPACE_SLUG:'fanttec',PLANE_BASE_URL:proxy,PLANE_INTERNAL_BASE_URL:proxy},
+            })
+            const conn=connector.connectors.find(row=>row.name==='Official scoped Plane')
+            assert.ok(conn)
+            const tool=root.tools.get('mcp__'+conn.id+'__workitem')
+            assert.ok(tool,'Harness did not register the official workitem MCP tool')
+            const action=async (action,args={})=>{
+              const result=await tool.execute({action,project_id:project,...args},{signal:AbortSignal.timeout(20_000)})
+              assert.notEqual(result.isError,true)
+              return result
+            }
+            const find=(value,name)=>{
+              if(typeof value==='string'){try{return find(JSON.parse(value),name)}catch{return undefined}}
+              if(!value||typeof value!=='object')return undefined
+              if(value.name===name && typeof value.id==='string')return value
+              for(const child of Object.values(value)){const found=find(child,name);if(found)return found}
+            }
+            const item=find(await action('create',{name:title}),title)
+            assert.ok(item && /^[a-f0-9-]{36}$/.test(item.id))
+            assert.equal(find(await action('retrieve',{workitem_id:item.id}),title)?.id,item.id)
+            await action('update',{workitem_id:item.id,name:title+' updated'})
+            assert.equal(find(await action('retrieve',{workitem_id:item.id}),title+' updated')?.id,item.id)
+            await action('delete',{workitem_id:item.id})
+            console.log('DSB_OFFICIAL_STDIO_CRUD_OK')
+          } finally {
+            await ctx.dispose()
+            await root.fiber.dispose()
+            rmSync(home,{recursive:true,force:true})
+          }
+          JS
+          node --check "$d/controlled-plane-official.mjs"
+          sudo install -o nobody -g nogroup -m 0644 "$d/controlled-plane-official.mjs" "$d/candidate/ds-bot/test/controlled-plane-official.mjs"
+      - name: Verify actual DS-Bot connector and official Plane stdio server
+        if: github.event.head_commit.message == 'Run one scoped official Plane MCP CRUD acceptance'
+        env:
+          PLANE_ORIGIN: ${{ secrets.PLANE_READONLY_ORIGIN }}
+          PLANE_KEY: ${{ secrets.PLANE_READONLY_API_KEY }}
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import hashlib, http.server, json, os, shutil, subprocess, threading, urllib.error, urllib.parse, urllib.request, uuid
+          from pathlib import Path
+          
+          P="ccf5403a-d5fe-4c7d-9bb0-70eed49efd16"
+          ROOT="/api/v1/workspaces/fanttec/projects/"+P+"/"
+          K=os.environ.pop("PLANE_KEY","")
+          O=os.environ.pop("PLANE_ORIGIN","")
+          D=Path("/tmp/dsb-official-mcp-acceptance")
+          stage="CONFIG"
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*args,**kwargs): return None
+          op=urllib.request.build_opener(NoRedirect())
+          def need(x):
+              if not x: raise ValueError("gate")
+          def request(path,method="GET",obj=None):
+              h={"X-API-Key":K,"Accept":"application/json","User-Agent":"dsbot-official-mcp-acceptance"}
+              if obj is not None: h["Content-Type"]="application/json"
+              q=urllib.request.Request(O+path,headers=h,method=method,data=json.dumps(obj).encode() if obj is not None else None)
+              try:
+                  with op.open(q,timeout=15) as r:
+                      body=r.read(262145)
+                      need(len(body)<=262144)
+                      return r.status,json.loads(body) if body else None
+              except urllib.error.HTTPError as e:
+                  return e.code,None
+          state={"index":0,"own":None,"id":None}
+          try:
+              need(K.startswith("plane_api_") and K.isascii() and K.isprintable())
+              need(hashlib.sha256(O.encode()).hexdigest()=="d0a8e02f07c9b5aeb02efa2ab0deaa559648825f2be45406b4e7d4e08007fc66")
+              stage="PROJECT"
+              status,project=request(ROOT)
+              need(status==200 and project["id"]==P and project["name"].strip().casefold()=="testproj")
+              stage="STDIO"
+              marker="DSB official MCP isolated acceptance "+uuid.uuid4().hex
+              routes={ROOT+"work-items/",ROOT+"issues/"}
+              class Scoped(http.server.HTTPServer): pass
+              class Handler(http.server.BaseHTTPRequestHandler):
+                  def log_message(self,*args): pass
+                  def handler(self):
+                      try:
+                          p=urllib.parse.urlsplit(self.path)
+                          ix=state["index"]
+                          need(not p.scheme and not p.netloc and not p.query)
+                          need(self.headers.get("X-API-Key")=="plane_api_loopback_fixture")
+                          method=self.command
+                          expected=(("POST",marker),("GET",None),("PATCH",marker+" updated"),("GET",None),("DELETE",None))[ix]
+                          need(method==expected[0])
+                          need(p.path in routes if ix==0 else p.path==state["own"])
+                          obj=None
+                          if expected[1] is not None:
+                              n=int(self.headers.get("Content-Length",0));need(0<n<1024)
+                              obj=json.loads(self.rfile.read(n))
+                              need(obj=={"name":expected[1]})
+                          code,value=request(p.path,method,obj)
+                          print("DSB_MCP_SCOPED_STEP",ix,code,flush=True)
+                          if ix<4:
+                              need(code==(201 if ix==0 else 200) and isinstance(value,dict))
+                              item=value.get("id");need(str(uuid.UUID(item))==item and value.get("project")==P)
+                              if ix==0:
+                                  need(value.get("name")==marker)
+                                  state["id"]=item;state["own"]=p.path+item+"/"
+                              need(item==state["id"] and value.get("name")==(marker if ix<=1 else marker+" updated"))
+                              value={k:v for k,v in value.items() if k not in ("description","description_html","description_stripped","external_id","external_source")}
+                          else:
+                              need(code==204)
+                          state["index"]+=1
+                          self.send_response(code)
+                          if value is not None:
+                              body=json.dumps(value).encode()
+                              self.send_header("Content-Type","application/json");self.send_header("Content-Length",str(len(body)))
+                          self.end_headers()
+                          if value is not None:self.wfile.write(body)
+                      except Exception:
+                          print("DSB_MCP_SCOPED_STEP_REJECTED",state["index"],flush=True)
+                          self.send_error(409)
+                  do_GET=do_POST=do_PATCH=do_DELETE=handler
+              server=Scoped(("127.0.0.1",0),Handler)
+              thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
+              try:
+                  child=subprocess.run(["sudo","-n","-u","nobody","--","env","-i","HOME="+str(D/"home"),"PATH=/usr/bin:/bin",shutil.which("node"),"--import","./test/harness-resolve.mjs","./test/controlled-plane-official.mjs",str(D/"venv/bin/python"),"http://127.0.0.1:"+str(server.server_port),P,marker],cwd=D/"candidate/ds-bot",capture_output=True,text=True,timeout=120)
+                  print("DSB_MCP_CHILD_EXIT",child.returncode,"SCOPED_STEPS",state["index"])
+                  need(child.returncode==0 and "DSB_OFFICIAL_STDIO_CRUD_OK" in child.stdout.splitlines() and state["index"]==5)
+              finally:
+                  server.shutdown();server.server_close();thread.join(timeout=2)
+                  if state["own"]:
+                      code,_=request(state["own"])
+                      if code==200: need(request(state["own"],"DELETE")[0]==204)
+                      need(request(state["own"])[0]==404)
+                      print("DSB_MCP_SCOPED_ITEM_REMOVED_CONFIRMED")
+              print("DSB_LIVE_SCOPED_OFFICIAL_PLANE_MCP_CRUD_OK")
+          except Exception:
+              print("DSB_LIVE_SCOPED_OFFICIAL_PLANE_MCP_CRUD_FAILED",stage)
+              raise SystemExit(1)
           PY
