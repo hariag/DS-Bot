@@ -139,6 +139,7 @@ async function install(path, version) {
     p.once('error', e => { clearTimeout(timeout); rej(e) })
   })
   await until(() => existsSync(executable) && registryVersion() === version, 'per-user Windows install ' + version, 240_000)
+  console.log('Verified per-user installer and registration ' + version)
 }
 async function openApp(modelUrl, version) {
   const [debug, inspect] = [await port(), await port()]
@@ -156,8 +157,11 @@ async function openApp(modelUrl, version) {
   assert.equal(resolve(await main.eval(electron + '.app.getPath("userData")')), resolve(shell))
   assert.equal(resolve(await main.eval('process.env.DS_BOT_HOME')), resolve(home))
   const renderer = await attach(debug, t => t.type === 'page' && /^http:\/\/127\.0\.0\.1:\d+\//.test(t.url), 'isolated application view')
-  const connection = await main.eval(electron + '.BrowserWindow.getAllWindows().some(win => /^http:\\/\\/127\\.0\\.0\\.1:\\d+\\//.test(win.webContents.getURL()))')
-  assert.equal(connection, true)
+  const rendererUrl = await renderer.eval('location.href')
+  assert.match(rendererUrl, /^http:\/\/127\.0\.0\.1:\d+\//u)
+  const connection = await main.eval(electron + '.BrowserWindow.getAllWindows().some(win => win.webContents.getURL() === ' + JSON.stringify(rendererUrl) + ')')
+  assert.equal(connection, true, 'renderer URL belongs to the installed application process')
+  console.log('Verified installed app ' + version + ': isolated home, main PID and renderer matched')
   const api = async (endpoint, payload = {}) => {
     const result = await renderer.eval(`fetch('/api/bot',{method:'POST',headers:{'content-type':'application/json'},body:${JSON.stringify(JSON.stringify({ endpoint, payload }))}}).then(r=>r.json())`)
     if (!result?.ok) throw new Error(endpoint + ': ' + (result?.error?.message ?? 'no response'))
