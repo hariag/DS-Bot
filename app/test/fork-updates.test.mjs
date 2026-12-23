@@ -180,3 +180,60 @@ test('network, quota and malformed responses settle failed; concurrent clicks co
     assert.equal(watcher.state().phase, 'failed')
   }
 })
+
+test('Windows-only fork release does not offer unsupported desktop packages', async () => {
+  const next = '0.4.15+aios.20261222.1'
+  const earlier = '0.4.14+aios.20261221.1'
+  const windows = release(next)
+  assert.deepEqual(await resolver([windows])('stable'), {
+    version: next, page: `${site}/tag/v${encodeURIComponent(next)}`,
+  })
+  for (const [options, suffix] of [
+    [{ platform: 'darwin', arch: 'arm64' }, 'mac-arm64.zip'],
+    [{ platform: 'darwin', arch: 'x64' }, 'mac-x64.zip'],
+    [{ platform: 'linux', arch: 'x64', appImage: true }, 'linux-x86_64.AppImage'],
+    [{ platform: 'linux', arch: 'x64', appImage: false }, 'linux-amd64.deb'],
+  ]) {
+    const label = [options.platform, options.arch, options.appImage].join('/')
+    assert.deepEqual(await resolver([windows], options)('stable'), { unavailable: true }, label)
+    assert.deepEqual(await resolver([windows, release(earlier, suffix)], options)('stable'), {
+      version: earlier, page: `${site}/tag/v${encodeURIComponent(earlier)}`,
+    }, label)
+    assert.deepEqual(await resolver([windows, release(earlier, suffix)], { ...options, current: earlier })('stable'),
+      { unavailable: true }, label)
+  }
+  const preview = { ...windows, prerelease: true }
+  assert.equal(await resolver([preview])('stable'), null)
+  assert.deepEqual(await resolver([preview])('alpha'), {
+    version: next, page: `${site}/tag/v${encodeURIComponent(next)}`,
+  })
+})
+
+test('Linux and Windows fork release offers only matching installed desktop formats', async () => {
+  const next = '0.4.15+aios.20261223.1'
+  const earlier = '0.4.14+aios.20261221.1'
+  const combined = release(next)
+  combined.assets.push(
+    ...release(next, 'linux-x86_64.AppImage').assets,
+    ...release(next, 'linux-amd64.deb').assets,
+  )
+  const expected = { version: next, page: `${site}/tag/v${encodeURIComponent(next)}` }
+  for (const options of [
+    { platform: 'win32', arch: 'x64' },
+    { platform: 'linux', arch: 'x64', appImage: true },
+    { platform: 'linux', arch: 'x64', appImage: false },
+  ]) {
+    assert.deepEqual(await resolver([combined], options)('stable'), expected)
+    assert.equal(await resolver([combined], { ...options, current: next })('stable'), null)
+    assert.equal(await resolver([{ ...combined, prerelease: true }], options)('stable'), null)
+  }
+  for (const [arch, suffix] of [['arm64', 'mac-arm64.zip'], ['x64', 'mac-x64.zip']]) {
+    const options = { platform: 'darwin', arch }
+    assert.deepEqual(await resolver([combined], options)('stable'), { unavailable: true })
+    assert.deepEqual(await resolver([combined, release(earlier, suffix)], options)('stable'), {
+      version: earlier, page: `${site}/tag/v${encodeURIComponent(earlier)}`,
+    })
+    assert.deepEqual(await resolver([combined, release(earlier, suffix)], { ...options, current: earlier })('stable'),
+      { unavailable: true })
+  }
+})

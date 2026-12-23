@@ -4,8 +4,10 @@ on:
     paths:
       - '.github/workflows/win-release-profile.yml'
       - 'app/scripts/check-published-profile-upgrade.mjs'
+      - 'app/scripts/verify-published-profile-artifact.mjs'
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: windows-published-profile-${{ github.event.pull_request.number }}
   cancel-in-progress: true
@@ -30,15 +32,21 @@ jobs:
       - run: npm ci --no-fund --no-audit
         env:
           ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
-      - run: npm run build
-      - run: node scripts/seed-electron-checksums.mjs
-      - uses: actions/cache/restore@v4
+      - name: Download the exact successful Windows packaging artifact
+        uses: actions/download-artifact@v4
         with:
-          path: app/build/runtime-cache
-          key: runtime-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('app/scripts/primary-runtime.lock.json') }}
-      - run: npm run dist
-        env:
-          ELECTRON_BUILDER_COMPRESSION_LEVEL: '1'
+          repository: hariag/DS-Bot
+          run-id: 51321864882
+          name: fork-win32-365de9d3d2c982cd133ab9d770eef6c519e4568c
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/fork-win32-published-profile
+      - name: Verify exact RC.5 candidate package receipt and updater metadata
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $directory = Join-Path $env:RUNNER_TEMP 'fork-win32-published-profile'
+          node scripts/verify-published-profile-artifact.mjs $directory 365de9d3d2c982cd133ab9d770eef6c519e4568c
+          if ($LASTEXITCODE -ne 0) { throw 'Candidate package verification failed' }
       - name: Check immutable published Windows installer, upgrade the same fixture profile
         shell: pwsh
         run: |
@@ -49,6 +57,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Failed to download the pinned previous release' }
           if ((Get-Item -LiteralPath $previous).Length -ne 365951902) { throw 'Unexpected previous installer size' }
           if ((Get-FileHash -LiteralPath $previous -Algorithm SHA256).Hash.ToLowerInvariant() -ne '6bda2de72a12d8fdfad595c76e25a2b92d18b93532fe3a258bcf8bfaf6c9017d') { throw 'Unexpected previous installer digest' }
-          $candidate = Get-Item -LiteralPath 'dist-pack/DS-Bot-0.4.15-win-x64.exe'
+          $directory = Join-Path $env:RUNNER_TEMP 'fork-win32-published-profile'
+          $candidate = Get-Item -LiteralPath (Join-Path $directory 'DS-Bot-0.4.15-win-x64.exe')
           node scripts/check-published-profile-upgrade.mjs $previous $candidate.FullName
           if ($LASTEXITCODE -ne 0) { throw 'Published profile upgrade validation failed' }
