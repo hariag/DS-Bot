@@ -208,3 +208,32 @@ test('Windows-only fork release does not offer unsupported desktop packages', as
     version: next, page: `${site}/tag/v${encodeURIComponent(next)}`,
   })
 })
+
+test('Linux and Windows fork release offers only matching installed desktop formats', async () => {
+  const next = '0.4.15+aios.20261223.1'
+  const earlier = '0.4.14+aios.20261221.1'
+  const combined = release(next)
+  combined.assets.push(
+    ...release(next, 'linux-x86_64.AppImage').assets,
+    ...release(next, 'linux-amd64.deb').assets,
+  )
+  const expected = { version: next, page: `${site}/tag/v${encodeURIComponent(next)}` }
+  for (const options of [
+    { platform: 'win32', arch: 'x64' },
+    { platform: 'linux', arch: 'x64', appImage: true },
+    { platform: 'linux', arch: 'x64', appImage: false },
+  ]) {
+    assert.deepEqual(await resolver([combined], options)('stable'), expected)
+    assert.equal(await resolver([combined], { ...options, current: next })('stable'), null)
+    assert.equal(await resolver([{ ...combined, prerelease: true }], options)('stable'), null)
+  }
+  for (const [arch, suffix] of [['arm64', 'mac-arm64.zip'], ['x64', 'mac-x64.zip']]) {
+    const options = { platform: 'darwin', arch }
+    assert.deepEqual(await resolver([combined], options)('stable'), { unavailable: true })
+    assert.deepEqual(await resolver([combined, release(earlier, suffix)], options)('stable'), {
+      version: earlier, page: `${site}/tag/v${encodeURIComponent(earlier)}`,
+    })
+    assert.deepEqual(await resolver([combined, release(earlier, suffix)], { ...options, current: earlier })('stable'),
+      { unavailable: true })
+  }
+})
