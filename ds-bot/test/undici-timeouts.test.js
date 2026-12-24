@@ -5,14 +5,18 @@ import {
   DEFAULT_BODY_TIMEOUT_MS,
   DEFAULT_CONNECT_TIMEOUT_MS,
   DEFAULT_HEADERS_TIMEOUT_MS,
+  DEFAULT_KEEP_ALIVE_INITIAL_DELAY_MS,
   installUndiciTimeoutGuard,
 } from '../src/host/undici-timeouts.js'
 
-function loadUndici() {
+function loadUndici(spec = 'undici') {
   const harness = process.env.DSH_HARNESS
   if (harness) {
     try {
-      const req = createRequire(`${harness}/package.json`)
+      const httpProxyPkg = `${harness}/packages/util/http-proxy/package.json`
+      const req = spec === 'http-proxy'
+        ? createRequire(httpProxyPkg)
+        : createRequire(`${harness}/package.json`)
       return req('undici')
     } catch {}
   }
@@ -20,7 +24,7 @@ function loadUndici() {
   return req('undici')
 }
 
-test('installUndiciTimeoutGuard propagates timeouts into Agent/Pool/ProxyAgent and restores cleanly', async () => {
+test('installUndiciTimeoutGuard propagates timeouts and keepalive into Agent/Pool/ProxyAgent and restores cleanly', async () => {
   const { Agent, Pool, ProxyAgent } = loadUndici()
   const constructed = []
   const agent = new Agent({
@@ -48,6 +52,8 @@ test('installUndiciTimeoutGuard propagates timeouts into Agent/Pool/ProxyAgent a
     assert.equal(updated.headersTimeout, DEFAULT_HEADERS_TIMEOUT_MS)
     assert.equal(updated.bodyTimeout, DEFAULT_BODY_TIMEOUT_MS)
     assert.equal(updated.connect?.timeout, DEFAULT_CONNECT_TIMEOUT_MS)
+    assert.equal(updated.connect?.keepAlive, true)
+    assert.equal(updated.connect?.keepAliveInitialDelay, DEFAULT_KEEP_ALIVE_INITIAL_DELAY_MS)
 
     const factory = agent[Object.getOwnPropertySymbols(agent).find(sym => sym.description === 'factory')]
     const directPool = factory('https://direct.example', { ...updated })
@@ -65,7 +71,65 @@ test('installUndiciTimeoutGuard propagates timeouts into Agent/Pool/ProxyAgent a
   }
 })
 
-test('installUndiciTimeoutGuard injects default dispatch timeouts while preserving explicit values (including 0)', () => {
+test('installUndiciTimeoutGuard guards undici v2 dispatcher and evicts pre-cached origin pools', async () => {
+  const { Agent, Pool } = loadUndici('http-proxy')
+  const agent = new Agent({
+    factory(origin, passedOptions) {
+      return new Pool(origin, { ...passedOptions })
+    },
+  })
+
+  const optSym = Object.getOwnPropertySymbols(agent).find(sym => sym.description === 'options')
+  const clientsSym = Object.getOwnPropertySymbols(agent).find(sym => sym.description === 'clients')
+  assert.ok(optSym)
+  assert.ok(clientsSym)
+  const originalOptions = agent[optSym]
+
+  // Simulate an origin pool cached before the guard was installed.
+  let closedCount = 0
+  const stalePool = { close() { closedCount += 1; return Promise.resolve() } }
+  agent[clientsSym].set('https://token.fanttec.com', stalePool)
+
+  // Simulate undici@8 layout: real Agent on globalDispatcher.2, wrapper without options on .1.
+  const originalWrapperDispatch = (opts, handler) => agent.dispatch(opts, handler)
+  const wrapperV1 = { dispatch: originalWrapperDispatch }
+  const fakeGlobal = {
+    [Symbol.for('undici.globalDispatcher.1')]: wrapperV1,
+    [Symbol.for('undici.globalDispatcher.2')]: agent,
+  }
+
+  const dispose = installUndiciTimeoutGuard({ globalObject: fakeGlobal })
+  try {
+    assert.equal(closedCount, 1)
+    assert.equal(agent[clientsSym].size, 0)
+
+    const updated = agent[optSym]
+    assert.equal(updated.headersTimeout, DEFAULT_HEADERS_TIMEOUT_MS)
+    assert.equal(updated.bodyTimeout, DEFAULT_BODY_TIMEOUT_MS)
+    assert.equal(updated.connect?.timeout, DEFAULT_CONNECT_TIMEOUT_MS)
+    assert.equal(updated.connect?.keepAlive, true)
+    assert.equal(updated.connect?.keepAliveInitialDelay, DEFAULT_KEEP_ALIVE_INITIAL_DELAY_MS)
+
+    assert.equal(Object.hasOwn(agent, 'dispatch'), true)
+    assert.notEqual(wrapperV1.dispatch, originalWrapperDispatch)
+
+    const factory = agent[Object.getOwnPropertySymbols(agent).find(sym => sym.description === 'factory')]
+    const rebuilt = factory('https://token.fanttec.com', { ...updated })
+    const poolOptSym = Object.getOwnPropertySymbols(rebuilt).find(sym => sym.description === 'options')
+    assert.equal(rebuilt[poolOptSym].headersTimeout, DEFAULT_HEADERS_TIMEOUT_MS)
+    assert.equal(rebuilt[poolOptSym].bodyTimeout, DEFAULT_BODY_TIMEOUT_MS)
+    await rebuilt.close()
+  } finally {
+    dispose()
+    dispose()
+    assert.equal(agent[optSym], originalOptions)
+    assert.equal(Object.hasOwn(agent, 'dispatch'), false)
+    assert.equal(wrapperV1.dispatch, originalWrapperDispatch)
+    await agent.close()
+  }
+})
+
+test('installUndiciTimeoutGuard injects default dispatch timeouts while preserving explicit values (including 0 and keepAlive false)', () => {
   const seen = []
   class BaseDispatcher {
     dispatch(opts, handler) {
@@ -75,20 +139,27 @@ test('installUndiciTimeoutGuard injects default dispatch timeouts while preservi
   }
   const optSym = Symbol('options')
   const dispatcher = new BaseDispatcher()
-  dispatcher[optSym] = { headersTimeout: 0, bodyTimeout: 120_000, connect: { timeout: 5_000 } }
+  dispatcher[optSym] = {
+    headersTimeout: 0,
+    bodyTimeout: 120_000,
+    connect: { timeout: 5_000, keepAlive: false, keepAliveInitialDelay: 5_000 },
+  }
 
-  const fakeGlobal = { [Symbol.for('undici.globalDispatcher.1')]: dispatcher }
+  const fakeGlobal = { [Symbol.for('undici.globalDispatcher.2')]: dispatcher }
   const dispose = installUndiciTimeoutGuard({
     globalObject: fakeGlobal,
     headersTimeoutMs: 700_000,
     bodyTimeoutMs: 700_000,
     connectTimeoutMs: 25_000,
+    keepAliveInitialDelayMs: 12_000,
   })
 
   // Existing `0` disable on agent options stays 0; non-zero gets raised.
   assert.equal(dispatcher[optSym].headersTimeout, 0)
   assert.equal(dispatcher[optSym].bodyTimeout, 700_000)
   assert.equal(dispatcher[optSym].connect.timeout, 25_000)
+  assert.equal(dispatcher[optSym].connect.keepAlive, false)
+  assert.equal(dispatcher[optSym].connect.keepAliveInitialDelay, 5_000)
 
   const handler = {}
   dispatcher.dispatch({ origin: 'https://example.com', path: '/v1/responses' }, handler)

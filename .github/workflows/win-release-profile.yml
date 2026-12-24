@@ -36,8 +36,8 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           repository: hariag/DS-Bot
-          run-id: 51321864882
-          name: fork-win32-365de9d3d2c982cd133ab9d770eef6c519e4568c
+          run-id: 51498613236
+          name: fork-win32-395c2d1f91faf4be2a4a085365e78b9337ed291e
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/fork-win32-published-profile
       - name: Verify exact RC.5 candidate package receipt and updater metadata
@@ -45,7 +45,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $directory = Join-Path $env:RUNNER_TEMP 'fork-win32-published-profile'
-          node scripts/verify-published-profile-artifact.mjs $directory 365de9d3d2c982cd133ab9d770eef6c519e4568c
+          node scripts/verify-published-profile-artifact.mjs $directory 395c2d1f91faf4be2a4a085365e78b9337ed291e
           if ($LASTEXITCODE -ne 0) { throw 'Candidate package verification failed' }
       - name: Check immutable published Windows installer, upgrade the same fixture profile
         shell: pwsh
