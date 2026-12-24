@@ -1,0 +1,63 @@
+name: Windows published-profile upgrade (isolated)
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/win-release-profile.yml'
+      - 'app/scripts/check-published-profile-upgrade.mjs'
+      - 'app/scripts/verify-published-profile-artifact.mjs'
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: windows-published-profile-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  published-profile:
+    if: github.repository == 'hariag/DS-Bot' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: windows-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.24.0'
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - run: npm ci --no-fund --no-audit
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+      - name: Download the exact successful Windows packaging artifact
+        uses: actions/download-artifact@v4
+        with:
+          repository: hariag/DS-Bot
+          run-id: 51498613236
+          name: fork-win32-395c2d1f91faf4be2a4a085365e78b9337ed291e
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/fork-win32-published-profile
+      - name: Verify exact RC.5 candidate package receipt and updater metadata
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $directory = Join-Path $env:RUNNER_TEMP 'fork-win32-published-profile'
+          node scripts/verify-published-profile-artifact.mjs $directory 395c2d1f91faf4be2a4a085365e78b9337ed291e
+          if ($LASTEXITCODE -ne 0) { throw 'Candidate package verification failed' }
+      - name: Check immutable published Windows installer, upgrade the same fixture profile
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $previous = Join-Path $env:RUNNER_TEMP 'DS-Bot-0.4.6-win-x64.exe'
+          $uri = 'https://github.com/hariag/DS-Bot/releases/download/v0.4.6%2Baios.20261204.1/DS-Bot-0.4.6-win-x64.exe'
+          curl.exe --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 300 --output $previous $uri
+          if ($LASTEXITCODE -ne 0) { throw 'Failed to download the pinned previous release' }
+          if ((Get-Item -LiteralPath $previous).Length -ne 365951902) { throw 'Unexpected previous installer size' }
+          if ((Get-FileHash -LiteralPath $previous -Algorithm SHA256).Hash.ToLowerInvariant() -ne '6bda2de72a12d8fdfad595c76e25a2b92d18b93532fe3a258bcf8bfaf6c9017d') { throw 'Unexpected previous installer digest' }
+          $directory = Join-Path $env:RUNNER_TEMP 'fork-win32-published-profile'
+          $candidate = Get-Item -LiteralPath (Join-Path $directory 'DS-Bot-0.4.15-win-x64.exe')
+          node scripts/check-published-profile-upgrade.mjs $previous $candidate.FullName
+          if ($LASTEXITCODE -ne 0) { throw 'Published profile upgrade validation failed' }

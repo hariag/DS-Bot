@@ -1,0 +1,73 @@
+name: Exact main Windows regression (validation only)
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/win-exact-main-regression.yml'
+permissions:
+  contents: read
+concurrency:
+  group: exact-main-windows-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  windows-plugin:
+    if: github.repository == 'hariag/DS-Bot' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: windows-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    defaults:
+      run:
+        shell: bash
+        working-directory: ds-bot
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 395c2d1f91faf4be2a4a085365e78b9337ed291e
+          persist-credentials: false
+      - name: Verify checked out source
+        run: test "$(git rev-parse HEAD)" = '395c2d1f91faf4be2a4a085365e78b9337ed291e'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci --no-fund --no-audit
+      - name: Install the phone link's packages
+        run: npm ci --no-fund --no-audit --prefix ../link
+      - name: Restore DSH test harness
+        id: harness-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ds-bot/dev/harness/node_modules
+          key: dsh-harness-${{ runner.os }}-${{ runner.arch }}-node24-${{ hashFiles('ds-bot/dev/harness/package.json', 'ds-bot/dev/harness/package-lock.json') }}
+      - name: Install DSH test harness
+        if: steps.harness-cache.outputs.cache-hit != 'true'
+        run: npm run harness
+      - name: Run unit tests (Windows shard ${{ matrix.shard }}/4)
+        env:
+          MATRIX_SHARD: ${{ matrix.shard }}
+        run: npm run test:windows:shard -- --shard "${MATRIX_SHARD}/4"
+  windows-desktop:
+    if: github.repository == 'hariag/DS-Bot' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: windows-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 395c2d1f91faf4be2a4a085365e78b9337ed291e
+          persist-credentials: false
+      - name: Verify checked out source
+        run: test "$(git rev-parse HEAD)" = '395c2d1f91faf4be2a4a085365e78b9337ed291e'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci --no-fund --no-audit
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+      - name: Build desktop UI bundle
+        run: npm run build
+      - run: npm test
