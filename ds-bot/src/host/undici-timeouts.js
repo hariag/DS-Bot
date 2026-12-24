@@ -1,20 +1,40 @@
-// Guard undici's global dispatcher so Node's built-in 300s headers/body timeouts
-// and 10s TCP connect timeout do not cut off long-running LLM prefill or slow gateways.
+// Guard undici's global dispatchers (both v2 used by undici@8 / Node 24 fetch and
+// legacy v1 used by undici@6/7) so built-in 300s headers/body timeouts, 10s TCP
+// connect timeout, and 60s TCP keepalive initial delay do not cut off long-running
+// LLM prefill or slow gateways.
 // Zero imports from other ds-bot modules to guarantee zero host module cycles.
 
 export const DEFAULT_HEADERS_TIMEOUT_MS = 660_000
 export const DEFAULT_BODY_TIMEOUT_MS = 660_000
 export const DEFAULT_CONNECT_TIMEOUT_MS = 30_000
+export const DEFAULT_KEEP_ALIVE_INITIAL_DELAY_MS = 15_000
 
-const GLOBAL_DISPATCHER_KEY = Symbol.for('undici.globalDispatcher.1')
+const GLOBAL_DISPATCHER_KEYS = [
+  Symbol.for('undici.globalDispatcher.2'),
+  Symbol.for('undici.globalDispatcher.1'),
+]
 const DISPATCH_WRAPPER_STATE = Symbol.for('ds-bot.undiciTimeouts.wrapped')
 
 function normalizeTimeoutMs(value, fallback) {
   return Number.isFinite(value) && value > 0 ? Math.floor(value) : fallback
 }
 
-function findOptionsSymbol(dispatcher) {
-  return Object.getOwnPropertySymbols(dispatcher).find(sym => sym.description === 'options')
+function findSymbol(target, description) {
+  return Object.getOwnPropertySymbols(target).find(sym => sym.description === description)
+}
+
+function evictCachedClients(dispatcher) {
+  const clientsSym = findSymbol(dispatcher, 'clients')
+  if (clientsSym === undefined) return
+  const clients = dispatcher[clientsSym]
+  if (!(clients instanceof Map) || clients.size === 0) return
+  const stale = [...clients.values()]
+  clients.clear()
+  for (const client of stale) {
+    try {
+      Promise.resolve(client?.close?.()).catch(() => {})
+    } catch {}
+  }
 }
 
 function wrapDispatch(dispatcher, headersTimeoutMs, bodyTimeoutMs) {
@@ -96,22 +116,8 @@ function wrapDispatch(dispatcher, headersTimeoutMs, bodyTimeoutMs) {
   }
 }
 
-/**
- * Raise undici global dispatcher `headersTimeout`, `bodyTimeout`, and `connect.timeout`
- * without overriding explicit `0` disables or larger configured budgets.
- * @param {{ headersTimeoutMs?: number, bodyTimeoutMs?: number, connectTimeoutMs?: number, globalObject?: typeof globalThis }} [options]
- * @returns {() => void} idempotent disposer restoring previous dispatcher state
- */
-export function installUndiciTimeoutGuard(options = {}) {
-  const globalObject = options.globalObject ?? globalThis
-  const dispatcher = globalObject?.[GLOBAL_DISPATCHER_KEY]
-  if (dispatcher === null || typeof dispatcher !== 'object') return () => {}
-
-  const headersTimeoutMs = normalizeTimeoutMs(options.headersTimeoutMs, DEFAULT_HEADERS_TIMEOUT_MS)
-  const bodyTimeoutMs = normalizeTimeoutMs(options.bodyTimeoutMs, DEFAULT_BODY_TIMEOUT_MS)
-  const connectTimeoutMs = normalizeTimeoutMs(options.connectTimeoutMs, DEFAULT_CONNECT_TIMEOUT_MS)
-
-  const optSym = findOptionsSymbol(dispatcher)
+function guardDispatcher(dispatcher, { headersTimeoutMs, bodyTimeoutMs, connectTimeoutMs, keepAliveInitialDelayMs }) {
+  const optSym = findSymbol(dispatcher, 'options')
   const hadOptions = optSym !== undefined && dispatcher[optSym] !== null && typeof dispatcher[optSym] === 'object'
   const prevOptions = hadOptions ? dispatcher[optSym] : undefined
 
@@ -123,12 +129,21 @@ export function installUndiciTimeoutGuard(options = {}) {
     const nextBody = cur.bodyTimeout === 0
       ? 0
       : Math.max(Number.isFinite(cur.bodyTimeout) ? cur.bodyTimeout : 0, bodyTimeoutMs)
-    const nextConnect = typeof cur.connect !== 'function'
-      ? {
-          ...(cur.connect !== null && typeof cur.connect === 'object' ? cur.connect : {}),
-          timeout: Math.max(Number.isFinite(cur.connect?.timeout) ? cur.connect.timeout : 0, connectTimeoutMs),
-        }
-      : undefined
+    let nextConnect
+    if (typeof cur.connect !== 'function') {
+      const existingConnect = cur.connect !== null && typeof cur.connect === 'object' ? cur.connect : {}
+      const keepAlive = existingConnect.keepAlive === false ? false : true
+      const existingDelay = existingConnect.keepAliveInitialDelay
+      const keepAliveInitialDelay = Number.isFinite(existingDelay) && existingDelay > 0 && existingDelay < keepAliveInitialDelayMs
+        ? existingDelay
+        : keepAliveInitialDelayMs
+      nextConnect = {
+        ...existingConnect,
+        timeout: Math.max(Number.isFinite(existingConnect.timeout) ? existingConnect.timeout : 0, connectTimeoutMs),
+        keepAlive,
+        keepAliveInitialDelay,
+      }
+    }
 
     dispatcher[optSym] = {
       ...cur,
@@ -136,6 +151,10 @@ export function installUndiciTimeoutGuard(options = {}) {
       bodyTimeout: nextBody,
       ...(nextConnect !== undefined ? { connect: nextConnect } : {}),
     }
+
+    // Evict origin pools created before this guard installed so future requests
+    // pick up the guarded connect/timeout/keepAlive options.
+    evictCachedClients(dispatcher)
   }
 
   const restoreDispatch = wrapDispatch(dispatcher, headersTimeoutMs, bodyTimeoutMs)
@@ -146,5 +165,41 @@ export function installUndiciTimeoutGuard(options = {}) {
     disposed = true
     restoreDispatch()
     if (hadOptions) dispatcher[optSym] = prevOptions
+  }
+}
+
+/**
+ * Raise undici global dispatchers' `headersTimeout`, `bodyTimeout`, and `connect.timeout`,
+ * and tighten `connect.keepAliveInitialDelay` without overriding explicit disables or
+ * larger configured timeout budgets. Guards both `undici.globalDispatcher.2` and `.1`.
+ * @param {{ headersTimeoutMs?: number, bodyTimeoutMs?: number, connectTimeoutMs?: number, keepAliveInitialDelayMs?: number, globalObject?: typeof globalThis }} [options]
+ * @returns {() => void} idempotent disposer restoring previous dispatcher state
+ */
+export function installUndiciTimeoutGuard(options = {}) {
+  const globalObject = options.globalObject ?? globalThis
+  const seen = new Set()
+  const targets = []
+  for (const key of GLOBAL_DISPATCHER_KEYS) {
+    const dispatcher = globalObject?.[key]
+    if (dispatcher !== null && typeof dispatcher === 'object' && !seen.has(dispatcher)) {
+      seen.add(dispatcher)
+      targets.push(dispatcher)
+    }
+  }
+  if (targets.length === 0) return () => {}
+
+  const budgets = {
+    headersTimeoutMs: normalizeTimeoutMs(options.headersTimeoutMs, DEFAULT_HEADERS_TIMEOUT_MS),
+    bodyTimeoutMs: normalizeTimeoutMs(options.bodyTimeoutMs, DEFAULT_BODY_TIMEOUT_MS),
+    connectTimeoutMs: normalizeTimeoutMs(options.connectTimeoutMs, DEFAULT_CONNECT_TIMEOUT_MS),
+    keepAliveInitialDelayMs: normalizeTimeoutMs(options.keepAliveInitialDelayMs, DEFAULT_KEEP_ALIVE_INITIAL_DELAY_MS),
+  }
+
+  const disposers = targets.map(dispatcher => guardDispatcher(dispatcher, budgets))
+  let disposed = false
+  return () => {
+    if (disposed) return
+    disposed = true
+    for (let i = disposers.length - 1; i >= 0; i--) disposers[i]()
   }
 }
