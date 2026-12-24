@@ -48,6 +48,7 @@ jobs:
       full: ${{ steps.filter.outputs.full }}
       hotfix: ${{ steps.filter.outputs.hotfix }}
       app_package_full: ${{ steps.filter.outputs.app_package_full }}
+      app_package_macos: ${{ steps.filter.outputs.app_package_macos }}
       app_package_macos_x64: ${{ steps.filter.outputs.app_package_macos_x64 }}
       app_package_linux: ${{ steps.filter.outputs.app_package_linux }}
       app_update: ${{ steps.filter.outputs.app_update }}
@@ -229,6 +230,23 @@ jobs:
             app_package_macos_x64=true
           fi
 
+          # Harry's fork release scope is Linux x64 + Windows x64 only. Preserve the
+          # upstream platform matrix for every other repository.
+          app_package_macos="$app_package_full"
+          if [ "$GH_REPO" = "hariag/DS-Bot" ]; then
+            app_package_macos=false
+            app_package_macos_x64=false
+            mobile_ios=false
+            mobile_android=false
+            # Both supported installers and their update smoke tests are required
+            # for the fork's main integration, including the actual merge SHA.
+            if [ "$main_push" = "true" ] || { [ "$EVENT" = "pull_request" ] && [ "$BASE_REF" = "main" ]; }; then
+              app_package_full=true
+              app_package_linux=true
+              app_update=true
+            fi
+          fi
+
           checkout_ref=""
           if [ "$EVENT" = "schedule" ] || [ "$EVENT" = "workflow_dispatch" ]; then
             # Pin every downstream packaging job to one immutable SHA so macOS/Windows queues
@@ -241,6 +259,7 @@ jobs:
             echo "full=$full"
             echo "hotfix=$hotfix"
             echo "app_package_full=$app_package_full"
+            echo "app_package_macos=$app_package_macos"
             echo "app_package_macos_x64=$app_package_macos_x64"
             echo "app_package_linux=$app_package_linux"
             echo "app_update=$app_update"
@@ -559,10 +578,28 @@ jobs:
           if (Find-Entry 'HKCU:') { throw 'The uninstaller left its uninstall entry' }
           foreach ($file in $kept) { if (-not (Test-Path $file)) { throw "The uninstaller removed $file" } }
 
+      - name: Record exact fork Windows package
+        if: ${{ success() && github.repository == 'hariag/DS-Bot' && ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch') }}
+        id: fork_receipt
+        run: node scripts/fork-package-receipt.mjs win32
+      - name: Upload fork Windows package (no publication)
+        if: ${{ success() && steps.fork_receipt.outputs.source_sha != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: fork-win32-${{ steps.fork_receipt.outputs.source_sha }}
+          if-no-files-found: error
+          retention-days: 7
+          path: |
+            app/dist-pack/DS-Bot-${{ steps.fork_receipt.outputs.app_version }}-win-x64.exe
+            app/dist-pack/DS-Bot-${{ steps.fork_receipt.outputs.app_version }}-win-x64.exe.blockmap
+            app/dist-pack/latest.yml
+            app/dist-pack/fork-package-receipt.json
+            app/dist-pack/SHA256SUMS.txt
+
   app-package-macos:
     name: Desktop app package (macOS ${{ matrix.arch }})
     needs: changes
-    if: needs.changes.outputs.app_package_full == 'true'
+    if: needs.changes.outputs.app_package_macos == 'true'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     strategy:
@@ -788,6 +825,24 @@ jobs:
           sudo apt-get remove -y dsbot
           test ! -e "/opt/DS Bot/dsbot"
 
+      - name: Record exact fork Linux package
+        if: ${{ success() && github.repository == 'hariag/DS-Bot' && ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch') }}
+        id: fork_receipt
+        run: node scripts/fork-package-receipt.mjs linux
+      - name: Upload fork Linux package (no publication)
+        if: ${{ success() && steps.fork_receipt.outputs.source_sha != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: fork-linux-${{ steps.fork_receipt.outputs.source_sha }}
+          if-no-files-found: error
+          retention-days: 7
+          path: |
+            app/dist-pack/DS-Bot-${{ steps.fork_receipt.outputs.app_version }}-linux-x86_64.AppImage
+            app/dist-pack/DS-Bot-${{ steps.fork_receipt.outputs.app_version }}-linux-amd64.deb
+            app/dist-pack/latest-linux.yml
+            app/dist-pack/fork-package-receipt.json
+            app/dist-pack/SHA256SUMS.txt
+
   result:
     name: Package result
     needs: [changes, mobile-ios, mobile-android, app-package, app-package-macos, app-package-linux]
@@ -803,6 +858,7 @@ jobs:
           MOBILE_ANDROID_RESULT: ${{ needs.mobile-android.result }}
           RUN_APP_PKG_FULL: ${{ needs.changes.outputs.app_package_full }}
           APP_WIN_RESULT: ${{ needs.app-package.result }}
+          RUN_APP_PKG_MACOS: ${{ needs.changes.outputs.app_package_macos }}
           APP_MAC_RESULT: ${{ needs.app-package-macos.result }}
           RUN_APP_PKG_LINUX: ${{ needs.changes.outputs.app_package_linux }}
           APP_LINUX_RESULT: ${{ needs.app-package-linux.result }}
@@ -830,6 +886,6 @@ jobs:
           check "mobile-ios" "$RUN_MOBILE_IOS" "$MOBILE_IOS_RESULT"
           check "mobile-android" "$RUN_MOBILE_ANDROID" "$MOBILE_ANDROID_RESULT"
           check "app-package" "$RUN_APP_PKG_FULL" "$APP_WIN_RESULT"
-          check "app-package-macos" "$RUN_APP_PKG_FULL" "$APP_MAC_RESULT"
+          check "app-package-macos" "$RUN_APP_PKG_MACOS" "$APP_MAC_RESULT"
           check "app-package-linux" "$RUN_APP_PKG_LINUX" "$APP_LINUX_RESULT"
           exit "$fail"

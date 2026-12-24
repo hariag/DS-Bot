@@ -819,7 +819,9 @@ export default {
         url,
         {
           method: 'POST',
-          headers: { 'content-type': 'application/octet-stream', 'content-length': String(encrypted.byteLength) },
+          // Fetch computes Content-Length from this fixed-size Buffer. Setting
+          // it manually can fail with Node 22 and an Undici 8 dispatcher.
+          headers: { 'content-type': 'application/octet-stream' },
           body: encrypted,
           redirect: 'error',
           signal: stopping.signal,

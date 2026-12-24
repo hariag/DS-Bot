@@ -1122,13 +1122,16 @@ test('script-schedules mutateStore aborts Windows busy retry cleanly and removes
 
   // 1. Simulate Windows EBUSY during renameSync (teamWriteLease sync path) and abort signal mid-retry.
   const syncAbort = new AbortController()
-  const syncAttempts = busyRename(t, home, Infinity, Object.assign(new Error('EBUSY simulated sync'), { code: 'EBUSY' }))
+  const syncAttempts = busyRename(t, home, Infinity, Object.assign(new Error('EBUSY simulated sync'), { code: 'EBUSY' }), (attempt) => {
+    // Arm cancellation only after the first rename; lease acquisition may
+    // exceed the old fixed 15ms timer on a heavily loaded Windows runner.
+    if (attempt === 1) setTimeout(() => syncAbort.abort(), 0)
+  })
   const syncEdit = tool.execute({
     action: 'edit',
     id: seeded.id,
     prompt: 'Must not commit on Windows sync retry abort',
   }, { agent, signal: syncAbort.signal })
-  setTimeout(() => syncAbort.abort(), 15)
   await assert.rejects(
     syncEdit,
     err => err?.code === 'bot/refused' && /cancelled/i.test(err.message),
