@@ -352,13 +352,15 @@ test('conditional classifiers accept only the read-only actions and valid argume
   assert.equal(mode('list_bots', {}), 'exclusive')
 })
 
-test('ask_user stays an exclusive, turn-concluding barrier', async (t) => {
+test('ask_user stays an exclusive, turn-concluding barrier', { timeout: 20000 }, async (t) => {
   const env = await start(t)
   const log = []
   const firstEntered = latch(1)
   const lastEntered = latch(1)
   const releaseFirst = deferred()
   const releaseLast = deferred()
+  const askEntered = latch(1)
+  t.after(() => { releaseFirst.resolve(); releaseLast.resolve() })
   const hold = (id) => {
     if (id === 'a1') {
       firstEntered.hit()
@@ -372,7 +374,7 @@ test('ask_user stays an exclusive, turn-concluding barrier', async (t) => {
   }
   const pipeline = makePipeline(env.rt, {
     list_capabilities: gated(env.tool('list_capabilities'), log, hold),
-    ask_user: gated(env.tool('ask_user'), log),
+    ask_user: gated(env.tool('ask_user'), log, () => { askEntered.hit() }),
   })
   const batch = runBatch(pipeline, [
     call('a1', 'list_capabilities'),
@@ -383,7 +385,10 @@ test('ask_user stays an exclusive, turn-concluding barrier', async (t) => {
   await new Promise(resolve => setTimeout(resolve, 10))
   assert.equal(log.some(line => line.startsWith('enter:a2')), false, 'ask_user must wait for the read before it')
   releaseFirst.resolve()
-  await within(2000, lastEntered.all, 'the last read did not start after ask_user')
+  await within(2000, askEntered.all, 'ask_user did not start after the first read')
+  // The next read cannot start until the real card save has completed.
+  // Allow bounded disk latency, keeping the ordering and result checks intact.
+  try { await within(10000, lastEntered.all, 'last read did not start after ask_user') } catch (error) { throw new Error(`last read did not start after ask_user; trace: ${log.join(', ')}`, { cause: error }) }
   assert.equal(log.indexOf('exit:a1') < log.indexOf('enter:a2'), true, 'the first read finished before ask_user')
   assert.equal(log.indexOf('enter:a2') < log.indexOf('exit:a2'), true)
   assert.equal(log.indexOf('exit:a2') < log.indexOf('enter:a3'), true, 'ask_user finished before the next read')
@@ -468,4 +473,64 @@ test('only the four verified tools carry a classifier; all other tools stay excl
   for (const [name, args] of excluded) {
     assert.equal(pipeline.executionMode({ name, arguments: args }).kind, 'exclusive', name)
   }
+})
+
+// A deliberately slow store save, not an emulation of Windows or its filesystem.
+// Proves the real pipeline preserves the barrier while the card is being saved.
+test('review: slow ask_user save keeps next read blocked until persisted card and preserves result order', { timeout: 12000 }, async (t) => {
+  const env = await start(t)
+  const log = []
+  const firstEntered = latch(1)
+  const saveEntered = latch(1)
+  const lastEntered = latch(1)
+  const releaseFirst = deferred()
+  const releaseSave = deferred()
+  const releaseLast = deferred()
+  const saved = env.rt.save
+  let saveArmed = false
+  env.rt.save = async (...args) => {
+    if (saveArmed) {
+      saveArmed = false
+      saveEntered.hit()
+      await releaseSave.promise
+    }
+    return saved(...args)
+  }
+  t.after(() => {
+    releaseFirst.resolve()
+    releaseSave.resolve()
+    releaseLast.resolve()
+    env.rt.save = saved
+  })
+  const pipeline = makePipeline(env.rt, {
+    list_capabilities: gated(env.tool('list_capabilities'), log, id => {
+      if (id === 'a1') { firstEntered.hit(); return releaseFirst.promise }
+      if (id === 'a3') { lastEntered.hit(); return releaseLast.promise }
+    }),
+    ask_user: gated(env.tool('ask_user'), log, () => { saveArmed = true }),
+  })
+  const batch = runBatch(pipeline, [
+    call('a1', 'list_capabilities'),
+    call('a2', 'ask_user', { question: 'Pick one', options: [{ label: 'A' }, { label: 'B' }] }),
+    call('a3', 'list_capabilities'),
+  ], 'a', 2)
+  await within(2000, firstEntered.all, 'first read did not start')
+  assert.equal(log.includes('enter:a2'), false)
+  releaseFirst.resolve()
+  await within(4000, saveEntered.all, 'ask_user did not reach save barrier')
+  assert.deepEqual(log, ['enter:a1', 'exit:a1', 'enter:a2'])
+  // A real but deliberately held save exceeds the original 2000ms test deadline.
+  // Keep this observation timer referenced on Node 22: the test deliberately
+  // holds all other work behind a promise with no active I/O.
+  await new Promise(resolve => setTimeout(resolve, 2100))
+  assert.deepEqual(log, ['enter:a1', 'exit:a1', 'enter:a2'])
+  releaseSave.resolve()
+  await within(5000, lastEntered.all, 'last read did not start after released save')
+  assert.deepEqual(log, ['enter:a1', 'exit:a1', 'enter:a2', 'exit:a2', 'enter:a3'])
+  releaseLast.resolve()
+  const result = await within(4000, batch, 'batch did not settle')
+  assert.deepEqual(result.results.map(entry => entry.callId), ['a1', 'a2', 'a3'])
+  assert.ok(result.results.every(entry => entry.result.isError === false))
+  assert.equal(result.concluded, true)
+  assert.match(textOf(result.results.find(entry => entry.callId === 'a2').result), /card is on screen/)
 })
