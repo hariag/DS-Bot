@@ -227,6 +227,11 @@ test('PR #3128 R16 P1-2: failed pre-relay turn followed by pending ledger append
   assert.deepEqual((await host.postBot('send', { sessionId: room.id, requestId: ridA, text: textA })).body, { ok: true, value: true })
   round.nudge()
   await Promise.race([appendAEntered.promise, delay(5000).then(() => assert.fail('appendA not reached'))])
+  // Capture the exact pending record and receipt while its write is gated.
+  // An injected EIO count is not a durability/rollback acknowledgement.
+  const failedRow = host.rt.ledger.records(book).find(r => r.dispatch === 'pending' && r.rpcId === ridA)
+  assert.ok(failedRow, 'original pending ledger row must exist before releasing the injected fault')
+  const failedReceipt = host.rt.ledger.written(book)
   releaseMaint.resolve()
   await maint
   await Promise.race([reachedA.promise, delay(5000).then(() => assert.fail('turn A not reached'))])
@@ -238,8 +243,12 @@ test('PR #3128 R16 P1-2: failed pre-relay turn followed by pending ledger append
 
   releaseAppendA.resolve()
   host.holdGate.resolve()
-  await settle(() => eioCount === 1 && !host.rt.roomActive(room.id), 6000, 'appendFile EIO and orphan recovery did not settle')
-  assert.equal(host.rt.ledger.records(book).some(r => r.dispatch === 'pending' && r.rpcId === ridA), false, 'rolled-back ledger row must not exist')
+  await assert.rejects(failedReceipt, { code: 'EIO' })
+  await settle(() => eioCount === 1 && !host.rt.ledger.records(book).includes(failedRow) && !host.rt.roomActive(room.id), 6000, 'appendFile EIO, exact rollback and orphan recovery did not settle')
+  assert.equal(host.rt.ledger.isPersisted(book, failedRow), false, 'rolled-back ledger row must not persist')
+  assert.equal(host.rt.ledger.records(book).includes(failedRow), false, 'rolled-back ledger row must not exist')
+  // Orphan recovery may already have reconstructed A in a distinct valid row.
+  // Such a row is checked by the cold-recovery exact-once assertions below.
 
   // Send B normally + retry A twice with same requestId: member must receive both A and B strictly once.
   assert.deepEqual((await host.postBot('send', { sessionId: room.id, requestId: ridB, text: textB })).body, { ok: true, value: true })

@@ -186,7 +186,7 @@ describe('Retire per-Bot background task sub-sessions and fg-handoff (#2808)', (
     assert.ok(archive.sessionIds.includes('sess-priv-task-seg0'), 'legacy task segment sessionId must remain protected in privateArchives')
   })
 
-  it('migrates legacy bot-handoff works (apiMeta.taskId), cascades task:* children, handles >1000 settled rows, and moves task_start schedules (P1 regression)', async () => {
+  it('migrates legacy bot-handoff works (apiMeta.taskId), cascades task:* children, handles >1000 settled rows, and moves task_start schedules (P1 regression)', async (t) => {
     const home = makeHome('legacy-deep-upgrade')
     writeFileSync(join(home, 'state.json'), JSON.stringify({
       version: 1,
@@ -229,11 +229,18 @@ describe('Retire per-Bot background task sub-sessions and fg-handoff (#2808)', (
     db.ensureForegroundWork({ botId: 'caller', sessionId: 'sess-caller' })
     db.ensureForegroundWork({ botId: 'worker', sessionId: 'sess-worker' })
 
-    // Seed >1,050 settled history rows so a `limit: 1000` scan would silently miss active legacy works.
-    for (let i = 0; i < 1050; i += 1) {
-      const id = `settled-hist-${i}`
-      db.createWork({ workId: id, botId: 'worker', kind: 'task', logicalAddress: `hist:${id}`, sessionId: 'sess-worker', status: 'done' })
-    }
+    // Seed 1,050 settled history rows so a `limit: 1000` scan would silently miss active legacy works.
+    // The real createWork calls use savepoints under one durable transaction here:
+    // this fixture tests the migration, not 1,050 separate FULL-sync disk commits.
+    const seedStarted = performance.now()
+    db.transaction(() => {
+      for (let i = 0; i < 1050; i += 1) {
+        const id = `settled-hist-${i}`
+        db.createWork({ workId: id, botId: 'worker', kind: 'task', logicalAddress: `hist:${id}`, sessionId: 'sess-worker', status: 'done' })
+      }
+    })
+    assert.equal(db.listWorks({ botId: 'worker', status: 'done', limit: null }).length, 1050)
+    t.diagnostic(`seeded 1050 settled rows in ${Math.round(performance.now() - seedStarted)}ms`)
 
     // 1) Legacy `task:t-root` with an active child delegation (`ex-child-of-task`).
     db.createWork({ workId: 'task:t-root', botId: 'worker', kind: 'task', logicalAddress: 'task:t-root', sessionId: 'sess-t-root', status: 'running' })
@@ -279,7 +286,9 @@ describe('Retire per-Bot background task sub-sessions and fg-handoff (#2808)', (
     // pass from racing the assertion of the intermediate queued state.
     const kickScheduler = rt.kickScheduler
     rt.kickScheduler = () => Promise.resolve()
+    const migrationStarted = performance.now()
     const res = await rt.reconcileTasksAfterRestart()
+    t.diagnostic(`first actual reconciliation in ${Math.round(performance.now() - migrationStarted)}ms`)
     rt.kickScheduler = kickScheduler
     assert.ok(res.retiredCoordWorks >= 3)
 
@@ -292,7 +301,9 @@ describe('Retire per-Bot background task sub-sessions and fg-handoff (#2808)', (
     assert.equal(rebound.status, 'queued')
     assert.equal(rebound.sessionId, 'sess-worker')
     assert.equal(rebound.apiMeta?.taskId, undefined)
+    const repeatedStarted = performance.now()
     await rt.reconcileTasksAfterRestart()
+    t.diagnostic(`repeated actual reconciliation in ${Math.round(performance.now() - repeatedStarted)}ms`)
     assert.ok(['queued', 'running'].includes(db.getWork('ex-handoff-queued').status), 'second startup reconciliation must not stop already-rebound delegation')
     assert.equal(db.getWork('ex-handoff-queued').sessionId, 'sess-worker')
 

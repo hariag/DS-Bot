@@ -4198,6 +4198,15 @@ test('R4 P2-6 (#3770): recoverStrandedRunningWorkAsync re-checks latestDestSid e
       sessionId: 'g-b1-1',
     })
 
+    // Install the observer before publishing switching state: the startup
+    // heldBack timer can complete this handoff while the save is pending.
+    const moveCalls = []
+    const origMoveClaim = rt.movePartDeliveryClaim
+    rt.movePartDeliveryClaim = (message, target, heldSessionId) => {
+      moveCalls.push({ target, heldSessionId, workId: message?.source?.coordWorkId })
+      return origMoveClaim(message, target, heldSessionId)
+    }
+
     rt.state.switching['g-b1-1'] = {
       botId: 'b1',
       roomId: 'r1',
@@ -4219,14 +4228,9 @@ test('R4 P2-6 (#3770): recoverStrandedRunningWorkAsync re-checks latestDestSid e
       },
     }
     await rt.save()
-
-    const moveCalls = []
-    const origMoveClaim = rt.movePartDeliveryClaim
-    rt.movePartDeliveryClaim = (message, target, heldSessionId) => {
-      moveCalls.push({ target, heldSessionId, workId: message?.source?.coordWorkId })
-      return origMoveClaim(message, target, heldSessionId)
-    }
-
+    // Exercise the early background pass explicitly, then confirm that the
+    // subsequent explicit recovery pass still leaves the claim on B.
+    await rt.heldBack()
     await rt.heldBack()
     assert.ok(
       moveCalls.some(c => c.target === 'g-b1-2' && c.heldSessionId === 'g-b1-1' && c.workId === work.workId),

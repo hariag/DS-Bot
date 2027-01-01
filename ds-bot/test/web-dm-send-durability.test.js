@@ -992,7 +992,9 @@ test('Issue #3035: local-agent route Bot confirms Web DM durability cleanly with
   const host1 = await createRealDshWebHost(t)
   const added = await host1.postBot('local-agent-add', {
     name: 'Fake ACP Durability',
-    command: process.execPath,
+    // Custom commands reject whitespace, including a standard Windows
+    // Program Files installation. Keep the fixture path as a separate arg.
+    command: process.platform === 'win32' && /\s/.test(process.execPath) ? 'node' : process.execPath,
     args: [FAKE_ACP_FIXTURE],
   })
   assert.equal(added.status, 200)
@@ -2556,6 +2558,35 @@ test('Issue #3442 / PR #3554 P1: a hung flush ends at the confirmation deadline 
     await settle(() => agent.status === 'idle', 5000, 'turn did not settle')
   }
   const origFlush = host.root.sessions.flush.bind(host.root.sessions)
+  const origPrompt = host.root.sessionController.prompt.bind(host.root.sessionController)
+  const origConfirm = host.rt.confirmSessionFlushed
+  const waitForLogged = new Set()
+  const confirmationStarted = new Map()
+  const confirming = new Set()
+  // This case targets durability of a logged user/message, not a pending inbox
+  // entry or a slow claiming step. Establish that precondition before HTTP starts
+  // its confirmation deadline. Claim/admission timing is tested separately.
+  host.root.sessionController.prompt = async (req, signal) => {
+    const result = await origPrompt(req, signal)
+    if (waitForLogged.has(req.requestId)) {
+      await settle(() => loggedIn(host.root.sessions.get(sid), req.requestId) === 1, 5000,
+        'expected the admitted prompt to reach its user/message before confirmation')
+    }
+    return result
+  }
+  host.rt.confirmSessionFlushed = async (sessionId, requestId, options) => {
+    if (waitForLogged.has(requestId) && !confirmationStarted.has(requestId)) {
+      confirmationStarted.set(requestId, Date.now())
+    }
+    confirming.add(requestId)
+    try {
+      return await origConfirm(sessionId, requestId, options)
+    } finally {
+      confirming.delete(requestId)
+    }
+  }
+  const lateResolve = Promise.withResolvers()
+  let lateReject
   const timers = trackConfirmWaitTimers()
   const unhandled = []
   const onUnhandled = reason => unhandled.push(reason)
@@ -2566,23 +2597,24 @@ test('Issue #3442 / PR #3554 P1: a hung flush ends at the confirmation deadline 
     //    timer, and a late resolution does not falsely flip it to durable or retract it.
     const rid1 = `hung-flush-resolve-${randomUUID()}`
     const body1 = `HUNG-FLUSH-RESOLVE-${randomUUID()}`
-    const lateResolve = Promise.withResolvers()
-    const entered1 = Promise.withResolvers()
+    waitForLogged.add(rid1)
     let trapped1 = false
     host.root.sessions.flush = async (session) => {
-      if (session?.id === sid && !trapped1 && loggedIn(session, rid1) > 0) {
+      if (session?.id === sid && confirming.has(rid1) && !trapped1 && loggedIn(session, rid1) > 0) {
         trapped1 = true
-        entered1.resolve()
         return lateResolve.promise
       }
       return origFlush(session)
     }
     host.rt.sendConfirmWaitMs = 300
-    const started1 = Date.now()
     const res1 = await host.postBot('send', { sessionId: chief.id, requestId: rid1, text: body1 })
+    const started1 = confirmationStarted.get(rid1)
+    assert.equal(typeof started1, 'number', 'HTTP send must enter the real confirmation')
     const elapsed1 = Date.now() - started1
     delete host.rt.sendConfirmWaitMs
-    await entered1.promise
+    // Once the response is back, there cannot be a new confirmation for it.
+    // Fail with a precise assertion if the intended trap was not exercised.
+    assert.equal(trapped1, true, 'send must reach the first pending flush before timing out')
     assert.equal(res1.status, 200)
     assert.equal(res1.body.ok, false)
     assert.equal(res1.body.error.code, 'bot/unavailable')
@@ -2617,16 +2649,16 @@ test('Issue #3442 / PR #3554 P1: a hung flush ends at the confirmation deadline 
     // 2) An abandoned flush that rejects late must never emit an unhandledRejection.
     const rid2 = `hung-flush-reject-${randomUUID()}`
     const body2 = `HUNG-FLUSH-REJECT-${randomUUID()}`
-    let lateReject
+    waitForLogged.add(rid2)
     host.root.sessions.flush = async (session) => {
-      if (session?.id === sid && !lateReject && loggedIn(session, rid2) > 0) {
+      if (session?.id === sid && confirming.has(rid2) && !lateReject && loggedIn(session, rid2) > 0) {
         lateReject = Promise.withResolvers()
         return lateReject.promise
       }
       return origFlush(session)
     }
-    // The first case measures the deadline. Here leave enough time for
-    // admission on a busy runner so we reject an actual in-flight flush.
+    // The first case measures the 300ms deadline. The second keeps its existing
+    // 1s budget for the separate late-rejection scenario.
     host.rt.sendConfirmWaitMs = 1_000
     const res2 = await host.postBot('send', { sessionId: chief.id, requestId: rid2, text: body2 })
     delete host.rt.sendConfirmWaitMs
@@ -2645,6 +2677,11 @@ test('Issue #3442 / PR #3554 P1: a hung flush ends at the confirmation deadline 
     timers.restore()
     delete host.rt.sendConfirmWaitMs
     host.root.sessions.flush = origFlush
+    host.root.sessionController.prompt = origPrompt
+    host.rt.confirmSessionFlushed = origConfirm
+    // If an assertion fails, do not leave the artificial flush promises hanging.
+    lateResolve.resolve(true)
+    lateReject?.resolve(true)
   }
 })
 

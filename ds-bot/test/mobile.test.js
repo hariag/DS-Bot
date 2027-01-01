@@ -18,7 +18,7 @@ import { shrink } from '../src/host/preview-worker.js'
 // A team with no model: Sessions are made in memory, a group round runs on answers
 // played back through the session/event listeners, and `history` holds the events
 // each Session's page reads, oldest first.
-function start(config = {}) {
+function start(config = {}, { sessionIdFactory = n => `s${n}` } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'ds-bot-mobile-'))
   const ctx = fakeContext({ services: { attachments: fakeAttachments(config.attachmentDirectory) } })
   const sent = []
@@ -65,7 +65,7 @@ function start(config = {}) {
       archiveSession: async () => {},
     },
     sessionController: {
-      create: async () => ({ sessionId: `s${++sessions}` }),
+      create: async () => ({ sessionId: sessionIdFactory(++sessions) }),
       resolveAgent: async sessionId => ({ agent: { session: { id: sessionId, seq: (history[sessionId]?.at(-1)?.seq ?? 0) + 1 }, followup: message => sent.push({ sessionId, message }) } }),
       selectModel: async () => {},
       prompt: async (request) => {
@@ -1593,10 +1593,13 @@ test('markdown-image still opens workspace images from a nonmember Main Bot in a
 })
 
 test('markdown-image blocks images nested in a private Bot folder inside a shared workspace', async (t) => {
-  const { call, rt, stop } = start()
+  // Privacy's conservative path guard also matches protected Session IDs in file
+  // names. Use production-shaped IDs here; the synthetic s2 substring below is
+  // intentionally unrelated to the Writer's private Session.
+  const { call, rt, stop } = start({}, { sessionIdFactory: () => randomUUID() })
   t.after(stop)
   const { chief, writer, room } = await team(call)
-  const shared = await rt.real(mkdtempSync(join(tmpdir(), 'ds-bot-md-shared-')))
+  const shared = await rt.real(mkdtempSync(join(tmpdir(), 'ds-bot-md-shared-s2-')))
   t.after(() => rmSync(shared, { recursive: true, force: true }))
   const nestedPrivate = join(shared, 'writer-notes')
   mkdirSync(join(nestedPrivate, 'charts'), { recursive: true })
@@ -1618,7 +1621,8 @@ test('markdown-image blocks images nested in a private Bot folder inside a share
 
   // Ordinary images in the same shared workspace are still served to the group.
   const open = await call('markdown-image', { sessionId: groupId, botId: chief, path: './open.png' })
-  assert.equal(open.ok, true)
+  assert.equal(open.ok, true, JSON.stringify(open.error))
+  assert.equal(open.value.bytes, Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 7]).toString('base64'))
 
   // The private Bot's own chat reads its own folder, including a nested copy.
   const writerChat = rt.chatOf(writer.id)
