@@ -992,7 +992,9 @@ test('Issue #3035: local-agent route Bot confirms Web DM durability cleanly with
   const host1 = await createRealDshWebHost(t)
   const added = await host1.postBot('local-agent-add', {
     name: 'Fake ACP Durability',
-    command: process.execPath,
+    // Custom commands reject whitespace, including a standard Windows
+    // Program Files installation. Keep the fixture path as a separate arg.
+    command: process.platform === 'win32' && /\s/.test(process.execPath) ? 'node' : process.execPath,
     args: [FAKE_ACP_FIXTURE],
   })
   assert.equal(added.status, 200)
